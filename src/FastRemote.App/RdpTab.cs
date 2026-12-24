@@ -42,6 +42,7 @@ internal sealed class RdpTab : Tab
                 return;
             }
             var (account, saved) = sign;
+            if (saved && !await MayTry(account!, () => turn == _turn)) return;
             (_account, _savedPassword, _wasIn) = (account?.Id, saved, false);
             _next = new ConnectionSettings
             {
@@ -108,7 +109,7 @@ internal sealed class RdpTab : Tab
             case "disconnected":
                 EndProcess();
                 var (title, text, wrongPassword) = RdpReasons.Explain(report.Code, report.Extended, _wasIn, _savedPassword);
-                if (wrongPassword && _savedPassword && _account is { } account) Window.RefusedPasswords.Add(account);
+                if (wrongPassword && _savedPassword && _account is { } account) Window.Refuse(account);
                 _trial!.End = $"{report.Code}/{report.Extended}";
                 ShowCard(title, text, Again());
                 Set(TabState.Ended, title);
@@ -167,6 +168,6 @@ internal static class RdpReasons
         (_, 11 or 12) => ("已登出", "遠端主機上的工作階段已結束。", false),
         (1 or 2 or 3, _) when wasIn => ("連線已結束", "連線正常結束。", false),
         (2308 or 2822 or 3080, _) => ("連線中斷", "網路中斷，或主機正在重新開機。", false),
-        _ => (wasIn ? "連線中斷" : "無法連線", $"Windows 回報的代碼是 {code}／{extended}。", false),
+        _ => (wasIn ? "連線中斷" : "無法連線", $"Windows 回報的代碼是 {code}／{extended}。{(saved && !wasIn ? "儲存的密碼只會送給支援網路層級驗證（NLA）的主機。如果這台不支援，請為它選一個不儲存密碼的帳號。" : "")}", false),
     };
 }

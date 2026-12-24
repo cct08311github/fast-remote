@@ -74,8 +74,7 @@ internal sealed partial class MainWindow : Window
     public Tab? Current { get; private set; }
     public IReadOnlyList<Tab> Tabs => _tabs;
     public SearchWindow SearchBox => _search;
-    /// <summary>Accounts whose saved password a server has refused. They are not used again until the person has looked.</summary>
-    public HashSet<Guid> RefusedPasswords { get; } = [];
+    public FirstSignIns SignIns { get; } = new();
     public event Action? TabsChanged;
 
     public Tab? TabOf(Host host) => _tabs.FirstOrDefault(t => t.Host.Id == host.Id);
@@ -121,6 +120,7 @@ internal sealed partial class MainWindow : Window
         if (at < 0) return;
         tab.Changed -= ShowTabs;
         tab.Close();
+        SignIns.Over(tab);
         _tabs.RemoveAt(at);
         _contents.Children.Remove(tab.Content);
         if (Current == tab)
@@ -179,9 +179,19 @@ internal sealed partial class MainWindow : Window
 
     private void ShowBanner()
     {
-        var text = Book.Problem ?? (Book.Trust == Trust.Changed ? "主機清單被其他程式改過。為了安全，已清除儲存的密碼與 SSH 主機身分，請先確認主機位址再重新輸入。" : null);
+        var text = Book.Problem ?? (Book.Now.Doubted ? "主機清單被其他程式改過。為了安全，已清除儲存的密碼、金鑰檔設定、SSH 主機身分與位址的許可。請先確認主機位址再重新輸入。" : null);
         _banner.IsVisible = text is not null;
-        if (text is not null) _banner.Child = Look.Paragraph(text, Look.Danger);
+        if (text is null) return;
+        var line = new DockPanel();
+        if (Book.Problem is null)
+        {
+            var seen = Look.Button("位址都確認過了", async () => await Change(() => Book.Change(i => i with { Doubted = false })));
+            DockPanel.SetDock(seen, Dock.Right);
+            seen.Margin = new Thickness(12, 0, 0, 0);
+            line.Children.Add(seen);
+        }
+        line.Children.Add(Look.Paragraph(text, Look.Danger));
+        _banner.Child = line;
     }
 
     // Keyboard
@@ -243,6 +253,14 @@ internal sealed partial class MainWindow : Window
     }
 
     // Commands of the list
+
+    /// <summary>A server has refused the saved password. It stays unused, also after a restart.</summary>
+    public void Refuse(Guid account)
+    {
+        SignIns.Refused(account);
+        try { Book.Change(i => i with { Accounts = [.. i.Accounts.Select(a => a.Id == account ? a with { Refused = true } : a)] }); }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { /* It is remembered until the program ends. */ }
+    }
 
     public async Task<bool> EditAccount(Account account, string reason)
     {

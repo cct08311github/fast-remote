@@ -11,7 +11,6 @@ internal sealed class HostBook
     public HostBook(Inventory now, Store? store = null) => (Now, _store) = (now, store);
 
     public Inventory Now { get; private set; }
-    public Trust Trust { get; private set; }
     /// <summary>Set when the file could not be read. The program then writes nothing, so nothing can be lost.</summary>
     public string? Problem { get; private init; }
     public Search Search => _search ??= new Search(Now);
@@ -25,8 +24,7 @@ internal sealed class HostBook
         var store = new Store(Folder, new WindowsProtection());
         try
         {
-            var (inventory, trust) = store.Load();
-            return new HostBook(inventory, store) { Trust = trust };
+            return new HostBook(store.Load().Inventory, store);
         }
         catch (Exception problem) when (problem is InvalidDataException or IOException or UnauthorizedAccessException)
         {
@@ -39,10 +37,10 @@ internal sealed class HostBook
         var next = change(Now);
         if (ReferenceEquals(next, Now)) return;
         // The old state stays when the file cannot be written.
-        _store?.Save(next);
+        // A password that was changed or deleted does not stay in the backup either.
+        _store?.Save(next, forget: Now.Accounts.Any(a => a.Secret is { } old && !next.Accounts.Any(n => n.Secret is { } kept && kept.AsSpan().SequenceEqual(old))));
         Now = next;
         _search = null;
-        Trust = Trust.Intact;
         Changed?.Invoke();
     }
 

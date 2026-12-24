@@ -17,7 +17,7 @@ internal sealed unsafe partial class RdpControl : IDisposable
     // IMsRdpClientNonScriptable5 holds everything that is not offered by name. The checks compare the places of its
     // members with the description that Windows ships.
     internal static readonly Guid NonScriptable = new("4f6996d5-d7b1-412c-b0ff-063718566907");
-    internal const int PutPassword = 3, PutPromptForCredentials = 19, PutAllowPrompting = 63;
+    internal const int PutPassword = 3, PutPromptForCredentials = 19, PutNegotiateSecurity = 21, PutAllowPrompting = 63;
     private static readonly Guid ConnectionPoints = new("b196b284-bab4-101a-b69c-00aa00341d07");
     private static readonly Guid Events = new("336d5562-efa8-482e-8cb3-c5c0fc7a7db6");
     private static readonly StrategyBasedComWrappers Wrappers = new();
@@ -106,6 +106,9 @@ internal sealed unsafe partial class RdpControl : IDisposable
                 // A refusal has to come back here instead.
                 Set(target, PutPromptForCredentials, false);
                 Set(target, PutAllowPrompting, false);
+                // Without this a server can say that it only knows the old way, and then it gets the password itself. Now the
+                // connection starts with CredSSP or ends, and a server that does not know the password cannot finish CredSSP.
+                Set(target, PutNegotiateSecurity, false);
             }
         }
         finally { Marshal.Release(target); }

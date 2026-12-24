@@ -88,7 +88,7 @@ internal static class LiveTest
         window.Open(refused);
         await Press("送出並連線");
         await Until(30, () => window.Current!.State == TabState.Ended, "The wrong password is not reported.");
-        Require(window.RefusedPasswords.Contains(wrong.Id), "The refused password would be used again.");
+        Require(window.Book.Now.Accounts.Single(a => a.Id == wrong.Id).Refused, "The refused password would be used again.");
         await Stage("wrong-password");
         window.Current!.Connect();
         await Until(5, () => desktop.Windows.Any(w => w is AccountWindow), "The refused password does not open the account.");
@@ -117,7 +117,7 @@ internal static class LiveTest
         {
             Button? Find() => desktop.Windows.OfType<SmallWindow>().SelectMany(w => w.GetVisualDescendants()).OfType<Button>().FirstOrDefault(b => b.Content as string == text);
             await Until(20, () => Find() is not null, $"There is no button {text}.");
-            await Task.Delay(300);
+            await Task.Delay(800);
             if (text.StartsWith("指紋", StringComparison.Ordinal)) await Stage("first-time");
             Find()!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }
@@ -132,7 +132,7 @@ internal static class LiveTest
         static string Shown(SshTab tab)
         {
             var text = new System.Text.StringBuilder();
-            lock (tab.View.Gate)
+            using (tab.View.Enter())
                 for (var row = 0; row < tab.View.Text.Rows; row++)
                     foreach (var cell in tab.View.Text.Line(row))
                         if (cell.Text > 0) text.Append(char.ConvertFromUtf32(cell.Text));

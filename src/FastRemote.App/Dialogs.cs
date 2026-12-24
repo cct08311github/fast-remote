@@ -66,16 +66,21 @@ internal sealed class Ask : SmallWindow
 {
     private bool _yes;
 
-    /// <summary>True only when the person presses the button. For something dangerous Enter does nothing by itself.</summary>
-    public static async Task<bool> Show(Window owner, string title, string text, string yes, bool danger = false, Control? more = null, bool canRefuse = true)
+    /// <summary>
+    /// True only when the person presses the button. For something dangerous, or where a yes sends a password, Enter does
+    /// nothing by itself, and the button does nothing in the first moment, because the question can appear while the person
+    /// is typing or clicking somewhere else.
+    /// </summary>
+    public static async Task<bool> Show(Window owner, string title, string text, string yes, bool danger = false, bool careful = false, Control? more = null, bool canRefuse = true)
     {
         var window = new Ask();
+        var since = System.Diagnostics.Stopwatch.StartNew();
         var body = Look.Column(10, new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap }, Look.Paragraph(text, Look.Quiet));
         if (more is not null) body.Children.Add(more);
-        var good = Look.Button(yes, () => { window._yes = true; window.Close(); }, danger ? "danger" : "primary");
+        var good = Look.Button(yes, () => { if ((danger || careful) && since.ElapsedMilliseconds < 600) return; window._yes = true; window.Close(); }, danger ? "danger" : "primary");
         var no = Look.Button("取消", window.Close);
         window.Fill("FastRemote", 460, body, canRefuse ? [no, good] : [good]);
-        window.Opened += (_, _) => (danger ? no : good).Focus();
+        window.Opened += (_, _) => { since.Restart(); (danger || careful ? no : good).Focus(); };
         await window.ShowDialog(owner);
         return window._yes;
     }
@@ -155,6 +160,9 @@ internal sealed class AccountWindow : SmallWindow
             if (typedUser.IndexOf('\\') is > 0 and var at && protocol == Protocol.Rdp) (typedDomain, typedUser) = (typedUser[..at], typedUser[(at + 1)..]);
             var id = account?.Id ?? Guid.NewGuid();
             byte[]? secret = null;
+            var refused = account is not null && (account.Refused || main.SignIns.IsRefused(account.Id));
+            var isNew = keep.IsChecked == true && password.Text is { Length: > 0 };
+            if (refused && keep.IsChecked == true && !isNew) { Say("主機拒絕了原本的密碼。請輸入新的密碼，或取消儲存密碼。"); return; }
             if (keep.IsChecked == true)
             {
                 if (password.Text is { Length: > 0 } text)
@@ -169,7 +177,7 @@ internal sealed class AccountWindow : SmallWindow
             var next = new Account { Id = id, Name = name.Text?.Trim() is { Length: > 0 } given ? given : typedUser, User = typedUser, Domain = typedDomain, Protocol = protocol, Secret = secret };
             if (!Try(() => main.Book.Put(next))) return;
             password.Text = "";
-            main.RefusedPasswords.Remove(id);
+            if (isNew || secret is null) main.SignIns.NewPassword(id);
             Saved = next;
             Close();
         }, "primary");
@@ -252,8 +260,10 @@ internal sealed class HostWindow : SmallWindow
                 Name = name.Text?.Trim() is { Length: > 0 } given ? given : place.Host, Address = place.Host, Port = number, Protocol = protocols[protocol.SelectedIndex].Value,
                 Group = groups[group.SelectedIndex].Value, Account = Chosen(), Note = note.Text?.Trim() ?? "", Favorite = favorite.IsChecked == true, KeyFile = keyFile.Text is { Length: > 0 } file ? file : null,
             };
-            // Address and account were both in front of the person just now.
-            if (Try(() => book.Put(next with { Allowed = book.Now.AllowanceFor(next) }))) Close();
+            // Who types an address approves it. Any other change keeps what was approved, and it no longer fits when the
+            // account is another one, so the question comes when connecting.
+            var typedAddress = host is null || !string.Equals(host.Address, next.Address, StringComparison.OrdinalIgnoreCase) || host.RealPort != next.RealPort && host.Protocol == next.Protocol;
+            if (Try(() => book.Put(typedAddress ? next with { Allowed = book.Now.AllowanceFor(next) } : next))) Close();
         }, "primary");
         good.IsDefault = true;
 

@@ -12,6 +12,8 @@ internal abstract class Tab
 {
     private readonly Border _card = new() { Background = Look.Panel, IsVisible = false };
 
+    private Guid? _proving;
+
     protected Tab(MainWindow window, Host host)
     {
         (Window, Host) = (window, host);
@@ -42,6 +44,9 @@ internal abstract class Tab
     protected void Set(TabState state, string detail = "")
     {
         (State, Detail) = (state, detail);
+        if (state == TabState.Connected && _proving is { } account) Window.SignIns.Worked(account);
+        if (state == TabState.Ended) Window.SignIns.Over(this);
+        if (state != TabState.Connecting) _proving = null;
         Changed?.Invoke();
     }
 
@@ -76,23 +81,54 @@ internal abstract class Tab
     {
         var account = Book.Now.AccountOf(Host);
         if (account?.Secret is null) return (account, false);
-        if (Window.RefusedPasswords.Contains(account.Id))
+        if (account.Refused || Window.SignIns.IsRefused(account.Id))
         {
-            if (!await Window.EditAccount(account, "主機上次拒絕了這組密碼。為了避免帳號被鎖，請先確認密碼。")) return null;
+            if (!await Window.EditAccount(account, "主機上次拒絕了這組密碼。為了避免帳號被鎖，請輸入新的密碼。")) return null;
             return await Credentials();
         }
         if (Book.Now.MaySendPassword(Host)) return (account, true);
 
         // What the person sees now is all that a yes is for, even when the list changes while the question is open.
         var shown = Book.Now.AllowanceFor(Host);
-        var others = Book.Now.Hosts.Where(h => h.Id != Host.Id && h.Group == Host.Group && h.Group is not null && Book.Now.AccountOf(h)?.Id == account.Id && !Book.Now.MaySendPassword(h)).Select(h => (h.Id, h.Address, Allowance: Book.Now.AllowanceFor(h))).ToArray();
-        var all = new CheckBox { Content = new TextBlock { TextWrapping = Avalonia.Media.TextWrapping.Wrap, Text = $"同一群組的另外 {others.Length} 台也可以（{string.Join("、", others.Select(h => h.Address))}）" }, IsVisible = others.Length > 0 };
-        if (!await Ask.Show(Window, "把儲存的密碼送到這台主機？", $"帳號「{account.Name}」還沒有用在 {Host.Address}。請確認位址正確。", "送出並連線", more: all)) return null;
+        var others = Book.Now.Hosts.Where(h => h.Id != Host.Id && h.Group == Host.Group && h.Group is not null && Book.Now.AccountOf(h)?.Id == account.Id && !Book.Now.MaySendPassword(h)).Select(h => (h.Id, h.Name, h.Address, Allowance: Book.Now.AllowanceFor(h))).ToArray();
+        var all = new CheckBox { Content = $"同一群組的另外 {others.Length} 台也可以：" };
+        // Every address that the yes is for can be read.
+        var list = new ScrollViewer { MaxHeight = 150, Content = new SelectableTextBlock { Text = string.Join('\n', others.Select(h => $"{h.Address}　{h.Name}")), Foreground = Look.Quiet, Margin = new Thickness(28, 0, 0, 0) } };
+        var more = Look.Column(6, all, list);
+        more.IsVisible = others.Length > 0;
+        if (!await Ask.Show(Window, "把儲存的密碼送到這台主機？", $"帳號「{account.Name}」還沒有用在 {Host.Address}。請確認位址正確。", "送出並連線", careful: true, more: more)) return null;
         var yes = others.Where(_ => all.IsChecked == true).Select(h => (h.Id, h.Allowance)).Append((Host.Id, shown)).ToDictionary(p => p.Item1, p => p.Item2);
         Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => yes.TryGetValue(h.Id, out var allowed) && allowed == i.AllowanceFor(h) ? h with { Allowed = allowed } : h)] });
         Host = Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) ?? Host;
         account = Book.Now.AccountOf(Host);
         return (account, account?.Secret is not null && Book.Now.MaySendPassword(Host));
+    }
+
+    /// <summary>
+    /// Waits while another tab finds out whether the saved password is right. False when this tab should not go on; then
+    /// there is a card that says why, or the tab has something newer to do.
+    /// </summary>
+    protected async Task<bool> MayTry(Account account, Func<bool> isWanted)
+    {
+        var skip = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        while (!skip.Task.IsCompleted && Window.SignIns.Before(account.Id, this) is { } other)
+        {
+            ShowCard("等另一台先登入", $"「{Window.SignIns.NameOfFirst(account.Id)}」正在用同一組帳號登入。確認密碼正確後，這台會自動接著連線，避免密碼過期時連續失敗而鎖住帳號。", Look.Button("不等了，直接連線", () => skip.TrySetResult()));
+            Set(TabState.Connecting, "等待中");
+            await Task.WhenAny(other, skip.Task);
+            if (!isWanted()) return false;
+            var now = Book.Now.AccountOf(Host);
+            if (now?.Refused == true || Window.SignIns.IsRefused(account.Id))
+            {
+                ShowCard("沒有送出密碼", $"另一台主機剛拒絕了帳號「{account.Name}」的密碼，所以這台沒有嘗試。", Again("更新密碼並連線"));
+                Set(TabState.Ended, "沒有送出密碼");
+                return false;
+            }
+            // The account was edited in the meantime.
+            if (!ReferenceEquals(now, account)) { Connect(); return false; }
+        }
+        _proving = account.Id;
+        return true;
     }
 }
 

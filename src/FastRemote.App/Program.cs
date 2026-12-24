@@ -71,6 +71,14 @@ internal sealed class FirstInstance : IDisposable
 
 internal sealed class FastRemoteApp(string? selfTest, FirstInstance? first) : Application
 {
+    private bool _telling;
+
+    private async Task Tell(MainWindow window, string title, string text)
+    {
+        try { await Ask.Tell(window, title, text); }
+        finally { _telling = false; }
+    }
+
     public override void Initialize()
     {
         RequestedThemeVariant = ThemeVariant.Light;
@@ -90,7 +98,9 @@ internal sealed class FastRemoteApp(string? selfTest, FirstInstance? first) : Ap
             {
                 if (selfTest is not null || e.Exception is OutOfMemoryException) return;
                 e.Handled = true;
-                _ = Ask.Tell(window, "發生沒有預期的錯誤", $"剛才的動作沒有完成，其他連線不受影響。錯誤類型：{e.Exception.GetType().Name}");
+                if (_telling) return;
+                _telling = true;
+                _ = Tell(window, "發生沒有預期的錯誤", $"剛才的動作沒有完成，其他連線不受影響。錯誤類型：{e.Exception.GetType().Name}");
             };
             desktop.MainWindow = window;
             if (selfTest is not null) SelfTest.Run(window, selfTest, desktop);

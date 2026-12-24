@@ -92,4 +92,21 @@ public sealed class ImportTests
         Assert.Equal("\e[3;2~", Keys.Sequence(TerminalKey.Delete, shift: true));
         Assert.Equal(("\u0003", "\e", "\0"), (Keys.Control('c'), Keys.Control('['), Keys.Control(' ')));
     }
+
+    [Theory]
+    [InlineData("server\u202e01")]
+    [InlineData("server\u200b01")]
+    [InlineData("s\u0435rver")]
+    [InlineData("2130706433")]
+    [InlineData("0x7f.1")]
+    [InlineData("127.1")]
+    [InlineData("010.0.0.1")]
+    public void Refuses_an_address_that_reads_like_another(string text) => Assert.Null(Address.Split(text));
+
+    [Theory]
+    [InlineData("db-01.example.test:3390", "db-01.example.test", 3390)]
+    [InlineData("WEB_01", "WEB_01", 0)]
+    [InlineData("192.0.2.11", "192.0.2.11", 0)]
+    [InlineData("[2001:DB8::1]:22", "2001:db8::1", 22)]
+    public void Takes_the_usual_addresses(string text, string host, int port) => Assert.Equal((host, port), Address.Split(text));
 }

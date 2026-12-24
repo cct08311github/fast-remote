@@ -109,6 +109,25 @@ public sealed class CoreTests : IDisposable
         Assert.Null(back.Accounts[0].Secret);
         Assert.Empty(back.Servers);
         Assert.Equal(4, back.Hosts.Count);
+        Assert.True(back.Doubted);
+        Assert.All(back.Hosts, h => Assert.Null(h.Allowed));
+        Assert.All(back.Hosts, h => Assert.Null(h.KeyFile));
+
+        // Writing it again does not make the changed address one that a password may go to.
+        store.Save(back with { Accounts = [.. back.Accounts.Select(a => a with { Secret = [9] })] });
+        var (again, _) = store.Load();
+        Assert.True(again.Doubted);
+        Assert.All(again.Hosts, h => Assert.False(again.MaySendPassword(h)));
+    }
+
+    [Fact]
+    public void A_password_that_was_removed_does_not_stay_in_the_backup()
+    {
+        var store = new Store(_folder, new FakeProtection());
+        store.Save(Sample());
+        store.Save(Sample() with { Accounts = [] }, forget: true);
+        var (main, backup) = (File.ReadAllBytes(Path.Combine(_folder, "hosts.json")), File.ReadAllBytes(Path.Combine(_folder, "hosts.backup.json")));
+        Assert.Equal(main, backup);
     }
 
     [Fact]

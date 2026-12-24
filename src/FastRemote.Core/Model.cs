@@ -47,6 +47,8 @@ public sealed record Account
     public string Domain { get; init; } = "";
     /// <summary>The encrypted password, or null to ask every time.</summary>
     public byte[]? Secret { get; init; }
+    /// <summary>A server has refused the password. It is not sent again until the person types a new one, also after a restart.</summary>
+    public bool Refused { get; init; }
     /// <summary>An account is for one protocol, so that a Windows password never goes to an SSH or VNC server.</summary>
     public Protocol Protocol { get; init; }
 }
@@ -60,6 +62,9 @@ public sealed record Inventory
     public IReadOnlyList<Group> Groups { get; init; } = [];
     public IReadOnlyList<Account> Accounts { get; init; } = [];
     public IReadOnlyList<KnownServer> Servers { get; init; } = [];
+
+    /// <summary>Something else changed the file, and the person has not yet said that the addresses are right.</summary>
+    public bool Doubted { get; init; }
 
     /// <summary>The group of the host, the group around that one, and so on. A circle in the file ends the walk.</summary>
     public IEnumerable<Group> GroupsOf(Host host)

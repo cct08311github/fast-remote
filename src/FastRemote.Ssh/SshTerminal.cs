@@ -32,7 +32,7 @@ public sealed class SshTerminal : IDisposable
     private static readonly string[] Weak =
     [
         "diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1",
-        "3des-cbc", "ssh-dss", "ssh-rsa", "ssh-rsa-cert-v01@openssh.com", "ssh-dss-cert-v01@openssh.com",
+        "3des-cbc", "aes128-cbc", "aes192-cbc", "aes256-cbc", "ssh-dss", "ssh-rsa", "ssh-rsa-cert-v01@openssh.com", "ssh-dss-cert-v01@openssh.com",
         "hmac-md5", "hmac-md5-etm@openssh.com", "hmac-sha1", "hmac-sha1-96", "hmac-sha1-etm@openssh.com",
     ];
 
@@ -49,7 +49,9 @@ public sealed class SshTerminal : IDisposable
     {
         using var file = ReadKeyFile(settings);
         var problem = SshProblem.Other;
-        var info = new ConnectionInfo(settings.Host, settings.Port, settings.User, Methods(settings, file)) { Timeout = settings.Patience, RetryAttempts = 1 };
+        ConnectionInfo info;
+        try { info = new ConnectionInfo(settings.Host, settings.Port, settings.User, Methods(settings, file)) { Timeout = settings.Patience, RetryAttempts = 1 }; }
+        catch (ArgumentException inner) { throw new SshFailure(SshProblem.Other, "The address or the user name cannot be used.", inner); }
         foreach (var weak in Weak)
         {
             info.KeyExchangeAlgorithms.Remove(weak);
@@ -101,7 +103,7 @@ public sealed class SshTerminal : IDisposable
         {
             throw new SshFailure(SshProblem.KeyFileLocked, "The key file does not open with this password.", inner);
         }
-        catch (Exception inner) when (inner is SshException or IOException or UnauthorizedAccessException or NotSupportedException)
+        catch (Exception inner) when (inner is not OutOfMemoryException) // A damaged file fails in many ways.
         {
             throw new SshFailure(SshProblem.KeyFile, "The key file does not open.", inner);
         }

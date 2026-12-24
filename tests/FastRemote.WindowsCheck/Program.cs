@@ -73,7 +73,7 @@ Check("The members of the control are where this program expects them", () =>
 {
     var slots = TypeLibrary.Slots("mstscax.dll", RdpControl.NonScriptable);
     Require(slots["put_ClearTextPassword"] == RdpControl.PutPassword && slots["put_PromptForCredentials"] == RdpControl.PutPromptForCredentials
-        && slots["put_AllowPromptingForCredentials"] == RdpControl.PutAllowPrompting, "A member is somewhere else.");
+        && slots["put_NegotiateSecurityLayer"] == RdpControl.PutNegotiateSecurity && slots["put_AllowPromptingForCredentials"] == RdpControl.PutAllowPrompting, "A member is somewhere else.");
 });
 
 Check("The control of Windows loads in the natively compiled program", () =>
@@ -117,6 +117,23 @@ Check("A wrong password is sent once and reported", () =>
     Fact($"a wrong password ended with \"{end.Kind}\" {end.Code}/{end.Extended} \"{end.Text}\", {attempts} failed sign-ins in the Windows log");
     Require(attempts == 1, $"{attempts} attempts instead of 1.");
     Require(end.Kind == "disconnected", $"Ended with \"{end.Kind}\".");
+});
+
+Check("A server cannot talk the control out of CredSSP when there is a saved password", () =>
+{
+    using var session = new Session(program, "downgrade");
+    session.Ready();
+    using var fake = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+    fake.Start();
+    session.Send(new SessionCommand("connect") { Settings = Settings(password) with { Host = "127.0.0.1", Port = ((System.Net.IPEndPoint)fake.LocalEndpoint).Port } });
+    var accept = fake.AcceptTcpClientAsync();
+    Require(accept.Wait(20000), "The control did not connect.");
+    using var client = accept.Result;
+    client.ReceiveTimeout = 20000;
+    var first = client.GetStream().ReadByte();
+    Fact($"the first byte to a server is 0x{first:X2}");
+    // 0x16 starts TLS. 0x03 would start the old question that a server answers with the security it likes.
+    Require(first == 0x16, "The control asked the server which security it wants.");
 });
 
 Check("A password of another account does not open", () =>

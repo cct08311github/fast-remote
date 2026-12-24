@@ -42,7 +42,7 @@ internal sealed class SshTab : Tab
         {
             following = true;
             int history, rows;
-            lock (_view.Gate) (history, rows) = (_view.Text.OtherScreen ? 0 : _view.Text.HistoryCount, _view.Text.Rows);
+            using (_view.Enter()) (history, rows) = (_view.Text.OtherScreen ? 0 : _view.Text.HistoryCount, _view.Text.Rows);
             (bar.Maximum, bar.ViewportSize, bar.LargeChange, bar.Value) = (history, rows, rows, history - Math.Min(history, _view.ScrolledBack));
             bar.IsVisible = history > 0;
             following = false;
@@ -60,7 +60,7 @@ internal sealed class SshTab : Tab
     /// <summary>For the self-test: shows output that no server sent.</summary>
     public void Pretend(string output)
     {
-        lock (_view.Gate) _parser.Take(Encoding.UTF8.GetBytes(output));
+        using (_view.Enter()) _parser.Take(Encoding.UTF8.GetBytes(output));
         ShowScreen();
         Set(TabState.Connected, "已連線");
         _view.Redraw();
@@ -73,8 +73,9 @@ internal sealed class SshTab : Tab
         try { await SignIn(stop.Token); }
         catch (OperationCanceledException) { /* The tab was closed. */ }
         catch (SshFailure failure) { ShowFailure(failure); }
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Security.Cryptography.CryptographicException)
+        catch (Exception problem) when (problem is not OutOfMemoryException)
         {
+            if (stop.IsCancellationRequested) return;
             ShowCard("無法連線", problem.Message, Again());
             Set(TabState.Ended, "無法連線");
         }
@@ -86,6 +87,7 @@ internal sealed class SshTab : Tab
         stop.ThrowIfCancellationRequested();
         if (answer is not { } sign) { NotConnected("沒有送出任何帳號或密碼。"); return; }
         var (account, saved) = sign;
+        if (saved && !await MayTry(account!, () => !stop.IsCancellationRequested)) return;
         string? passphrase = null;
         byte[]? password = null;
         try
@@ -105,7 +107,7 @@ internal sealed class SshTab : Tab
             while (true)
             {
                 int columns, rows;
-                lock (_view.Gate) (columns, rows) = (_view.Text.Columns, _view.Text.Rows);
+                using (_view.Enter()) (columns, rows) = (_view.Text.Columns, _view.Text.Rows);
                 var settings = new SshSettings
                 {
                     Host = Host.Address, Port = Host.RealPort, User = user!, Password = password is { Length: > 0 } ? password : null, KeyFile = Host.KeyFile, KeyPassphrase = passphrase,
@@ -136,7 +138,7 @@ internal sealed class SshTab : Tab
                 }
                 catch (SshFailure failure) when (failure.Problem == SshProblem.WrongSignIn && saved)
                 {
-                    Window.RefusedPasswords.Add(account!.Id);
+                    Window.Refuse(account!.Id);
                     throw;
                 }
             }
@@ -146,7 +148,7 @@ internal sealed class SshTab : Tab
 
     private async Task<bool> AcceptServer(HostKey key)
     {
-        var good = await Ask.Show(Window, "第一次連到這台主機", $"請和主機管理員核對指紋，確認沒有連到假的主機。之後指紋不同就會停止連線。", "指紋正確，連線",
+        var good = await Ask.Show(Window, "第一次連到這台主機", $"請和主機管理員核對指紋，確認沒有連到假的主機。之後指紋不同就會停止連線。", "指紋正確，連線", careful: true,
             more: Look.Column(6, Look.Text($"{key.Host}，連接埠 {key.Port}", Look.Quiet), Fingerprint(key)));
         if (good) Book.Change(i => i with { Servers = [.. i.Servers, new KnownServer(key.Host, key.Port, key.Kind, key.Fingerprint)] });
         return good;
@@ -180,8 +182,11 @@ internal sealed class SshTab : Tab
     private async void Forget()
     {
         if (!await Ask.Show(Window, "忘記這台主機原本的身分？", $"只有在管理員確認 {Host.Address} 已重灌或更換金鑰時才這樣做。下次連線會請您核對新的指紋。", "已向管理員確認", danger: true)) return;
-        Book.Change(i => i with { Servers = [.. i.Servers.Where(s => !(string.Equals(s.Host, Host.Address, StringComparison.OrdinalIgnoreCase) && s.Port == Host.RealPort))] });
-        Connect();
+        await Window.Change(() =>
+        {
+            Book.Change(i => i with { Servers = [.. i.Servers.Where(s => !(string.Equals(s.Host, Host.Address, StringComparison.OrdinalIgnoreCase) && s.Port == Host.RealPort))] });
+            Connect();
+        });
     }
 
     // The open connection
@@ -189,7 +194,7 @@ internal sealed class SshTab : Tab
     private void Begin(SshTerminal terminal)
     {
         var link = _link = new Link(terminal);
-        lock (_view.Gate) _parser.Take("\ec"u8);
+        using (_view.Enter()) _parser.Take("\ec"u8);
         _trial!.SignedIn = _trial.Clock.ElapsedMilliseconds;
         ShowScreen();
         Set(TabState.Connected, "已連線");
@@ -207,8 +212,11 @@ internal sealed class SshTab : Tab
         {
             while (link.Terminal.Read(buffer) is > 0 and var count)
             {
-                lock (_view.Gate) _parser.Take(buffer.AsSpan(0, count));
-                _view.Redraw();
+                for (var from = 0; from < count;)
+                {
+                    from += _view.Take(_parser, buffer.AsSpan(from, count - from));
+                    _view.Redraw();
+                }
             }
         }
         catch (Exception problem) when (problem is not OutOfMemoryException) { /* However it ended, it is over. */ }
@@ -217,7 +225,7 @@ internal sealed class SshTab : Tab
             if (!ReferenceEquals(link, _link)) return;
             End();
             // What the terminal showed last stays readable until the person signs in again.
-            lock (_view.Gate) _parser.Take("\r\n\e[0;7m 連線已結束，按 Enter 重新連線 \e[0m"u8);
+            using (_view.Enter()) _parser.Take("\r\n\e[0;7m 連線已結束，按 Enter 重新連線 \e[0m"u8);
             _view.Redraw();
             Set(TabState.Ended, "連線已結束");
         });
@@ -265,7 +273,7 @@ internal sealed class SshTab : Tab
         {
             ((DispatcherTimer)timer!).Stop();
             int columns, rows;
-            lock (_view.Gate) (columns, rows) = (_view.Text.Columns, _view.Text.Rows);
+            using (_view.Enter()) (columns, rows) = (_view.Text.Columns, _view.Text.Rows);
             Task.Run(() =>
             {
                 try { link.Terminal.Resize(columns, rows); }

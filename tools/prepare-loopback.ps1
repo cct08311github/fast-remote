@@ -17,6 +17,8 @@ $password = 'Aa1!' + [Convert]::ToBase64String($bytes)
 New-LocalUser $user -Password (ConvertTo-SecureString $password -AsPlainText -Force) -PasswordNeverExpires | Out-Null
 # By their fixed numbers, because the names depend on the language of Windows.
 Add-LocalGroupMember -SID 'S-1-5-32-555' -Member $user
+# Newer versions of Windows only let this group and administrators in over SSH.
+if (Get-LocalGroup 'OpenSSH Users' -ErrorAction SilentlyContinue) { Add-LocalGroupMember 'OpenSSH Users' -Member $user; 'Added to OpenSSH Users' }
 "FASTREMOTE_TEST_USER=$user" >> $env:GITHUB_ENV
 "FASTREMOTE_TEST_PASSWORD=$password" >> $env:GITHUB_ENV
 
@@ -55,3 +57,4 @@ Get-CimInstance -Namespace root/cimv2/TerminalServices -ClassName Win32_TSGenera
 "FASTREMOTE_TEST_HOST=$name" >> $env:GITHUB_ENV
 "Certificate: $($certificate.Subject)"
 Start-Service sshd
+Select-String -Path "$env:ProgramData\ssh\sshd_config" -Pattern '^\s*(AllowGroups|PasswordAuthentication)' | ForEach-Object Line

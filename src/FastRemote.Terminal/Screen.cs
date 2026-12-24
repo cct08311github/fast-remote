@@ -14,7 +14,7 @@ public sealed class Screen
     private readonly List<Cell[]> _history = [];
     private Cell[][] _rows;
     private Cell[][]? _mainRows;
-    private bool[] _tabs = [];
+    private readonly bool[] _tabs = new bool[LargestSide];
     private Saved _saved, _mainSaved;
     private Cell _pen = Cell.Empty;
     private int _first, _last;
@@ -65,6 +65,12 @@ public sealed class Screen
         return row;
     }
 
+    /// <summary>In place, because a server can ask for this in two bytes, as often as it likes.</summary>
+    private void Clear(int from, int to)
+    {
+        for (; from < to; from++) _rows[from].AsSpan().Fill(Background);
+    }
+
     private Cell[][] Blank(int rows)
     {
         var all = new Cell[rows][];
@@ -74,7 +80,7 @@ public sealed class Screen
 
     private void ResetTabs()
     {
-        _tabs = new bool[LargestSide];
+        Array.Clear(_tabs);
         for (var i = 8; i < _tabs.Length; i += 8) _tabs[i] = true;
     }
 
@@ -195,9 +201,10 @@ public sealed class Screen
     {
         for (count = Math.Min(count, _last - from + 1); count > 0; count--)
         {
-            if (remember) Remember(_rows[from]);
+            var gone = _rows[from];
             Array.Copy(_rows, from + 1, _rows, from, _last - from);
-            _rows[_last] = BlankRow();
+            if (remember) { Remember(gone); _rows[_last] = BlankRow(); }
+            else { _rows[_last] = gone; Clear(_last, _last + 1); }
         }
     }
 
@@ -205,8 +212,10 @@ public sealed class Screen
     {
         for (count = Math.Min(count, _last - from + 1); count > 0; count--)
         {
+            var gone = _rows[_last];
             Array.Copy(_rows, from, _rows, from + 1, _last - from);
-            _rows[from] = BlankRow();
+            _rows[from] = gone;
+            Clear(from, from + 1);
         }
     }
 
@@ -240,7 +249,7 @@ public sealed class Screen
     {
         if (_mainRows is not null) UseOther(false);
         _pen = Cell.Empty;
-        _rows = Blank(Rows);
+        Clear(0, Rows);
         (_first, _last, CursorRow, CursorColumn) = (0, Rows - 1, 0, 0);
         (_wrapNext, _origin, _insert, _wrap, CursorVisible) = (false, false, false, true, true);
         (_graphicsG0, _graphicsG1, _useG1) = (false, false, false);
@@ -310,9 +319,9 @@ public sealed class Screen
             case 'Z': TabBack(count); break;
             case 'd': MoveTo(first - 1, CursorColumn); break;
             case 'J':
-                if (first is 0) { Erase(row, CursorColumn, Columns); for (var i = CursorRow + 1; i < Rows; i++) _rows[i] = BlankRow(); }
-                else if (first is 1) { for (var i = 0; i < CursorRow; i++) _rows[i] = BlankRow(); Erase(row, 0, CursorColumn + 1); }
-                else if (first is 2) for (var i = 0; i < Rows; i++) _rows[i] = BlankRow();
+                if (first is 0) { Erase(row, CursorColumn, Columns); Clear(CursorRow + 1, Rows); }
+                else if (first is 1) { Clear(0, CursorRow); Erase(row, 0, CursorColumn + 1); }
+                else if (first is 2) Clear(0, Rows);
                 else if (first is 3) _history.Clear();
                 _wrapNext = false;
                 break;

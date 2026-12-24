@@ -32,11 +32,51 @@ internal sealed class TerminalView : Control
     private readonly double _width, _height;
     private (int Row, int Column)? _from, _to;
     private bool _selecting;
-    private int _drawWaiting, _pressed = -1;
+    private readonly object _gate = new();
+    private int _waiting, _drawWaiting, _pressed = -1;
     private string _composing = "";
 
-    public object Gate { get; } = new();
     public TextScreen Text { get; }
+    /// <summary>
+    /// Everything that touches the text is inside of this. The thread of the window goes first: output stops for it as soon
+    /// as the piece in hand is done.
+    /// </summary>
+    public Hold Enter()
+    {
+        Interlocked.Increment(ref _waiting);
+        Monitor.Enter(_gate);
+        Interlocked.Decrement(ref _waiting);
+        // The history can have become shorter since the person scrolled back.
+        if (ScrolledBack > 0) ScrolledBack = Math.Min(ScrolledBack, Text.OtherScreen ? 0 : Text.HistoryCount);
+        return new Hold(_gate);
+    }
+
+    public readonly ref struct Hold(object gate) { public void Dispose() => Monitor.Exit(gate); }
+
+    /// <summary>
+    /// Takes output for at most a moment and says how much of it. A server can send short commands that are a lot of work, and
+    /// the window must not wait for them.
+    /// </summary>
+    public int Take(Parser parser, ReadOnlySpan<byte> output)
+    {
+        const int piece = 256;
+        var wait = new SpinWait();
+        while (Volatile.Read(ref _waiting) > 0) wait.SpinOnce();
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        var done = 0;
+        lock (_gate)
+        {
+            do
+            {
+                var next = Math.Min(piece, output.Length - done);
+                parser.Take(output.Slice(done, next));
+                done += next;
+            }
+            while (done < output.Length && Volatile.Read(ref _waiting) == 0 && System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds < 4);
+        }
+        return done;
+    }
+
     /// <summary>How many lines the person has scrolled back.</summary>
     public int ScrolledBack { get; private set; }
     public Action<string>? Typed { get; set; }
@@ -71,7 +111,7 @@ internal sealed class TerminalView : Control
 
     public void ScrollTo(int back)
     {
-        lock (Gate) back = Math.Clamp(back, 0, Text.OtherScreen ? 0 : Text.HistoryCount);
+        using (Enter()) back = Math.Clamp(back, 0, Text.OtherScreen ? 0 : Text.HistoryCount);
         if (back == ScrolledBack) return;
         ScrolledBack = back;
         Redraw();
@@ -83,7 +123,7 @@ internal sealed class TerminalView : Control
         // Hidden or very small windows do not change what programs see.
         if (e.NewSize.Width < 60 || e.NewSize.Height < 40) return;
         var (columns, rows) = ((int)((e.NewSize.Width - 12) / _width), (int)((e.NewSize.Height - 8) / _height));
-        lock (Gate)
+        using (Enter())
         {
             if (columns == Text.Columns && rows == Text.Rows) return;
             Text.Resize(columns, rows);
@@ -99,7 +139,7 @@ internal sealed class TerminalView : Control
     {
         context.FillRectangle(Paper, new Rect(Bounds.Size));
         using var _ = context.PushTransform(Matrix.CreateTranslation(6, 4));
-        lock (Gate)
+        using (Enter())
         {
             var back = Math.Min(ScrolledBack, Text.OtherScreen ? 0 : Text.HistoryCount);
             for (var y = 0; y < Text.Rows; y++) DrawLine(context, Text.Line(y - back), y);
@@ -266,7 +306,7 @@ internal sealed class TerminalView : Control
         if (special is { } key)
         {
             bool arrows;
-            lock (Gate) arrows = Text.ApplicationArrows;
+            using (Enter()) arrows = Text.ApplicationArrows;
             Send(Keys.Sequence(key, shift, alt, control, arrows));
             return;
         }
@@ -298,7 +338,7 @@ internal sealed class TerminalView : Control
     /// <summary>Programs such as htop want the mouse. With Shift it still selects text.</summary>
     private bool TellMouse(int button, Point point, bool release, KeyModifiers keys)
     {
-        lock (Gate) if (Text.Mouse == 0 || !Text.MouseLongForm || ScrolledBack > 0 || keys.HasFlag(KeyModifiers.Shift)) return false;
+        using (Enter()) if (Text.Mouse == 0 || !Text.MouseLongForm || ScrolledBack > 0 || keys.HasFlag(KeyModifiers.Shift)) return false;
         var column = Math.Clamp((int)((point.X - 6) / _width), 0, Text.Columns - 1);
         Typed?.Invoke($"\e[<{button};{column + 1};{At(point).Row + 1}{(release ? 'm' : 'M')}");
         return true;
@@ -320,7 +360,7 @@ internal sealed class TerminalView : Control
             return;
         }
         if (button != 0) return;
-        lock (Gate)
+        using (Enter())
         {
             var (row, column) = At(point.Position);
             row += Text.HistoryCount - ScrolledBack;
@@ -337,6 +377,7 @@ internal sealed class TerminalView : Control
 
     private ((int, int)?, (int, int)?) Word(int row, int column)
     {
+        if (row < 0 || row - Text.HistoryCount >= Text.Rows) return (null, null);
         var line = Text.Line(row - Text.HistoryCount);
         if (line.Length == 0) return (null, null);
         static bool belongs(Cell c) => c.Text is Cell.Tail || c.Text > ' ' && c.Text is not ('"' or '\'' or '(' or ')' or '[' or ']' or '|' or ';' or ',' or '<' or '>');
@@ -353,7 +394,7 @@ internal sealed class TerminalView : Control
         var point = e.GetPosition(this);
         if (point.Y < 0) ScrollTo(ScrolledBack + 1);
         else if (point.Y > Bounds.Height) ScrollTo(ScrolledBack - 1);
-        lock (Gate)
+        using (Enter())
         {
             var (row, column) = At(point);
             _to = (row + Text.HistoryCount - ScrolledBack, column);
@@ -376,7 +417,7 @@ internal sealed class TerminalView : Control
         var lines = (int)Math.Round(e.Delta.Y * 3);
         if (lines == 0 || TellMouse(lines > 0 ? 64 : 65, e.GetPosition(this), false, e.KeyModifiers)) return;
         bool other, arrows;
-        lock (Gate) (other, arrows) = (Text.OtherScreen, Text.ApplicationArrows);
+        using (Enter()) (other, arrows) = (Text.OtherScreen, Text.ApplicationArrows);
         if (!other) { ScrollTo(ScrolledBack + lines); return; }
         // Programs such as less have no history here, so the wheel moves their own text.
         Typed?.Invoke(string.Concat(Enumerable.Repeat(Keys.Sequence(lines > 0 ? TerminalKey.Up : TerminalKey.Down, applicationArrows: arrows), Math.Min(Math.Abs(lines), 30))));
@@ -391,7 +432,7 @@ internal sealed class TerminalView : Control
     {
         if (Selected() is not { } area) return "";
         var lines = new List<string>();
-        lock (Gate)
+        using (Enter())
         {
             for (var row = area.From.Row; row <= area.To.Row; row++)
             {
@@ -424,7 +465,7 @@ internal sealed class TerminalView : Control
         catch (Exception problem) when (problem is System.Runtime.InteropServices.COMException or TimeoutException) { return; }
         if (text is not { Length: > 0 and <= 5_000_000 }) return;
         bool bracketed;
-        lock (Gate) bracketed = Text.BracketedPaste;
+        using (Enter()) bracketed = Text.BracketedPaste;
         if (Paste.Lines(text) > 1 && MayPaste is { } ask && !await ask(text, bracketed)) return;
         Send(Paste.Prepare(text, bracketed));
     }
@@ -442,7 +483,7 @@ internal sealed class TerminalView : Control
         {
             get
             {
-                lock (view.Gate) return new Rect(6 + view.Text.CursorColumn * view._width, 4 + view.Text.CursorRow * view._height, view._width, view._height);
+                using (view.Enter()) return new Rect(6 + view.Text.CursorColumn * view._width, 4 + view.Text.CursorRow * view._height, view._width, view._height);
             }
         }
 

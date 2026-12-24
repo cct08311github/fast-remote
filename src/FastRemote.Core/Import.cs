@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 
 namespace FastRemote.Core;
@@ -41,7 +43,7 @@ public static class Import
         Guid? GroupFor(string path)
         {
             Guid? parent = null;
-            foreach (var name in path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(8))
+            foreach (var name in path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Short).Where(n => n.Length > 0).Take(8))
             {
                 var group = groups.FirstOrDefault(g => g.Parent == parent && g.Name == name);
                 if (group is null) groups.Add(group = new Group { Id = Guid.NewGuid(), Name = name, Parent = parent, Place = PlaceOf(name) });
@@ -110,7 +112,7 @@ public static class Import
 
     private static string Short(string text)
     {
-        var clean = new string([.. text.Trim().Where(c => !char.IsControl(c))]);
+        var clean = new string([.. text.Trim().Where(c => !char.IsControl(c) && char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format)]);
         return clean.Length > 200 ? clean[..200] : clean;
     }
 
@@ -192,9 +194,14 @@ public static class Address
             if (!IsPort(text[(colon + 1)..], out port)) return null;
             text = text[..colon];
         }
-        // Nothing that could be read as an option or a second address.
-        if (text.Length is 0 or > 253 || text[0] == '-' || Uri.CheckHostName(text) == UriHostNameType.Unknown) return null;
-        return (text, port);
+        if (text.Length is 0 or > 253 || text[0] == '-') return null;
+        // The person approves an address by reading it. So a number has only its usual form, and a name has no letters that
+        // look like others or change the direction of the text.
+        if (text.Contains(':')) return IPAddress.TryParse(text, out var six) && six.AddressFamily == AddressFamily.InterNetworkV6 ? (six.ToString(), port) : null;
+        if (!text.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_') || Uri.CheckHostName(text) == UriHostNameType.Unknown) return null;
+        var last = text.TrimEnd('.').Split('.')[^1];
+        var isNumber = last.All(char.IsAsciiDigit) || last.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
+        return !isNumber || IPAddress.TryParse(text, out var four) && four.ToString() == text ? (text, port) : null;
     }
 
     private static bool IsPort(string text, out int port) => int.TryParse(text, System.Globalization.NumberStyles.None, null, out port) && port is > 0 and <= 65535;
