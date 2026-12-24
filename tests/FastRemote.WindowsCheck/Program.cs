@@ -4,6 +4,8 @@ using System.Runtime.InteropServices;
 using FastRemote.Rdp;
 using FastRemote.WindowsCheck;
 
+// Started by these checks as a connection process is, to try from the inside what one may do, see Probe.cs.
+if (args is ["--probe", .. var targets]) return Probe.Run(targets);
 // Runs the program against this computer itself. Arguments: the program, and a folder for pictures and measurements.
 // The sign-in for the tests is made by tools/prepare-loopback.ps1 and comes in as environment variables.
 var program = Path.GetFullPath(args[0]);
@@ -96,9 +98,15 @@ Check("A connection process cannot start a process", () => Isolation.NoChildren(
 
 Check("Each connection has a Job of its own, and ending one leaves the other", () => Isolation.Jobs(program, Fact));
 
+Check("A connection process runs at low integrity, without administrator rights", () => Isolation.Level(program, Fact));
+
+Check("A connection process is refused the list, the key, the program's memory and the person's folders", () => Probe.Check(program, results, Fact));
+
+Check("A disk without labels is told apart and nothing is lost", () => Probe.NoLabels(results, Fact));
+
 Check("Signs in and shows the desktop", () =>
 {
-    using var session = new Session(program, "sign-in", width: 900, height: 650);
+    using var session = new Session(program, "sign-in", width: 900, height: 650, signsIn: true);
     session.Ready();
     var before = session.Clock.ElapsedMilliseconds;
     SignIn(session);
@@ -125,7 +133,7 @@ Check("A small start gets the size of the window after a slow sign-in", () =>
     // A window of its own inside the main window, open to input, as for the tab in front.
     var place = main.AddHolder(0, 0, 901, 650);
     Require(main.Give(place), "The change of the keyboard was not carried out.");
-    using var session = new Session(program, "small start", place, 0, 0, 100, 100);
+    using var session = new Session(program, "small start", place, 0, 0, 100, 100, signsIn: true);
     session.Ready();
     session.Send(new SessionCommand("late") { Width = 1000 });
     SignIn(session, then: new SessionCommand("move") { Width = 901, Height = 650 });
@@ -146,7 +154,7 @@ Check("A small start gets the size of the window after a slow sign-in", () =>
 
 Check("A wrong password is sent once and reported", () =>
 {
-    using var session = new Session(program, "wrong password");
+    using var session = new Session(program, "wrong password", signsIn: true);
     session.Ready();
     var since = DateTime.Now;
     session.Send(new SessionCommand("connect") { Settings = Settings("Wrong-" + Guid.NewGuid()) });
@@ -190,7 +198,7 @@ Check("A server that answers TLS with something else gets neither the user name 
     {
         var place = main.AddHolder(0, 0, 900, 650);
         Require(main.Give(place), "The change of the keyboard was not carried out.");
-        using var session = new Session(program, "ordinary", place, 0, 0, 900, 650);
+        using var session = new Session(program, "ordinary", place, 0, 0, 900, 650, signsIn: true);
         session.Ready();
         var ordinary = DialogWatch.Follow(session, main, () => session.Send(new SessionCommand("connect") { Settings = Settings(password) }),
             "ordinary", results, line => Fact($"ordinary: {line}"));
@@ -235,7 +243,7 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
     using var main = new MainWindow(960, 640);
     // Each connection lives in a window of its own, as in the program, so that one that should not have the keyboard cannot take it.
     var (leftPlace, rightPlace) = (main.AddHolder(0, 40, 460, 540), main.AddHolder(470, 40, 460, 540));
-    using var left = new Session(program, "left", leftPlace, 0, 0, 460, 540);
+    using var left = new Session(program, "left", leftPlace, 0, 0, 460, 540, signsIn: true);
     using var right = new Session(program, "right", rightPlace, 0, 0, 460, 540);
     left.Ready();
     right.Ready();

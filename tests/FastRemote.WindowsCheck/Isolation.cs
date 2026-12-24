@@ -54,6 +54,37 @@ internal static unsafe partial class Isolation
         }
     }
 
+    public static void Level(string program, Action<string> fact)
+    {
+        foreach (var (level, expected) in new[] { (ConnectionLevel.Low, 0x1000), (ConnectionLevel.Medium, 0x2000) })
+        {
+            using var child = ConnectionProcess.Start(program, ["--rdp-session"], level: level);
+            try
+            {
+                using var process = Process.GetProcessById(child.Id);
+                var (integrity, elevated) = Token(process.Handle);
+                fact($"a connection process started as {level}: integrity 0x{integrity:X}, elevated {(elevated ? "YES" : "no")}");
+                Require(integrity == expected && !elevated, "The process has other rights.");
+            }
+            finally { child.Kill(); }
+        }
+
+        static (int Integrity, bool Elevated) Token(nint process)
+        {
+            nint token;
+            Require(OpenProcessToken(process, 0x8, &token) != 0, "The token cannot be opened.");
+            try
+            {
+                var label = stackalloc byte[256];
+                uint elevated = 0, needed;
+                Require(GetTokenInformation(token, 25, label, 256, &needed) != 0 && GetTokenInformation(token, 20, &elevated, sizeof(uint), &needed) != 0, "The token cannot be read.");
+                var sid = *(byte**)label;
+                return (*(int*)(sid + 8 + 4 * (sid[1] - 1)), elevated != 0);
+            }
+            finally { CloseHandle(token); }
+        }
+    }
+
     public static void NoChildren(string program, Action<string> fact)
     {
         const int childProcessPolicy = 13, extendedLimits = 9;
@@ -121,6 +152,8 @@ internal static unsafe partial class Isolation
     [LibraryImport("kernel32")] private static partial int DuplicateHandle(nint fromProcess, nint handle, nint toProcess, nint* result, uint access, int inherit, uint options);
     [LibraryImport("kernelbase")] private static partial int CompareObjectHandles(nint first, nint second);
     [LibraryImport("kernel32")] private static partial int CloseHandle(nint handle);
+    [LibraryImport("advapi32")] private static partial int OpenProcessToken(nint process, uint access, nint* token);
+    [LibraryImport("advapi32")] private static partial int GetTokenInformation(nint token, int kind, void* data, uint size, uint* needed);
     [LibraryImport("kernel32")] private static partial int GetProcessMitigationPolicy(nint process, int policy, void* value, nuint size);
     [LibraryImport("kernel32")] private static partial int QueryInformationJobObject(nint job, int kind, void* data, uint size, nint needed);
     [LibraryImport("kernel32")] private static partial int IsProcessInJob(nint process, nint job, int* result);

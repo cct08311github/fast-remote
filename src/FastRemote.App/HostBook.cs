@@ -15,6 +15,11 @@ internal sealed class HostBook
     public string? Problem { get; private init; }
     /// <summary>Something to tell about the last save, which did write the list.</summary>
     public string? Notice { get; private set; }
+    /// <summary>Whether the connection processes are kept from the program's memory, and from the files of the list.</summary>
+    public static bool ProcessProtected { get; set; } = true;
+    private bool _filesProtected = true;
+    /// <summary>One quiet sentence when something cannot be protected from the connection processes, else null.</summary>
+    public string? Exposed => LabelRule.Notice(_filesProtected, ProcessProtected);
     public Search Search => _search ??= new Search(Now);
     public event Action? Changed;
 
@@ -23,7 +28,27 @@ internal sealed class HostBook
     public static HostBook Open()
     {
         if (!OperatingSystem.IsWindows()) return new HostBook(new Inventory());
+        // Before the first file is made, so that each has the label from the start.
+        var isProtected = Protect();
         var store = new Store(Folder, new WindowsProtection());
+        var book = Read(store);
+        // Reading can have made the lock file.
+        book._filesProtected = isProtected & Labels.ProtectFolder(Folder);
+        return book;
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static bool Protect()
+    {
+        try { Directory.CreateDirectory(Folder); }
+        // Saving says what is wrong with the folder.
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { }
+        return Labels.ProtectFolder(Folder);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static HostBook Read(Store store)
+    {
         try
         {
             var (list, trust) = store.Load();
@@ -44,6 +69,7 @@ internal sealed class HostBook
         // The old state stays when the file cannot be written.
         // Once the file has the new list, this does not throw, so the old state is never written back over it.
         Notice = _store?.Save(next) == false ? "已儲存，但有一份舊檔還留著先前的密碼（已加密），目前無法刪除。下次儲存時會再試。資料夾：" + Folder : null;
+        if (_store is not null && OperatingSystem.IsWindows()) _filesProtected = Labels.ProtectFolder(Folder);
         Now = next;
         _search = null;
         Changed?.Invoke();

@@ -3,8 +3,11 @@ namespace FastRemote.Core;
 /// <summary>Says in words why a connection ended. The numbers are from Microsoft's page about ExtendedDisconnectReasonCode and OnDisconnected.</summary>
 public static class RdpReasons
 {
-    public static (string Title, string Text, bool WrongPassword) Explain(int code, int extended, bool wasIn, bool saved) => (code, extended) switch
+    /// <param name="isThisComputer">The address is this computer, and the connection part runs with few rights.</param>
+    public static (string Title, string Text, bool WrongPassword) Explain(int code, int extended, bool wasIn, bool saved, bool isThisComputer = false) => (code, extended) switch
     {
+        // Comes right after Windows has accepted the sign-in.
+        (2308, 7) when isThisComputer => ("無法連到這台電腦", "為了安全，連線部分只有很少的權限，Windows 因此不讓它連回這台電腦本身。連到其他主機不受影響。", false),
         (2055, _) => ("登入被拒絕", saved ? "主機不接受這組帳號或密碼。密碼只送出一次，不會自動重試。" : "主機不接受這組帳號或密碼。", true),
         (2567, _) => ("登入被拒絕", "主機上沒有這個帳號。", true),
         (2823, _) => ("登入被拒絕", "這個帳號已停用。", false),

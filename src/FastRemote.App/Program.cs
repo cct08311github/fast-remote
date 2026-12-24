@@ -20,6 +20,8 @@ internal static partial class Program
         if (isConnection)
             return SessionHost.Run(Console.OpenStandardInput(), Console.OpenStandardOutput(), arguments.Contains("--for-tests"));
         Trial.RefusedProtections = refused;
+        // Before anything secret is in memory: the connection processes cannot read this process.
+        if (OperatingSystem.IsWindows()) HostBook.ProcessProtected = Labels.ProtectProcess();
 
         // Only for the test of the input methods, to compare: it can add this protection, never remove one.
         if (OperatingSystem.IsWindows() && arguments is ["--selftest-ime", _, "--block-legacy-ime"]) ProcessHardening.BlockExtensionPoints();

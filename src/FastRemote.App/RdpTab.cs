@@ -264,7 +264,9 @@ internal sealed class RdpTab : Tab
                 EndProcess();
                 // These codes mean that there was no connection at all. A timeout is not one: it can come after the password.
                 NothingSent = !_wasIn && report.Code is (260 or 520 or 516);
-                var (title, text, wrongPassword) = RdpReasons.Explain(report.Code, report.Extended, _wasIn, _savedPassword);
+                var (title, text, wrongPassword) = RdpReasons.Explain(report.Code, report.Extended, _wasIn, _savedPassword,
+                    // Asked only for the one code that it can explain.
+                    !RdpProcess.SignsInHere && report is { Code: 2308, Extended: 7 } && ThisComputer.Is(Host.Address));
                 if (ReportRule.Refuses(wrongPassword, wasConnecting, _savedPassword) && _account is { } tried) Refuse(tried);
                 _account = null;
                 _trial!.End = $"{report.Code}/{report.Extended}";

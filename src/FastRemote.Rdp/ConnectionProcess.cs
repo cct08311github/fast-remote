@@ -5,7 +5,7 @@ using Microsoft.Win32.SafeHandles;
 namespace FastRemote.Rdp;
 
 /// <summary>
-/// A connection process. It gets nothing of this program but its ends of the pipes, it cannot start a process, and it is in
+/// A connection process. It runs with few rights, see <see cref="ConnectionLevel"/>, gets nothing of this program but its ends of the pipes, it cannot start a process, and it is in
 /// a Job of its own, which Windows ends with this program however that happens. It never runs without all of these.
 /// </summary>
 public sealed unsafe partial class ConnectionProcess : IDisposable
@@ -35,9 +35,11 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
     /// <param name="program">The full path of the program.</param>
     /// <param name="arguments">What it is started with.</param>
     /// <param name="errors">Also a pipe for the standard error, which the Windows checks write into their log.</param>
-    public static ConnectionProcess Start(string program, string[] arguments, bool errors = false)
+    /// <param name="level">Low in the program. Only the checks and the self-tests, with their made-up list, ask for more.</param>
+    public static ConnectionProcess Start(string program, string[] arguments, bool errors = false, ConnectionLevel level = ConnectionLevel.Low)
     {
-        const uint suspended = 0x4, extendedStartup = 0x00080000, useStandardHandles = 0x100;
+        // Detached: a console program, like the probe of the checks, does not have to reach the console of this one.
+        const uint detached = 0x8, suspended = 0x4, extendedStartup = 0x00080000, useStandardHandles = 0x100;
         const nuint handleList = 0x00020002, childProcessPolicy = 0x0002000E;
         const uint noChildProcesses = 1, inherit = 1;
         var pipes = errors ? 3 : 2;
@@ -46,10 +48,11 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
         new Span<nint>(ours, 3).Clear();
         new Span<nint>(theirs, 3).Clear();
         var policy = noChildProcesses;
-        nint job = 0, attributes = 0;
+        nint job = 0, attributes = 0, token = 0;
         var made = default(ProcessInformation);
         try
         {
+            token = ConnectionToken.Make(level);
             job = MakeJob();
             for (var i = 0; i < pipes; i++)
             {
@@ -80,9 +83,8 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
             (startup.Info.Input, startup.Info.Output, startup.Info.Error) = (theirs[0], theirs[1], theirs[2]);
             var line = (CommandLine.For(program, arguments) + "\0").ToCharArray();
             // Suspended, so that not one instruction of it runs outside the Job.
-            // A lower token would go in here, with CreateProcessAsUserW in the place of CreateProcessW.
             fixed (char* application = program, commandLine = line, directory = Environment.SystemDirectory)
-                Require(CreateProcessW(application, commandLine, 0, 0, 1, suspended | extendedStartup, 0, directory, &startup, &made) != 0, "CreateProcess");
+                Require(CreateProcessAsUserW(token, application, commandLine, 0, 0, 1, detached | suspended | extendedStartup, 0, directory, &startup, &made) != 0, "CreateProcessAsUser");
             Require(AssignProcessToJobObject(job, made.Process) != 0, "AssignProcessToJobObject");
             Require(ResumeThread(made.Thread) != uint.MaxValue, "ResumeThread");
 
@@ -101,6 +103,7 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
             }
             if (made.Thread != 0) CloseHandle(made.Thread);
             if (job != 0) CloseHandle(job);
+            if (token != 0) CloseHandle(token);
             if (attributes != 0)
             {
                 DeleteProcThreadAttributeList(attributes);
@@ -200,8 +203,8 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
     [LibraryImport("kernel32", SetLastError = true)] private static partial int InitializeProcThreadAttributeList(nint list, int count, uint flags, nuint* size);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int UpdateProcThreadAttribute(nint list, uint flags, nuint attribute, void* value, nuint size, nint previous, nint returned);
     [LibraryImport("kernel32")] private static partial void DeleteProcThreadAttributeList(nint list);
-    [LibraryImport("kernel32", SetLastError = true)]
-    private static partial int CreateProcessW(char* application, char* commandLine, nint process, nint thread, int inheritHandles, uint flags, nint environment, char* directory, StartupInfoEx* startup, ProcessInformation* information);
+    [LibraryImport("advapi32", SetLastError = true)]
+    private static partial int CreateProcessAsUserW(nint token, char* application, char* commandLine, nint process, nint thread, int inheritHandles, uint flags, nint environment, char* directory, StartupInfoEx* startup, ProcessInformation* information);
     [LibraryImport("kernel32", SetLastError = true)] private static partial nint CreateJobObjectW(nint security, nint name);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int SetInformationJobObject(nint job, int kind, void* data, uint size);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int AssignProcessToJobObject(nint job, nint process);

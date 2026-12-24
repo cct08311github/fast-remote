@@ -19,10 +19,14 @@ internal sealed class Session : IDisposable
     /// <summary>How often it said that it did not get the keyboard.</summary>
     public int NotGot;
 
-    public Session(string program, string name, nint parent = 0, int x = 0, int y = 0, int width = 800, int height = 600)
+    private readonly SessionCommand _open;
+
+    /// <param name="signsIn">It signs in to this computer, which a process of low integrity cannot.</param>
+    public Session(string program, string name, nint parent = 0, int x = 0, int y = 0, int width = 800, int height = 600, bool signsIn = false)
     {
         _name = name;
-        Child = ConnectionProcess.Start(program, ["--rdp-session", "--for-tests"], errors: true);
+        _open = new SessionCommand("open") { Parent = parent, X = x, Y = y, Width = width, Height = height };
+        Child = ConnectionProcess.Start(program, ["--rdp-session", "--for-tests"], errors: true, signsIn ? ConnectionLevel.Medium : ConnectionLevel.Low);
         Process = Process.GetProcessById(Child.Id);
         new Thread(() =>
         {
@@ -50,13 +54,17 @@ internal sealed class Session : IDisposable
             catch (Exception problem) when (problem is IOException or ObjectDisposedException) { }
             _events.CompleteAdding();
         }) { IsBackground = true }.Start();
-        Send(new SessionCommand("open") { Parent = parent, X = x, Y = y, Width = width, Height = height });
+        Send(_open);
     }
 
     public SessionEvent Ready()
     {
         var ready = Wait(20, "ready");
         Window = (nint)ready.Window;
+        // As the program does it.
+        if (!ConnectionWindow.IsOf(Window, Process.Id)) throw new InvalidOperationException($"{_name}: the window that was reported is not the process's own, or not one to move.");
+        var error = ConnectionWindow.MoveIn(Window, (nint)_open.Parent, _open.X, _open.Y, _open.Width, _open.Height);
+        if (error != 0) throw new InvalidOperationException($"{_name}: the window could not be moved in, error {error}.");
         return ready;
     }
 

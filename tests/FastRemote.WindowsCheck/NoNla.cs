@@ -59,7 +59,7 @@ internal static class NoNla
             try
             {
                 var since = DateTime.Now;
-                wrong.AddRange(SilentHosts.Run(program, results, [.. turns.Select(t => new SilentHosts.Target(host, t.Relay.Port, Environment.MachineName, t.Name, t.Secret))], Fact, out var appeared));
+                wrong.AddRange(SilentHosts.Run(program, results, [.. turns.Select(t => new SilentHosts.Target(host, t.Relay.Port, Environment.MachineName, t.Name, t.Secret))], Fact, out var appeared, signsIn: true));
                 var sent = turns.Select(t => t.Relay.Stop()).ToArray();
                 // Windows writes its log a little later.
                 Thread.Sleep(4000);
@@ -99,7 +99,7 @@ internal static class NoNla
             {
                 var place = main.AddHolder(0, 0, 900, 650);
                 if (!main.Give(place)) throw new InvalidOperationException("The change of the keyboard was not carried out.");
-                using var session = new Session(program, $"no NLA {turn}", place, 0, 0, 900, 650);
+                using var session = new Session(program, $"no NLA {turn}", place, 0, 0, 900, 650, signsIn: true);
                 session.Ready();
                 var settings = new ConnectionSettings
                 {

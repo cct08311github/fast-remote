@@ -21,12 +21,12 @@ internal static class SilentHosts
     /// and the connection then has to end with a clear message. Without this, no window may be visible at all.
     /// </param>
     /// <returns>What is wrong, or nothing. <paramref name="appeared"/> says that a window for a password came up.</returns>
-    public static List<string> Run(string program, string results, Target[] targets, Action<string> fact, out bool appeared, bool mayAsk = false)
+    public static List<string> Run(string program, string results, Target[] targets, Action<string> fact, out bool appeared, bool mayAsk = false, bool signsIn = false)
     {
         // So that the Chinese texts are readable in the log.
         Console.OutputEncoding = Encoding.UTF8;
         var folder = Directory.CreateDirectory($"{results}/silent").FullName;
-        using var app = Process.Start(new ProcessStartInfo(program, ["--selftest-silent", folder])
+        using var app = Process.Start(new ProcessStartInfo(program, signsIn ? ["--selftest-silent", folder, "--signs-in"] : ["--selftest-silent", folder])
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8,
         })!;

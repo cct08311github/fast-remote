@@ -19,6 +19,8 @@ internal static class SilentHostTest
         {
             // The texts are Chinese, and the other side reads UTF-8. Without this they arrive as question marks.
             Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+            // For the check that relays to this computer itself, see NoNla in the Windows checks. The list is made up.
+            RdpProcess.SignsInHere = Environment.GetCommandLineArgs().Contains("--signs-in");
             var tabs = new List<RdpTab>();
             while (await Task.Run(Console.ReadLine) is { Length: > 0 } line)
             {

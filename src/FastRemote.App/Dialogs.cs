@@ -359,7 +359,9 @@ internal sealed class AccountsWindow : SmallWindow
         }
         Show();
         async void Add(Protocol protocol) { await new AccountWindow(main, null, protocol).ShowDialog(this); Show(); }
-        Fill("帳號", 560, Look.Column(12, Look.Text("帳號", size: 16, weight: FontWeight.SemiBold), new ScrollViewer { MaxHeight = 420, Content = list }),
+        var column = Look.Column(12, Look.Text("帳號", size: 16, weight: FontWeight.SemiBold), new ScrollViewer { MaxHeight = 420, Content = list });
+        if (main.Book.Exposed is { } exposed) column.Children.Add(Look.Paragraph(exposed, Look.Quiet));
+        Fill("帳號", 560, column,
             Look.Button("新增 RDP 帳號", () => Add(Protocol.Rdp)), Look.Button("新增 SSH 帳號", () => Add(Protocol.Ssh)), Look.Button("關閉", Close, "primary"));
     }
 }

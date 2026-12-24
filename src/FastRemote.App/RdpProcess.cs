@@ -20,12 +20,21 @@ internal sealed partial class RdpProcess : IDisposable
     private readonly Channel<SessionCommand> _commands = Channel.CreateUnbounded<SessionCommand>(new UnboundedChannelOptions { SingleReader = true });
     private readonly Action<SessionEvent> _happened;
     private volatile bool _closed;
+    // Where the window goes, and whether it is there. Nothing but "open" is written before that.
+    private readonly SessionCommand _open;
+    private readonly TaskCompletionSource _in = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Lets the self-test make a connection hang or crash.</summary>
     public static bool ForTests { get; set; }
 
     /// <summary>For the self-test: what a new connection is told before it connects.</summary>
     public static SessionCommand? AlsoSend { get; set; }
+
+    /// <summary>
+    /// Set only by the self-tests that sign in to the computer they run on, with their made-up list: Windows does not let a
+    /// process of low integrity do that. Nothing that works with the person's list sets it.
+    /// </summary>
+    public static bool SignsInHere { get; set; }
 
     /// <summary>How many questions in a row had no answer. Written by the watchdog and the reader.</summary>
     public int Unanswered;
@@ -35,8 +44,9 @@ internal sealed partial class RdpProcess : IDisposable
     /// <param name="happened">Called on the thread of the main window. The last report is always "ended" or "misbehaved".</param>
     public RdpProcess(SessionCommand open, Action<SessionEvent> happened)
     {
-        _happened = happened;
-        _process = ConnectionProcess.Start(Environment.ProcessPath!, ForTests ? ["--rdp-session", "--for-tests"] : ["--rdp-session"]);
+        (_happened, _open) = (happened, open);
+        _process = ConnectionProcess.Start(Environment.ProcessPath!, ForTests ? ["--rdp-session", "--for-tests"] : ["--rdp-session"],
+            level: SignsInHere ? ConnectionLevel.Medium : ConnectionLevel.Low);
         Id = _process.Id;
         Send(open);
         if (ForTests && AlsoSend is { } also) Send(also);
@@ -53,8 +63,12 @@ internal sealed partial class RdpProcess : IDisposable
         try
         {
             using var pipe = _process.Input;
+            var isFirst = true;
             await foreach (var command in _commands.Reader.ReadAllAsync().ConfigureAwait(false))
             {
+                // So the control connects inside the main window, and the password is opened only then.
+                if (!isFirst) await _in.Task.ConfigureAwait(false);
+                isFirst = false;
                 // A tab that is closed by now needs its password nowhere.
                 if (_closed && command.Settings is not null) continue;
                 if (CommandPipe.Write(pipe, command, Secrets.Unprotect) is { } refused) Dispatcher.UIThread.Post(() => Tell(refused));
@@ -92,6 +106,7 @@ internal sealed partial class RdpProcess : IDisposable
             Kill();
         }
         catch (Exception problem) when (problem is IOException or ObjectDisposedException or InvalidOperationException) { Kill(); }
+        _in.TrySetResult();
         Watchdog.Forget(this);
         // The pipe closes a moment before the process is gone.
         var end = new SessionEvent(last);
@@ -114,7 +129,30 @@ internal sealed partial class RdpProcess : IDisposable
 
     private void Tell(SessionEvent report)
     {
-        if (!_closed) _happened(report);
+        if (_closed || report.Kind == "ready" && !MoveIn(report)) return;
+        _happened(report);
+    }
+
+    /// <summary>Moves the window that the process made into its place. False when there is no connection to go on with.</summary>
+    private bool MoveIn(SessionEvent ready)
+    {
+        var window = (nint)ready.Window;
+        // Only once, and only the process's own window: it could name any.
+        if (_in.Task.IsCompleted || !ConnectionWindow.IsOf(window, Id))
+        {
+            Kill();
+            _happened(new SessionEvent(Misbehaved));
+            return false;
+        }
+        var error = ConnectionWindow.MoveIn(window, (nint)_open.Parent, _open.X, _open.Y, _open.Width, _open.Height);
+        if (error != 0)
+        {
+            Kill();
+            _happened(new SessionEvent("problem") { Code = error, Text = "無法把連線畫面放進主視窗。" });
+            return false;
+        }
+        _in.TrySetResult();
+        return true;
     }
 
     /// <summary>For a process that stopped answering. The reader notices the end.</summary>
@@ -124,6 +162,7 @@ internal sealed partial class RdpProcess : IDisposable
     {
         if (_closed) return;
         _closed = true;
+        _in.TrySetResult();
         Send("exit");
         _commands.Writer.TryComplete();
         _ = Task.Run(() =>

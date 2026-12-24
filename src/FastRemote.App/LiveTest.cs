@@ -21,7 +21,8 @@ internal static partial class LiveTest
 {
     public static async Task Run(MainWindow window, string address, List<string> problems, IClassicDesktopStyleApplicationLifetime desktop)
     {
-        RdpProcess.ForTests = true;
+        // It signs in to the computer it runs on.
+        (RdpProcess.ForTests, RdpProcess.SignsInHere) = (true, true);
         var user = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_USER") ?? "";
         var password = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? "";
         Account Make(Protocol protocol, string domain, string secret)

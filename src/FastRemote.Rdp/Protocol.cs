@@ -8,7 +8,7 @@ namespace FastRemote.Rdp;
 /// <summary>What the main window tells a session process. One JSON object per line, over the process's standard input.</summary>
 public sealed record SessionCommand(string Do)
 {
-    /// <summary>The window to live in, or 0 for a window of its own.</summary>
+    /// <summary>In "open": the window of the main program that the connection's window is moved into once it is made.</summary>
     public long Parent { get; init; }
     public int X { get; init; }
     public int Y { get; init; }

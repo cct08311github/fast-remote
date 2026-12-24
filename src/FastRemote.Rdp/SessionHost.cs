@@ -7,8 +7,8 @@ using FastRemote.Core;
 namespace FastRemote.Rdp;
 
 /// <summary>
-/// One Remote Desktop connection in a process of its own. The window that shows it can live inside the main window. When
-/// this process stops, the main window and the other connections go on.
+/// One Remote Desktop connection in a process of its own. It makes a hidden window, which the main window moves into
+/// itself, see <see cref="ConnectionWindow"/>. When this process stops, the main window and the other connections go on.
 /// </summary>
 public static unsafe class SessionHost
 {
@@ -34,13 +34,13 @@ public static unsafe class SessionHost
         _forTests = forTests;
         _reports = new StreamWriter(reports, new UTF8Encoding(false)) { AutoFlush = true };
         Marshal.ThrowExceptionForHR(Win32.OleInitialize(0));
-        fixed (char* name = "FastRemote.Session")
+        fixed (char* name = ConnectionWindow.ClassName)
         {
             var windowClass = new Win32.WindowClass { Size = (uint)sizeof(Win32.WindowClass), Procedure = &Procedure, Name = name };
             if (Win32.RegisterClassEx(&windowClass) == 0) throw new InvalidOperationException("The window class was refused.");
         }
 
-        // The first command says where the window goes, so the window can be made in its final place.
+        // The first command says how large the window is.
         if (CommandPipe.Read(commands) is not { Do: "open" } open) return 2;
         Open(open);
         var reader = new Thread(() =>
@@ -78,11 +78,11 @@ public static unsafe class SessionHost
 
     private static void Open(SessionCommand open)
     {
-        const uint child = 0x40000000, clip = 0x02000000, frame = 0x00CF0000, visible = 0x10000000, noParentNotify = 0x4;
+        const uint popup = 0x80000000, clip = 0x02000000, noTaskbar = 0x80;
         (_width, _height, _scale) = (open.Width, open.Height, open.Scale);
-        fixed (char* name = "FastRemote.Session", title = "FastRemote")
-            _window = Win32.CreateWindowEx(noParentNotify, name, title, clip | visible | (open.Parent != 0 ? child : frame),
-                open.X, open.Y, _width, _height, (nint)open.Parent, 0, 0, 0);
+        // Hidden until the main window has moved it in: a low process may not make a child of a window of that one.
+        fixed (char* name = ConnectionWindow.ClassName, title = "FastRemote")
+            _window = Win32.CreateWindowEx(noTaskbar, name, title, popup | clip, 0, 0, _width, _height, 0, 0, 0, 0);
         if (_window == 0) throw new InvalidOperationException($"No window: {Marshal.GetLastPInvokeError()}.");
         _control = new RdpControl(_window, _width, _height, Happened);
         Report("ready", text: $"{_control.Version}; {_control.FileVersion}");
