@@ -21,6 +21,9 @@ ssh-keygen -lf "$folder/host_1.pub" | awk '{ sub("SHA256:", "", $2); print $2 }'
 common="PasswordAuthentication yes
 KbdInteractiveAuthentication yes
 UsePAM yes
+LogLevel DEBUG1
+IgnoreUnknown PerSourcePenalties
+PerSourcePenalties no
 PidFile none
 ListenAddress 127.0.0.1"
 printf '%s\nPort 2201\nHostKey %s\n' "$common" "$folder/host_1" > "$folder/sshd1"
@@ -35,4 +38,9 @@ done
 for port in 2201 2202 2203; do
   for _ in $(seq 50); do (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null && break; sleep 0.1; done
 done
-FASTREMOTE_TEST_USER=$user FASTREMOTE_TEST_PASSWORD=$password "$check" "$folder" 2201
+if ! FASTREMOTE_TEST_USER=$user FASTREMOTE_TEST_PASSWORD=$password "$check" "$folder" 2201; then
+  echo "What the first server says about key files:"
+  grep -iE "publickey|authorized_keys|ownership|permission|denied|refus" "$folder/sshd1.log" | grep -v "PASSWORD" | head -60
+  ls -ld "/home/$user" "/home/$user/.ssh" "/home/$user/.ssh/authorized_keys"
+  exit 1
+fi
