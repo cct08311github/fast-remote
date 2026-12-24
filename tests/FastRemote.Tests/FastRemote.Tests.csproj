@@ -7,5 +7,6 @@
   <ItemGroup>
     <PackageReference Include="xunit.v3" Version="4.0.4" />
     <ProjectReference Include="../../src/FastRemote.Core/FastRemote.Core.csproj" />
+    <ProjectReference Include="../../src/FastRemote.Terminal/FastRemote.Terminal.csproj" />
   </ItemGroup>
 </Project>

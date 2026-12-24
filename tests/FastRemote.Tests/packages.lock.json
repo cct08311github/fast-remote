@@ -131,6 +131,9 @@
       },
       "fastremote.core": {
         "type": "Project"
+      },
+      "fastremote.terminal": {
+        "type": "Project"
       }
     }
   }

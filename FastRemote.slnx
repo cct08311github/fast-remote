@@ -6,4 +6,5 @@
   <Project Path="tests/FastRemote.SshCheck/FastRemote.SshCheck.csproj" />
   <Project Path="src/FastRemote.Core/FastRemote.Core.csproj" />
   <Project Path="tests/FastRemote.Tests/FastRemote.Tests.csproj" />
+  <Project Path="src/FastRemote.Terminal/FastRemote.Terminal.csproj" />
 </Solution>
