@@ -20,9 +20,7 @@ internal static class Today
         var user = Tokens.UserSid();
         foreach (var folder in new[] { Path.GetDirectoryName(program)!, Path.GetDirectoryName(Environment.ProcessPath!)!, results })
             Containers.Run("icacls", folder, "/grant", $"*{user}:(OI)(CI)M", "/T", "/Q");
-        var token = Tokens.NormalUser();
-        using var parent = Started.WithToken(token, new Way("parent", "normal user"), Environment.ProcessPath!, ["--today-parent", program, results]);
-        CloseHandle(token);
+        using var parent = Started.Parent(Environment.ProcessPath!, ["--today-parent", program, results]);
         var reading = Task.Run(() => Copy(parent.Output));
         var errors = Task.Run(() => Copy(parent.Errors));
         var ended = parent.WaitForExit(120_000);
@@ -45,6 +43,15 @@ internal static class Today
         foreach (var standard in new[] { -10, -11, -12 }) SetHandleInformation(GetStdHandle(standard), 1, 0);
         var table = new StringBuilder($"==== the connection process as it is started today ====\nWindows {Environment.OSVersion.Version}\nparent: {Tokens.Describe(GetCurrentProcess())}\n");
         void Row(string item, string status, string facts) => table.AppendLine($"{item} | {status} | {Report.Clean(facts)}");
+        var (standing, refusal) = Tokens.Standing();
+        table.AppendLine($"parent stands as: {standing}");
+        if (refusal is not null)
+        {
+            Row("all", "NOT TESTED", refusal);
+            Console.WriteLine(table);
+            File.WriteAllText(Path.Combine(results, "today.txt"), table.ToString());
+            return 1;
+        }
 
         string Folder(Environment.SpecialFolder kind) => Environment.GetFolderPath(kind, Environment.SpecialFolderOption.Create);
         var local = Folder(Environment.SpecialFolder.LocalApplicationData);

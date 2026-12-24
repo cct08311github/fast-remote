@@ -106,9 +106,7 @@ static int All(string set, string connection, string results)
     {
         var limit = (int)Math.Min(seconds, allSeconds - clock.Elapsed.TotalSeconds);
         if (limit < 40) return "not run, the time for the whole experiment was used up";
-        var token = Tokens.NormalUser();
-        using var process = Started.WithToken(token, new Way("parent", "normal user"), Environment.ProcessPath!, arguments);
-        Native.CloseHandle(token);
+        using var process = Started.Parent(Environment.ProcessPath!, arguments);
         var reading = Task.Run(() =>
         {
             using var reader = new StreamReader(process.Output, Encoding.UTF8);

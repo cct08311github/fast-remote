@@ -8,7 +8,7 @@ namespace SandboxTry;
 internal static unsafe class Tokens
 {
     private const uint MaximumAllowed = 0x02000000, Query = 0x8;
-    private const int User = 1, Groups = 2, Privileges = 3, Owner = 4, DefaultDacl = 6, Restricted = 11, IntegrityLevel = 25, IsAppContainer = 29, Capabilities = 30, AppContainerSid = 31;
+    private const int Elevation = 20, User = 1, Groups = 2, Privileges = 3, Owner = 4, DefaultDacl = 6, Restricted = 11, IntegrityLevel = 25, IsAppContainer = 29, Capabilities = 30, AppContainerSid = 31;
     public const string Low = "S-1-16-4096", Medium = "S-1-16-8192";
 
     public static void Win(int result, string what)
@@ -91,18 +91,13 @@ internal static unsafe class Tokens
         return all;
     }
 
-    private static void RemovePrivileges(nint token, params string[] keep)
-    {
-        const uint removed = 0x4;
-        var state = stackalloc byte[16];
-        foreach (var (name, luid) in PrivilegesOf(token))
-        {
-            if (keep.Contains(name)) continue;
-            *(uint*)state = 1;
-            *(LuidAndAttributes*)(state + 4) = new LuidAndAttributes { Luid = luid, Attributes = removed };
-            Win(AdjustTokenPrivileges(token, 0, state, 16, 0, 0), "AdjustTokenPrivileges " + name);
-        }
-    }
+    /// <summary>
+    /// The handle of the own primary token itself. CreateProcessAsUserW needs no privilege only for a plain duplicate of
+    /// that token or a restricted version made directly from it, so nothing is duplicated before the one call that
+    /// restricts. TOKEN_ASSIGN_PRIMARY, DUPLICATE, QUERY and ADJUST_DEFAULT (integrity, owner, default DACL); the new
+    /// token has the same access.
+    /// </summary>
+    private static nint Own() => Open(GetCurrentProcess(), 0x1 | 0x2 | 0x8 | 0x80);
 
     /// <summary>
     /// What a user who is no administrator has: the group of the administrators only for refusing, the five privileges of a
@@ -111,17 +106,34 @@ internal static unsafe class Tokens
     public static nint NormalUser()
     {
         const uint luaToken = 0x4;
-        var from = Duplicate();
+        string[] keep = ["SeChangeNotifyPrivilege", "SeShutdownPrivilege", "SeUndockPrivilege", "SeIncreaseWorkingSetPrivilege", "SeTimeZonePrivilege"];
+        var own = Own();
+        var delete = PrivilegesOf(own).Where(p => !keep.Contains(p.Name)).Select(p => new LuidAndAttributes { Luid = p.Luid }).ToArray();
         var administrators = new SidAndAttributes { Sid = Sid("S-1-5-32-544") };
         nint token;
-        Win(CreateRestrictedToken(from, luaToken, 1, &administrators, 0, null, 0, null, &token), "CreateRestrictedToken LUA_TOKEN");
-        CloseHandle(from);
-        RemovePrivileges(token, "SeChangeNotifyPrivilege", "SeShutdownPrivilege", "SeUndockPrivilege", "SeIncreaseWorkingSetPrivilege", "SeTimeZonePrivilege");
+        fixed (LuidAndAttributes* removed = delete)
+            Win(CreateRestrictedToken(own, luaToken, 1, &administrators, (uint)delete.Length, removed, 0, null, &token), "CreateRestrictedToken LUA_TOKEN");
+        CloseHandle(own);
         SetIntegrity(token, Medium);
         var user = Sid(UserSid());
         Win(SetTokenInformation(token, Owner, &user, (uint)sizeof(nint)), "SetTokenInformation owner");
         SetDacl(token, $"D:(A;;GA;;;{UserSid()})(A;;GA;;;SY)");
         return token;
+    }
+
+    /// <summary>Elevation, integrity and privileges of this process, and why nothing should be measured under it, or null.</summary>
+    public static (string Facts, string? Refusal) Standing()
+    {
+        var own = Open(GetCurrentProcess(), Query);
+        var elevated = Read(own, Elevation)[0] != 0;
+        var label = Read(own, IntegrityLevel);
+        string integrity;
+        fixed (byte* at = label) integrity = SidText(*(nint*)at);
+        var privileges = PrivilegesOf(own).Select(p => p.Name).ToArray();
+        CloseHandle(own);
+        var powerful = privileges.Where(p => p is "SeAssignPrimaryTokenPrivilege" or "SeImpersonatePrivilege").ToArray();
+        return ($"elevated {(elevated ? "YES" : "no")}; integrity {integrity}; privileges [{string.Join(",", privileges)}]",
+            powerful.Length == 0 ? null : $"the parent holds {string.Join(" and ", powerful)}: it is not a normal user, so nothing is measured");
     }
 
     private static void SetDacl(nint token, string sddl)
@@ -138,9 +150,10 @@ internal static unsafe class Tokens
     /// The groups only for refusing, except Everyone, Users and the logon SID, no privileges but the one for passing through
     /// folders, and the given restricting SIDs: a thing can be opened only if one of them is allowed to open it too.
     /// </summary>
-    private static nint Restrict(nint token, string[] names)
+    private static nint Restrict(string[] names)
     {
         const uint disableMaxPrivilege = 0x1, label = 0x20, logonId = 0xC0000000;
+        var token = Own();
         var data = Read(token, Groups);
         List<nint> disable = [];
         nint logon = 0;
@@ -168,8 +181,7 @@ internal static unsafe class Tokens
     /// <summary>The token of one way of starting the connection process. Made from the token of the caller.</summary>
     public static nint ForWay(Way way)
     {
-        var token = Duplicate();
-        if (way.Restricting is { } names) token = Restrict(token, names);
+        var token = way.Restricting is { } names ? Restrict(names) : Duplicate();
         if (way.Low) SetIntegrity(token, Low);
         return token;
     }

@@ -34,6 +34,14 @@ internal sealed class WayRun
     {
         var name = _way.Name;
         Report.Fact($"parent: {Tokens.Describe(GetCurrentProcess())}");
+        var (standing, refusal) = Tokens.Standing();
+        Report.Fact($"parent stands as: {standing}");
+        if (refusal is not null)
+        {
+            foreach (var (item, _) in Report.Steps.Concat(Report.Probes).Concat(Report.Facts)) Report.Result(name, item, "NOT TESTED", refusal);
+            _main.Dispose();
+            return;
+        }
         // Above what else is on the screen, and in front, as a program that a person uses.
         SetWindowPos(_main.Handle, -1, 0, 0, 0, 0, 0x1 | 0x2);
         Activate();

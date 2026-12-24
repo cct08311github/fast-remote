@@ -19,8 +19,6 @@ env:
 jobs:
   # What the connection process of today can reach. No sign-in, and nothing of the computer is set up for it.
   today:
-    # Has run. Kept for another look.
-    if: false
     runs-on: windows-latest
     timeout-minutes: 15
     steps:

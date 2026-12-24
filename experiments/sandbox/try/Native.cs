@@ -56,7 +56,8 @@ internal static unsafe partial class Native
     [LibraryImport("advapi32", SetLastError = true)] public static partial int DuplicateTokenEx(nint token, uint access, nint security, int level, int type, nint* result);
     [LibraryImport("advapi32", SetLastError = true)] public static partial int GetTokenInformation(nint token, int kind, void* data, uint size, uint* needed);
     [LibraryImport("advapi32", SetLastError = true)] public static partial int SetTokenInformation(nint token, int kind, void* data, uint size);
-    [LibraryImport("advapi32", SetLastError = true)] public static partial int AdjustTokenPrivileges(nint token, int disableAll, void* state, uint size, nint previous, nint needed);
+    [LibraryImport("advapi32", SetLastError = true)]
+    public static partial int CreateProcessWithTokenW(nint token, uint logonFlags, char* application, char* commandLine, uint flags, void* environment, char* directory, StartupInfo* startup, ProcessInformation* information);
     [LibraryImport("advapi32", SetLastError = true)]
     public static partial int CreateRestrictedToken(nint token, uint flags, uint disableCount, SidAndAttributes* disable, uint deleteCount, LuidAndAttributes* delete, uint restrictCount, SidAndAttributes* restrict, nint* result);
     [LibraryImport("advapi32", EntryPoint = "ConvertStringSidToSidW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)] public static partial int ConvertStringSidToSid(string text, nint* sid);
