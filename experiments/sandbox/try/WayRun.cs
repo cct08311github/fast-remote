@@ -40,7 +40,8 @@ internal sealed partial class WayRun
         Report.Fact($"parent stands as: {standing}");
         if (refusal is not null)
         {
-            var items = _way.Answer is null ? Report.Steps.Concat(Report.Probes).Concat(Report.Facts) : Report.WarningSteps.Concat(Report.Facts.Take(1));
+            var items = !_way.Warns ? Report.Steps.Concat(Report.Probes).Concat(Report.Facts)
+                : (_way.Memory is null ? Report.WarningSteps : Report.MemorySteps).Concat(Report.Facts.Take(1));
             foreach (var (item, _) in items) Report.Result(name, item, "NOT TESTED", refusal);
             _main.Dispose();
             return;
@@ -49,7 +50,7 @@ internal sealed partial class WayRun
         SetWindowPos(_main.Handle, -1, 0, 0, 0, 0, 0x1 | 0x2);
         // Where a warning is expected, only on top and not kept there: the program's window does not stay above all others,
         // and the warning is a window of another process.
-        if (_way.Answer is not null) SetWindowPos(_main.Handle, -2, 0, 0, 0, 0, 0x1 | 0x2);
+        if (_way.Warns) SetWindowPos(_main.Handle, -2, 0, 0, 0, 0, 0x1 | 0x2);
         Activate();
         if (_way.Labels)
         {
@@ -80,9 +81,10 @@ internal sealed partial class WayRun
             Activate();
             return inside ? facts : throw new InvalidOperationException(facts);
         });
-        if (_way.Answer is { } answer)
+        if (_way.Warns)
         {
-            Warned(answer);
+            if (_way.Memory is { } memory) Remembering(memory);
+            else Warned(_way.Answer!);
             _link?.Send("disconnect");
             _link?.TryWait(10, "disconnected");
             _link?.Dispose();

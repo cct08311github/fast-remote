@@ -34,6 +34,20 @@ internal static class Report
         ("picture", "picture is really drawn"),
     ];
 
+    /// <summary>The steps of the ways about "Don't ask me again".</summary>
+    public static readonly (string Id, string Title)[] MemorySteps =
+    [
+        .. Steps[..3],
+        ("record", "what is remembered for the made-up server, before"),
+        ("warning", "the warning appears, or where that is the question, a sign-in without it"),
+        ("asked", "finding: asked again or not"),
+        ("answer", "mouse clicks on the warning"),
+        ("outcome", "No: the connection ends without a sign-in; else: signed in"),
+        ("picture", "picture is really drawn"),
+        ("end", "the process at \"exit\""),
+        ("written", "what is remembered for the made-up server, after"),
+    ];
+
     public static readonly (string Id, string Title)[] Probes =
     [
         ("read-documents", "read a file in Documents"),

@@ -4,7 +4,7 @@ using System.Text;
 using FastRemote.Rdp;
 using SandboxTry;
 
-// Experiment for issue 10: can the connection process run with fewer rights? Arguments: the set of ways (target or warning),
+// Experiment for issue 10: can the connection process run with fewer rights? Arguments: the set of ways (target, warning or remember),
 // FastRemote.Connection.exe and a folder for the results. It needs target.ps1.
 // Not by the console: a helper has none.
 Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
@@ -24,7 +24,7 @@ switch (args)
     case [var set, var connection, var results] when Sets.ContainsKey(set):
         return All(set, Path.GetFullPath(connection), Directory.CreateDirectory(results).FullName);
     default:
-        Console.WriteLine("Usage: SandboxTry target|warning <FastRemote.Connection.exe> <results folder>");
+        Console.WriteLine("Usage: SandboxTry target|warning|remember <FastRemote.Connection.exe> <results folder>");
         return 2;
 }
 
@@ -42,7 +42,8 @@ static unsafe int SelfCheck()
     var ids = Report.Steps.Concat(Report.Probes).Concat(Report.Facts).Select(i => i.Id).ToArray();
     var names = Way.All.Select(w => w.Name).ToArray();
     var warning = Report.WarningSteps.Select(i => i.Id).ToArray();
-    var good = wrong.Length == 0 && ids.Distinct().Count() == ids.Length && warning.Distinct().Count() == warning.Length && names.Distinct().Count() == names.Length
+    var memory = Report.MemorySteps.Select(i => i.Id).ToArray();
+    var good = wrong.Length == 0 && ids.Distinct().Count() == ids.Length && warning.Distinct().Count() == warning.Length && memory.Distinct().Count() == memory.Length && names.Distinct().Count() == names.Length
         && Sets.Values.SelectMany(s => s).All(names.Contains);
     Console.WriteLine(good ? $"selfcheck passed: 8 structures, {Report.Steps.Length} steps, {Report.Probes.Length} probes, {Way.All.Length} ways" : "selfcheck FAILED");
     return good ? 0 : 1;
@@ -75,10 +76,11 @@ static int All(string set, string connection, string results)
     var ends = new Dictionary<string, string>();
     List<(string Label, Way Way)> runs = [];
     var clock = Stopwatch.StartNew();
-    // The ways with the warning run after those of the target, in the same step of the job: they get less time.
+    // The ways with the warning run after those of the target, in the same step of the job: each set has a time of its own.
     var isWarning = set == "warning";
-    var allSeconds = isWarning ? 4 * 60 : 14 * 60;
-    var steps = isWarning ? Report.WarningSteps : Report.Steps;
+    var isMemory = set == "remember";
+    var allSeconds = isWarning ? 4 * 60 : isMemory ? 6 * 60 : 14 * 60;
+    var steps = isWarning ? Report.WarningSteps : isMemory ? Report.MemorySteps : Report.Steps;
 
     string Child(string label, string[] arguments, int seconds)
     {
@@ -149,9 +151,10 @@ static int All(string set, string connection, string results)
     var disk = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath!)!, "nolabel.vhd");
     var names = Sets[set];
     // The warning ways try nothing with the made-up folder, so they need no such disk.
-    if (!isWarning && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" && names.Any(n => Way.Named(n).Labels))
+    if (set == "target" && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" && names.Any(n => Way.Named(n).Labels))
         Environment.SetEnvironmentVariable("SANDBOX_NOLABEL", FatDisk(disk, true));
     ServerLines();
+    if (isMemory) Console.WriteLine($"remembered before the first way: {Remembered.Describe()}");
     try
     {
         var queue = new Queue<string>(names);
@@ -180,10 +183,11 @@ static int All(string set, string connection, string results)
     finally
     {
         if (Environment.GetEnvironmentVariable("SANDBOX_NOLABEL") is not null) FatDisk(disk, false);
+        if (isMemory) Console.WriteLine($"at the end, {Remembered.Remove()}; then: {Remembered.Describe()}");
     }
 
     var text = new StringBuilder($"\n==================== TABLE of the set {set} ====================\n{string.Join('\n', given)}\nway | item | status | facts\n");
-    var rows = isWarning ? steps.Concat(Report.Facts.Take(1)).ToArray()
+    var rows = isWarning || isMemory ? steps.Concat(Report.Facts.Take(1)).ToArray()
         : Report.Steps.Concat(Report.Facts.Take(1)).Concat(Report.Probes).Concat(Report.Facts.Skip(1)).ToArray();
     foreach (var (label, way) in runs)
     {
@@ -192,7 +196,9 @@ static int All(string set, string connection, string results)
         lock (table)
             foreach (var (item, title) in rows)
             {
-                var (status, facts) = table.TryGetValue((label, item), out var found) ? found : ("NOT TESTED", "no result: " + ends.GetValueOrDefault(label));
+                // In the last set, what a way could not report because its time was over is named as such.
+                var missing = isMemory && !string.IsNullOrEmpty(ends.GetValueOrDefault(label)) ? "NOT FINISHED" : "NOT TESTED";
+                var (status, facts) = table.TryGetValue((label, item), out var found) ? found : (missing, "no result: " + ends.GetValueOrDefault(label));
                 text.AppendLine($"{label} | {item} ({title}) | {status} | {facts}");
             }
     }
@@ -200,14 +206,23 @@ static int All(string set, string connection, string results)
     text.AppendLine("item | " + string.Join(" | ", runs.Select(r => r.Label)));
     lock (table)
         foreach (var (item, _) in rows)
-            text.AppendLine($"{item} | " + string.Join(" | ", runs.Select(r => table.TryGetValue((r.Label, item), out var found) ? Short(found.Status) : "-")));
+            text.AppendLine($"{item} | " + string.Join(" | ", runs.Select(r => table.TryGetValue((r.Label, item), out var found) ? Short(found.Status)
+                : isMemory && !string.IsNullOrEmpty(ends.GetValueOrDefault(r.Label)) ? "NOT FINISHED" : "-")));
     text.AppendLine("yes = WORKS, NO = DOES NOT WORK, open = ALLOWED, shut = REFUSED, - = NOT TESTED.");
+    if (isMemory)
+        lock (table) text.AppendLine(Remembered.Proves(table.GetValueOrDefault(("warn-low-known", "asked")).Facts, table.GetValueOrDefault(("warn-low-changed", "record")).Facts));
     Console.WriteLine(text);
     File.WriteAllText(Path.Combine(results, "table.txt"), text.ToString());
     // The one thing that has to hold: where the control can accept the warning and sign in, low integrity can too.
     if (isWarning && Failed("warn-medium-yes") is null && Failed("warn-low-yes") is { } lowFailed)
     {
         Console.WriteLine($"FAILED: the warning was accepted and signed in at medium integrity, but not at low: {lowFailed}");
+        return 1;
+    }
+    // Every way of this set has to run through. The findings, asked again or not, fail nothing.
+    if (isMemory && runs.Select(r => Failed(r.Label)).FirstOrDefault(f => f is not null) is { } broken)
+    {
+        Console.WriteLine($"FAILED: a way about what is remembered did not finish or did not work: {broken}");
         return 1;
     }
     // Otherwise red only if nothing could be measured. What does not work is a result, not a failure of the experiment.
@@ -237,5 +252,7 @@ internal static partial class Program
         ["target"] = ["none", "low-labels-product", "none-wrong"],
         // After the server's certificate was taken out of what Windows trusts. Each way shows again that nothing was kept.
         ["warning"] = ["warn-medium-no", "warn-medium-yes", "warn-low-no", "warn-low-yes"],
+        // With the certificate still not trusted: "Don't ask me again". The order matters, each way meets what the one before left.
+        ["remember"] = ["warn-low-remember", "warn-low-again", "warn-medium-remember", "warn-low-known", "warn-low-changed"],
     };
 }

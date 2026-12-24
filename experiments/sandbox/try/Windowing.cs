@@ -63,6 +63,16 @@ internal static unsafe partial class Windowing
     /// <summary>The visible button with this text in a window, or 0.</summary>
     public static nint Button(nint window, string text) => Windows(window).FirstOrDefault(w => Class(w) == "Button" && Text(w).Replace("&", "") == text);
 
+    /// <summary>The check box "Don't ask me again for connections to this computer", which is of the class of buttons, or 0.</summary>
+    public static nint DontAsk(nint window) => Windows(window).FirstOrDefault(w => Class(w) == "Button" && Text(w).Replace("&", "").StartsWith("Don't ask me again", StringComparison.Ordinal));
+
+    /// <summary>BM_GETCHECK: 1 when the box is checked, 0 when not, -1 when it does not answer.</summary>
+    public static int Checked(nint box)
+    {
+        nint state = 0;
+        return SendMessageTimeoutW(box, 0xF0, 0, 0, 0x2, 1000, &state) == 0 ? -1 : (int)state;
+    }
+
     /// <summary>The visible top-level window of a process that asks with "Yes" and "No", or 0.</summary>
     public static nint Question(int process) => Windows().FirstOrDefault(w => ProcessOf(w) == process && Button(w, "Yes") != 0 && Button(w, "No") != 0);
 

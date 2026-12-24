@@ -5,6 +5,9 @@ using static SandboxTry.Native;
 
 namespace SandboxTry;
 
+/// <summary>The ways about "Don't ask me again", in the order in which they run.</summary>
+internal enum Memory { LowRemember, LowAgain, MediumRemember, LowKnown, LowChanged }
+
 /// <summary>One way of starting the connection process.</summary>
 internal sealed record Way(string Name, string What)
 {
@@ -22,6 +25,10 @@ internal sealed record Way(string Name, string What)
     /// after that certificate was taken out of what Windows trusts.
     /// </summary>
     public string? Answer { get; init; }
+    /// <summary>Its part in what the control remembers about an accepted certificate, also without trust in it.</summary>
+    public Memory? Memory { get; init; }
+    /// <summary>A way of the parts in which the warning about a certificate is expected.</summary>
+    public bool Warns => Answer is not null || Memory is not null;
 
     public static readonly Way[] All =
     [
@@ -32,6 +39,11 @@ internal sealed record Way(string Name, string What)
         new("warn-medium-yes", "certificate not trusted, control: the warning is accepted") { Answer = "Yes" },
         new("warn-low-no", "certificate not trusted, low integrity with labels and the product's limits: the warning is refused") { Low = true, Labels = true, Policy = true, OneProcess = true, Answer = "No" },
         new("warn-low-yes", "certificate not trusted, low integrity with labels and the product's limits: the warning is accepted") { Low = true, Labels = true, Policy = true, OneProcess = true, Answer = "Yes" },
+        new("warn-low-remember", "low: check box \"Don't ask me again\", then Yes") { Low = true, Labels = true, Policy = true, OneProcess = true, Memory = SandboxTry.Memory.LowRemember },
+        new("warn-low-again", "low again: is it asked again?") { Low = true, Labels = true, Policy = true, OneProcess = true, Memory = SandboxTry.Memory.LowAgain },
+        new("warn-medium-remember", "control: check box \"Don't ask me again\", then Yes") { Memory = SandboxTry.Memory.MediumRemember },
+        new("warn-low-known", "low, with what is remembered then: is it asked?") { Low = true, Labels = true, Policy = true, OneProcess = true, Memory = SandboxTry.Memory.LowKnown },
+        new("warn-low-changed", "low, the remembered hash changed so that it does not fit: it must ask") { Low = true, Labels = true, Policy = true, OneProcess = true, Memory = SandboxTry.Memory.LowChanged },
     ];
 
     public static Way Named(string name) => All.Single(w => w.Name == name);

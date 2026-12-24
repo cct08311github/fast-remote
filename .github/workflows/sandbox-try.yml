@@ -120,7 +120,10 @@ jobs:
           }
           "==== the certificate $thumbprint of the made-up server is no longer trusted"
           artifacts/sandbox-try/SandboxTry.exe warning artifacts/connection/FastRemote.Connection.exe artifacts/results/warning
-          exit $LASTEXITCODE
+          $warning = $LASTEXITCODE
+          # "Don't ask me again", with the certificate still not trusted. It runs also when a way above did not work.
+          artifacts/sandbox-try/SandboxTry.exe remember artifacts/connection/FastRemote.Connection.exe artifacts/results/remember
+          exit ($warning -bor $LASTEXITCODE)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

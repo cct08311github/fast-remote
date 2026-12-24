@@ -41,44 +41,74 @@ internal sealed partial class WayRun
         {
             Live();
             Thread.Sleep(500);
-            var button = Windowing.Button(warning, answer);
-            if (button == 0) throw new InvalidOperationException($"the warning has no button \"{answer}\"");
-            var (x, y) = Windowing.Middle(button);
-            var raised = Windowing.At(x, y) != button;
-            if (raised)
-            {
-                // As the program raises a prompt of a connection: on top, not moved, not activated.
-                SetWindowPos(warning, 0, 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
-                Thread.Sleep(500);
-                var there = Windowing.At(x, y);
-                if (there != button) throw new InvalidOperationException($"the button is covered by {MainWindow.ClassOf(there)} of process {ProcessOf(there)}, so it was not clicked");
-            }
-            MainWindow.Click(x, y);
-            return $"the left button at {x},{y}, on \"{answer}\"; {(raised ? "the warning was covered and was raised first" : "the button was in sight")}";
+            return Press(warning, Windowing.Button(warning, answer), $"\"{answer}\"");
         });
         Step("outcome", 75, () =>
         {
             var link = Live();
-            var end = link.TryWait(45, "connected", "signed in", "disconnected", "problem", "fatal");
-            if (accepts)
-            {
-                if (end?.Kind == "connected" && _events is not null) end = link.TryWait(10, "signed in", "disconnected") ?? end;
-                return end?.Kind == "signed in" || end?.Kind == "connected" && _events is not null ? $"{end.Kind} after {link.Clock.ElapsedMilliseconds} ms from the start"
-                    : throw new InvalidOperationException($"ended with \"{end?.Kind ?? "nothing in time"}\" {end?.Code}/{end?.Extended} {end?.Text}; {State(link)}");
-            }
-            var said = $"\"{end?.Kind ?? "nothing in time"}\" {end?.Code}/{end?.Extended} {end?.Text}";
-            if (end?.Kind != "disconnected" || link.Seen.Any(e => e.Kind is "connected" or "signed in"))
-                throw new InvalidOperationException($"after refusing: {said}; {State(link)}");
-            link.Send("ping");
-            if (link.TryWait(5, "pong") is null) throw new InvalidOperationException($"ended with {said}, but the process does not answer; {State(link)}");
-            if (Windowing.Question(link.Process.Id) != 0) throw new InvalidOperationException($"ended with {said}, but a question is still there");
-            link.Send("exit");
-            if (!link.Process.WaitForExit(5000) || link.Process.ExitCode != "0x00000000")
-                throw new InvalidOperationException($"ended with {said}, but the process did not end well: {State(link)}");
-            return $"no sign-in, ended with {said}; the process answered and then ended with 0";
+            if (accepts) return SignedIn(link, link.TryWait(45, "connected", "signed in", "disconnected", "problem", "fatal"));
+            var refused = Refused(link);
+            return $"{refused}; THE PROCESS AFTERWARDS: {End(link)}";
         });
         if (accepts) Step("picture", 100, Picture);
         else Report.Result(_way.Name, "picture", "NOT TESTED", _stopped is null ? "refused: there is no sign-in and no picture" : $"the way stopped at {_stopped}");
+    }
+
+    /// <summary>A real click of the left button on a button of the warning, and nothing else.</summary>
+    private static string Press(nint warning, nint button, string what)
+    {
+        if (button == 0) throw new InvalidOperationException($"the warning has no button {what}");
+        var (x, y) = Windowing.Middle(button);
+        var raised = Windowing.At(x, y) != button;
+        if (raised)
+        {
+            // As the program raises a prompt of a connection: on top, not moved, not activated.
+            SetWindowPos(warning, 0, 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
+            Thread.Sleep(500);
+            var there = Windowing.At(x, y);
+            if (there != button) throw new InvalidOperationException($"the button {what} is covered by {MainWindow.ClassOf(there)} of process {ProcessOf(there)}, so it was not clicked");
+        }
+        MainWindow.Click(x, y);
+        return $"the left button at {x},{y}, on {what}; {(raised ? "the warning was covered and was raised first" : "the button was in sight")}";
+    }
+
+    private string SignedIn(Link link, SessionEvent? end)
+    {
+        if (end?.Kind == "connected" && _events is not null) end = link.TryWait(10, "signed in", "disconnected") ?? end;
+        return end?.Kind == "signed in" || end?.Kind == "connected" && _events is not null ? $"{end.Kind} after {link.Clock.ElapsedMilliseconds} ms from the start"
+            : throw new InvalidOperationException($"ended with \"{end?.Kind ?? "nothing in time"}\" {end?.Code}/{end?.Extended} {end?.Text}; {State(link)}");
+    }
+
+    /// <summary>What has to hold after "No". How the process ends is not part of it, see End.</summary>
+    private static string Refused(Link link)
+    {
+        var end = link.TryWait(45, "connected", "signed in", "disconnected", "problem", "fatal");
+        var said = $"\"{end?.Kind ?? "nothing in time"}\" {end?.Code}/{end?.Extended} {end?.Text}";
+        // 263 is what the control says when the person does not accept the certificate.
+        if (end is not { Kind: "disconnected", Code: 263 } || link.Seen.Any(e => e.Kind is "connected" or "signed in"))
+            throw new InvalidOperationException($"after refusing: {said}; {State(link)}");
+        link.Send("ping");
+        if (link.TryWait(5, "pong") is null) throw new InvalidOperationException($"ended with {said}, but the process does not answer; {State(link)}");
+        if (Windowing.Question(link.Process.Id) != 0) throw new InvalidOperationException($"ended with {said}, but a question is still there");
+        return $"no sign-in, ended with {said}; the process answered a ping and no question is left";
+    }
+
+    /// <summary>
+    /// Asks the process to end and says what it did. One that does not end is ended here, as the program does after a few
+    /// seconds; that is said and is no failure. One that ended before it was asked, or with another code than 0, is.
+    /// </summary>
+    private static string End(Link link)
+    {
+        if (link.Process.HasExited) throw new InvalidOperationException($"the process had ended BY ITSELF before it was asked to, with {link.Process.ExitCode}; {State(link)}");
+        link.Send("exit");
+        if (!link.Process.WaitForExit(5000))
+        {
+            link.Process.Kill();
+            link.Process.WaitForExit(5000);
+            return "it did NOT end at \"exit\" within 5 s and was ended";
+        }
+        return link.Process.ExitCode == "0x00000000" ? "it ended by itself at \"exit\" with 0"
+            : throw new InvalidOperationException($"it ended at \"exit\" with {link.Process.ExitCode}; {State(link)}");
     }
 
     private static string Owner(uint process)
