@@ -23,6 +23,8 @@ internal static partial class LiveTest
     {
         // It signs in to the computer it runs on.
         (RdpProcess.ForTests, RdpProcess.SignsInHere) = (true, true);
+        // The texts are Chinese, and the other side reads UTF-8.
+        Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
         var user = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_USER") ?? "";
         var password = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? "";
         Account Make(Protocol protocol, string domain, string secret)
@@ -654,10 +656,26 @@ internal static partial class LiveTest
             await Task.Delay(500);
         }
 
-        // The real warning about a certificate: this computer by an address that its certificate does not name. Never accepted.
+        // The real warning about a certificate: this computer by an address that its certificate does not name. That is the
+        // only certificate that is ever accepted here, by a click, for one connection to the made-up list: nothing is
+        // remembered, nothing is added to what Windows trusts, and no setting of the control is changed. At medium integrity
+        // the sign-in follows. At low Windows lets nobody sign in to the computer itself, so there the answer is what counts.
+        // The program has more rights than the connection process both times, on a runner too.
         async Task CertificateWarning()
         {
-            Host odd = desk with { Id = Guid.NewGuid(), Name = "憑證不符", Address = "127.0.0.2" };
+            foreach (var isMedium in new[] { true, false })
+                foreach (var accepts in new[] { false, true })
+                {
+                    RdpProcess.SignsInHere = isMedium;
+                    await Warned(isMedium ? "medium" : "low", accepts);
+                }
+            RdpProcess.SignsInHere = true;
+        }
+
+        async Task Warned(string level, bool accepts)
+        {
+            var about = $"certificate warning at {level}, {(accepts ? "accepted" : "refused")}";
+            Host odd = desk with { Id = Guid.NewGuid(), Name = $"憑證不符 {level} {accepts}", Address = "127.0.0.2" };
             window.Book.Change(i => i with { Hosts = [odd, .. i.Hosts] });
             window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == odd.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
             var takenBack = Keyboard.TakenBack;
@@ -665,36 +683,69 @@ internal static partial class LiveTest
             var tab = (RdpTab)window.Current!;
             var connected = false;
             tab.Changed += () => connected |= tab.State == TabState.Connected;
+            // Every report, with its codes and the exit code of the process. None has a user name or password.
+            tab.Reported = report =>
+            {
+                if (report.Kind is not ("focus" or "listening")) Console.WriteLine($"fact {about}: report at {report.At} ms: {report.Kind} {report.Code}/{report.Extended} {report.Text?.ReplaceLineEndings(" ")}");
+            };
             nint prompt = 0;
             await Until(20, () => (prompt = Native.PromptOf(tab.ProcessId)) != 0 || tab.State != TabState.Connecting, "", required: false);
-            if (prompt == 0) Console.WriteLine($"fact NOT TESTED: no certificate warning appeared, the connection is {tab.State} {tab.Detail}");
-            else
+            Console.WriteLine($"fact {about}: integrity 0x{Native.Integrity(tab.ProcessId):X} of the connection, 0x{Native.Integrity(Environment.ProcessId):X} of the program");
+            if (prompt == 0)
+            {
+                await Task.Delay(1000);
+                Require(false, $"No {about}: the connection is {tab.State}, \"{tab.CardText.ReplaceLineEndings(" | ")}\".");
+                window.Close(tab);
+                return;
+            }
+            await Task.Delay(500);
+            var owner = Native.GetWindow(prompt, 4);
+            var isOwn = owner != 0 && owner != frame && Native.ProcessNumber(owner) == (uint)tab.ProcessId;
+            Console.WriteLine($"fact {about}: class {Native.ClassOf(prompt)}, title \"{Native.TextOf(prompt)}\", owner {(owner == 0 ? "none" : owner == frame ? "the main window" : $"{Native.ClassOf(owner)} of {Native.ProcessNumber(owner)}")}, "
+                + $"main window {(Native.IsWindowEnabled(frame) != 0 ? "enabled" : "disabled")}, in front {Native.ClassOf(Native.GetForegroundWindow())} of {Native.ProcessNumber(Native.GetForegroundWindow())} (connection {tab.ProcessId}, main {Environment.ProcessId}), "
+                + $"parts: {string.Join(", ", Native.Inside(prompt).Select(w => $"{Native.ClassOf(w)} \"{Native.ReadText(w)}\""))}");
+            Require(isOwn && Native.IsWindowEnabled(frame) != 0, $"The {about} does not belong to its connection process alone.");
+            await Stage($"certificate-{level}");
+            if (!accepts)
             {
                 var had = false;
                 for (var time = Stopwatch.StartNew(); time.ElapsedMilliseconds < 1500; await Task.Delay(5)) had |= Native.Root(Keyboard.Focused()) == prompt;
-                var front = Native.GetForegroundWindow();
-                var owner = Native.GetWindow(prompt, 4);
-                Console.WriteLine($"fact certificate warning: class {Native.ClassOf(prompt)}, title \"{Native.TextOf(prompt)}\", owner {(owner == 0 ? "none" : owner == frame ? "the main window" : Native.ClassOf(owner))}, main window {(Native.IsWindowEnabled(frame) != 0 ? "enabled" : "disabled")}, in front {Native.ClassOf(front)} of {Native.ProcessNumber(front)} (connection {tab.ProcessId}, main {Environment.ProcessId}), status {tab.Detail}");
-                await Stage("certificate");
                 await Stage("enter");
                 await Task.Delay(500);
                 var alone = Native.IsShown(prompt) && Native.Root(Keyboard.Focused()) != prompt;
                 var took = Keyboard.TakenBack > takenBack;
-                if (!took && !had) Console.WriteLine("fact NOT TESTED: the certificate warning never had the keyboard by itself, so taking it back was not checked");
+                if (!took && !had) Console.WriteLine($"fact NOT TESTED: the {about} never had the keyboard by itself, so taking it back was not checked");
                 // On the title bar, where there is nothing that could accept.
                 var (x, y) = Native.Title(prompt);
                 var seen = Native.RootAt(x, y) == prompt;
                 await Stage($"click {x} {y}");
                 await Task.Delay(1000);
                 var kept = Native.Root(Keyboard.Focused()) == prompt;
-                Console.WriteLine($"fact certificate warning: before a click {(alone ? "Enter did not reach it" : "Enter reached it")}, {(seen ? "it could be seen" : "it was covered")}, after a click it {(kept ? "had" : "did not have")} the keyboard");
-                Require(alone && seen && kept && (took || !had), "The certificate warning does not behave.");
-                // Closing means no.
-                Native.PostMessageW(prompt, 0x10, 0, 0);
-                await Task.Delay(1000);
+                Console.WriteLine($"fact {about}: before a click {(alone ? "Enter did not reach it" : "Enter reached it")}, {(seen ? "it could be seen" : "it was covered")}, after a click it {(kept ? "had" : "did not have")} the keyboard");
+                Require(alone && seen && kept && (took || !had), $"The {about} does not behave.");
             }
-            Require(!connected, "A connection with the wrong certificate was made.");
+            // The button itself, with the mouse, as a person does.
+            var answer = accepts ? "Yes" : "No";
+            var button = Native.Inside(prompt).FirstOrDefault(w => Native.ClassOf(w) == "Button" && Native.ReadText(w).Replace("&", "") == answer);
+            Require(button != 0, $"The {about} has no button \"{answer}\".");
+            if (button != 0)
+            {
+                var (left, down) = Native.At(button, 10, 0.5);
+                await Stage($"click {left} {down}");
+            }
+            await Until(30, () => accepts && level == "medium" ? tab.State != TabState.Connecting : tab.State == TabState.Ended, "", required: false);
+            await Task.Delay(1000);
+            var isAsking = Native.PromptOf(tab.ProcessId) != 0;
+            Console.WriteLine($"fact {about}: after the button the connection is {tab.State}, {(connected ? "it was signed in" : "never signed in")}, {(isAsking ? "a window is still there" : "no window")}, card \"{tab.CardText.ReplaceLineEndings(" | ")}\", front {Native.ClassOf(Native.GetForegroundWindow())} of {Native.ProcessNumber(Native.GetForegroundWindow())}");
+            Require(!isAsking && tab.Detail is not ("停止運作" or "行為異常"), $"The {about} did not end well.");
+            if (accepts && level == "medium")
+            {
+                Require(tab.State == TabState.Connected, $"After the {about} there is no sign-in.");
+                await Stage("accepted");
+            }
+            else Require(!connected && tab.State == TabState.Ended, $"After the {about} the connection did not end without a sign-in.");
             window.Close(tab);
+            await Task.Delay(500);
         }
 
         // Without a saved password the program asks, in the tab. The account window of Windows must never come.
@@ -872,6 +923,55 @@ internal static partial class LiveTest
         }
 
         public static nint Root(nint window) => GetAncestor(window, 2);
+
+        /// <summary>All the windows inside a window.</summary>
+        public static List<nint> Inside(nint window)
+        {
+            List<nint> all = [];
+            for (var child = FindWindowExW(window, 0, 0, 0); child != 0; child = FindWindowExW(window, child, 0, 0))
+            {
+                all.Add(child);
+                all.AddRange(Inside(child));
+            }
+            return all;
+        }
+
+        /// <summary>The text of a control of another process, which GetWindowText does not read.</summary>
+        public static string ReadText(nint window)
+        {
+            var text = stackalloc char[200];
+            nint length = 0;
+            const uint getText = 0x000D, abortIfHung = 2;
+            SendMessageTimeoutW(window, getText, 200, (nint)text, abortIfHung, 1000, &length);
+            return new string(text, 0, (int)length);
+        }
+
+        /// <summary>The integrity level of a process, such as 0x2000 for medium, or 0.</summary>
+        public static int Integrity(int process)
+        {
+            const uint limited = 0x1000, query = 0x8;
+            const int integrityLevel = 25;
+            var handle = OpenProcess(limited, 0, process);
+            if (handle == 0) return 0;
+            nint token = 0;
+            var label = stackalloc byte[256];
+            uint size = 0;
+            var level = 0;
+            if (OpenProcessToken(handle, query, &token) != 0 && GetTokenInformation(token, integrityLevel, label, 256, &size) != 0)
+            {
+                var sid = *(byte**)label;
+                level = *(int*)(sid + 8 + 4 * (sid[1] - 1));
+            }
+            if (token != 0) CloseHandle(token);
+            CloseHandle(handle);
+            return level;
+        }
+
+        [LibraryImport("user32")] private static partial nint SendMessageTimeoutW(nint window, uint message, nint w, nint l, uint how, uint milliseconds, nint* result);
+        [LibraryImport("kernel32")] private static partial nint OpenProcess(uint access, int inherit, int process);
+        [LibraryImport("kernel32")] private static partial int CloseHandle(nint handle);
+        [LibraryImport("advapi32")] private static partial int OpenProcessToken(nint process, uint access, nint* token);
+        [LibraryImport("advapi32")] private static partial int GetTokenInformation(nint token, int kind, void* data, uint size, uint* needed);
         public static nint WindowAt(int x, int y) => WindowFromPoint(new Point { X = x, Y = y });
         public static nint RootAt(int x, int y) => Root(WindowAt(x, y));
 

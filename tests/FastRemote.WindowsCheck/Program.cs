@@ -79,7 +79,7 @@ SessionEvent SignIn(Session session, double seconds = 90, SessionCommand? then =
 Check("The members of the control are where this program expects them", () =>
 {
     var slots = TypeLibrary.Slots("mstscax.dll", RdpControl.NonScriptable);
-    Require(slots["put_ClearTextPassword"] == RdpControl.PutPassword && slots["put_PromptForCredentials"] == RdpControl.PutPromptForCredentials
+    Require(slots["put_ClearTextPassword"] == RdpControl.PutPassword && slots["put_UIParentWindowHandle"] == RdpControl.PutParentWindow && slots["put_PromptForCredentials"] == RdpControl.PutPromptForCredentials
         && slots["put_NegotiateSecurityLayer"] == RdpControl.PutNegotiateSecurity && slots["put_AllowPromptingForCredentials"] == RdpControl.PutAllowPrompting
         && TypeLibrary.Slots("mstscax.dll", RdpControl.Extended)["put_Property"] == RdpControl.PutProperty, "A member is somewhere else.");
 });
@@ -327,7 +327,7 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
     var far = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
     var watching = Task.Run(() => { while (!done.IsCancellationRequested) { foreach (var address in Network.FarAddresses()) far[address] = true; Thread.Sleep(300); } });
     var clock = Stopwatch.StartNew();
-    using var tooLong = new Timer(_ => { try { app.Kill(true); } catch (Exception) { } }, null, 300_000, Timeout.Infinite);
+    using var tooLong = new Timer(_ => { try { app.Kill(true); } catch (Exception) { } }, null, 480_000, Timeout.Infinite);
     IDisposable? other = null;
     var mark = DateTime.Now;
     var wrongSignIns = false;

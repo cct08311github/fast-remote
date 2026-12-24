@@ -21,7 +21,7 @@ public static unsafe class SessionHost
     private static readonly DateTime Started = Process.GetCurrentProcess().StartTime.ToUniversalTime();
     private static StreamWriter _reports = StreamWriter.Null;
     private static bool _forTests;
-    private static nint _window, _prompt, _imeLike;
+    private static nint _window, _dialogs, _prompt, _imeLike;
     private static bool _promptRegistered;
     private static RdpControl? _control;
     private static int _width, _height, _scale, _lateSignIn;
@@ -86,6 +86,11 @@ public static unsafe class SessionHost
         fixed (char* name = ConnectionWindow.ClassName, title = "FastRemote")
             _window = Win32.CreateWindowEx(noTaskbar, name, title, popup | clip, 0, 0, _width, _height, 0, 0, 0, 0);
         if (_window == 0) throw new InvalidOperationException($"No window: {Marshal.GetLastPInvokeError()}.");
+        // Never shown. The dialogs of the control belong to it, see RdpControl.
+        const uint tool = 0x80;
+        fixed (char* kind = "Static", title = "FastRemote")
+            _dialogs = Win32.CreateWindowEx(tool, kind, title, popup, 0, 0, 0, 0, 0, 0, 0, 0);
+        if (_dialogs == 0) throw new InvalidOperationException($"No window for dialogs: {Marshal.GetLastPInvokeError()}.");
         _control = new RdpControl(_window, _width, _height, Happened);
         Report("ready", text: $"{_control.Version}; {_control.FileVersion}");
     }
@@ -98,7 +103,9 @@ public static unsafe class SessionHost
                 _signedIn = false;
                 var size = DesktopSize.Fit(_width, _height, _scale);
                 Resizes.Connecting(size);
-                _control!.Connect(settings, size);
+                PlaceDialogs();
+                if (_forTests) Console.Error.WriteLine($"the key for remembered certificates opens for writing with error {RememberedKeyError()}");
+                _control!.Connect(settings, size, _dialogs);
                 Report("asked");
                 break;
             case "move":
@@ -133,6 +140,28 @@ public static unsafe class SessionHost
             case "ime-window" when _forTests && _imeLike == 0: ShowImeLike(); break;
             case "close-ime-window" when _forTests && _imeLike != 0: Win32.DestroyWindow(_imeLike); _imeLike = 0; break;
         }
+    }
+
+    private static void PlaceDialogs()
+    {
+        const uint noOrder = 0x4, noActivate = 0x10;
+        var area = stackalloc int[4];
+        if (Win32.GetWindowRect(_window, area) != 0)
+            Win32.SetWindowPos(_dialogs, 0, area[0], area[1], area[2] - area[0], area[3] - area[1], noOrder | noActivate);
+    }
+
+    /// <summary>
+    /// For the checks: what Windows says when this process asks to write where the control remembers certificates that the
+    /// person accepted for good. Nothing is written.
+    /// </summary>
+    private static int RememberedKeyError()
+    {
+        const nint currentUser = unchecked((int)0x80000001);
+        const uint write = 0x20006;
+        nint key;
+        var error = Win32.RegOpenKeyEx(currentUser, @"Software\Microsoft\Terminal Server Client", 0, write, &key);
+        if (error == 0) Win32.RegCloseKey(key);
+        return error;
     }
 
     /// <summary>
@@ -225,7 +254,11 @@ public static unsafe class SessionHost
                 // Not from inside the report of the control.
                 Win32.SetTimer(_window, ResizeTimer, ResizeDelay, 0);
                 break;
-            case 18: Report("dialog shown"); break;
+            case 18:
+                // Before it is made, so that it comes up over the picture, wherever the main window is by now.
+                PlaceDialogs();
+                Report("dialog shown");
+                break;
             case 19: Report("dialog closed"); break;
             case 22: Report("sign-in error", value); break;
         }

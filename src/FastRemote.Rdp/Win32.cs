@@ -35,6 +35,10 @@ internal static unsafe partial class Win32
     [LibraryImport("user32", EntryPoint = "RegisterClassExW", SetLastError = true)] public static partial ushort RegisterClassEx(WindowClass* windowClass);
     [LibraryImport("user32", EntryPoint = "CreateWindowExW", SetLastError = true)]
     public static partial nint CreateWindowEx(uint extended, char* windowClass, char* title, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint data);
+    [LibraryImport("user32")] public static partial int GetWindowRect(nint window, int* area);
+    [LibraryImport("advapi32", EntryPoint = "RegOpenKeyExW", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial int RegOpenKeyEx(nint root, string path, uint options, uint access, nint* key);
+    [LibraryImport("advapi32")] public static partial int RegCloseKey(nint key);
     [LibraryImport("user32")] public static partial int DestroyWindow(nint window);
     [LibraryImport("user32", EntryPoint = "DefWindowProcW")] public static partial nint DefWindowProc(nint window, uint message, nint w, nint l);
     [LibraryImport("user32", EntryPoint = "GetMessageW")] public static partial int GetMessage(Message* message, nint window, uint first, uint last);

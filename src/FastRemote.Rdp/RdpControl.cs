@@ -20,7 +20,7 @@ internal sealed unsafe partial class RdpControl : IDisposable
     // IMsRdpExtendedSettings takes settings by their names.
     internal static readonly Guid Extended = new("302d8188-0052-4807-806a-362b628f9ac5");
     internal const int PutProperty = 3;
-    internal const int PutPassword = 3, PutPromptForCredentials = 19, PutNegotiateSecurity = 21, PutAllowPrompting = 63;
+    internal const int PutPassword = 3, PutParentWindow = 15, PutPromptForCredentials = 19, PutNegotiateSecurity = 21, PutAllowPrompting = 63;
     private static readonly Guid ConnectionPoints = new("b196b284-bab4-101a-b69c-00aa00341d07");
     private static readonly Guid Events = new("336d5562-efa8-482e-8cb3-c5c0fc7a7db6");
     private static readonly StrategyBasedComWrappers Wrappers = new();
@@ -73,7 +73,8 @@ internal sealed unsafe partial class RdpControl : IDisposable
 
     public string FileVersion => _client.GetText("Version");
 
-    public void Connect(ConnectionSettings settings, DesktopSize size)
+    /// <param name="dialogs">A window of this process that the control's dialogs are to belong to.</param>
+    public void Connect(ConnectionSettings settings, DesktopSize size, nint dialogs)
     {
         _client.Set("Server", settings.Host);
         _client.Set("UserName", settings.User);
@@ -110,6 +111,9 @@ internal sealed unsafe partial class RdpControl : IDisposable
         {
             Secrets.Use(password, text =>
                 Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, nint, int>)(*(nint**)target)[PutPassword])(target, text)));
+            // Otherwise a dialog belongs to the top window above the control, which is the main window. This process has
+            // fewer rights than the program, and Windows does not let it make a window that belongs to one of those.
+            Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, nint, int>)(*(nint**)target)[PutParentWindow])(target, dialogs));
             // Windows would ask for another password in a window of its own, and could send that as often as it likes.
             // A refusal has to come back here instead.
             Set(target, PutPromptForCredentials, false);

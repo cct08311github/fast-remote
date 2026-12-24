@@ -18,7 +18,7 @@ internal static unsafe partial class Keyboard
 {
     // Right after a change it looks often. Later it only makes sure that no hidden connection has the keyboard.
     private const int Often = 30, Rarely = 250, OftenFor = 1000, RaiseFor = 500, PushEvery = 250;
-    private const uint TopOfParents = 2, OwnerOf = 4;
+    private const uint TopOfParents = 2, OwnerOf = 4, Above = 3;
     private const int ExtendedStyle = -20;
     private const int ClassStyle = -26;
     private const nint NeverActive = 0x08000000;
@@ -501,6 +501,11 @@ internal static unsafe partial class Keyboard
         // Taking the keyboard back brings the main window forward. The prompt stays where it can be seen and clicked.
         if (_prompt != 0 && Clicks.Answering != _prompt && Environment.TickCount64 < _raiseUntil) SetWindowPos(_prompt, 0, 0, 0, 0, 0, OnlyRaise);
         if (isPrompt) return;
+        // A prompt of a connection does not belong to the main window, so nothing else keeps it above that one. Raised
+        // without giving it the keyboard. Not while the search is open, which it would cover.
+        if (box is null && shell != 0)
+            foreach (var prompt in Visible)
+                if (IsBelow(prompt, shell)) SetWindowPos(prompt, 0, 0, 0, 0, 0, OnlyRaise);
         if (focus != 0) _refused = 0;
 
         if (owner == 0 || owner == _connection?.Id || !Watchdog.Has(owner)) return;
@@ -518,6 +523,13 @@ internal static unsafe partial class Keyboard
         Note("taking back from a connection");
         TakenBack++;
         GiveBack(shell);
+    }
+
+    private static bool IsBelow(nint window, nint other)
+    {
+        for (var above = GetWindow(other, Above); above != 0; above = GetWindow(above, Above))
+            if (above == window) return false;
+        return true;
     }
 
     private static bool IsInOtherPrompt(nint answered, nint shell)
