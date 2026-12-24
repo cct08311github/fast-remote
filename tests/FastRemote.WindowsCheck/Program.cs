@@ -8,6 +8,8 @@ using FastRemote.WindowsCheck;
 // The sign-in for the tests is made by tools/prepare-loopback.ps1 and comes in as environment variables.
 var program = Path.GetFullPath(args[0]);
 var results = Directory.CreateDirectory(args[1]).FullName;
+// A host without Network Level Authentication is measured after all other checks, see NoNla.cs.
+if (args is [_, _, "--no-nla", var setting, var demand]) return NoNla.Run(program, results, setting, demand == "require");
 // Typing with an input method is a check of its own, see Ime.cs.
 if (args is [_, _, "--ime"]) return Ime.Run(program, results);
 var host = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_HOST") ?? "127.0.0.2";
@@ -167,10 +169,25 @@ Check("A server cannot talk the control out of CredSSP when there is a saved pas
     Require(first == 0x16, "The control asked the server which security it wants.");
 });
 
-// What a server without Network Level Authentication might answer. The bytes are those of MS-RDPBCGR 2.2.1.2.
-Check("A made-up server without NLA gets no user name and no password", () =>
+// The control starts with TLS at once. This server answers that with bytes that are no TLS: the answers that a server
+// without Network Level Authentication gives to a connection request (MS-RDPBCGR 2.2.1.2). So this is not a measurement of
+// what such a host does; tools/measure-no-nla.ps1 is. First an ordinary connection, to compare the windows with.
+Check("A server that answers TLS with something else gets neither the user name nor the password in readable form, and no window opens", () =>
 {
     var wrong = new List<string>();
+    DialogWatch.Result Follow(string what, ConnectionSettings settings)
+    {
+        using var main = new MainWindow(960, 700);
+        var place = main.AddHolder(0, 0, 900, 650);
+        Require(main.Give(place), "The change of the keyboard was not carried out.");
+        using var session = new Session(program, what, place, 0, 0, 900, 650);
+        session.Ready();
+        return DialogWatch.Follow(session, main, () => session.Send(new SessionCommand("connect") { Settings = settings }),
+            what, results, line => Fact($"{what}: {line}"));
+    }
+    var ordinary = Follow("ordinary", Settings(password));
+    if (ordinary.End?.Kind != "signed in") wrong.Add("the ordinary connection to compare with did not sign in");
+
     foreach (var (what, type, value) in new (string, byte, byte)[] { ("SSL_NOT_ALLOWED_BY_SERVER", 3, 2), ("PROTOCOL_RDP", 2, 0), ("PROTOCOL_SSL", 2, 1) })
     {
         // Made up, and short enough to be there as a whole if the control puts the user name into its first request.
@@ -216,40 +233,21 @@ Check("A made-up server without NLA gets no user name and no password", () =>
             await Task.WhenAll(clients);
         });
 
-        SessionEvent? end = null;
-        var asked = false;
-        using (var session = new Session(program, "no NLA " + what))
-        {
-            session.Ready();
-            var before = MainWindow.ShownBy("CredentialUIBroker");
-            var port = ((System.Net.IPEndPoint)fake.LocalEndpoint).Port;
-            session.Send(new SessionCommand("connect") { Settings = Settings(secret) with { Host = "127.0.0.1", Port = port, User = name, Domain = "" } });
-            var clock = Stopwatch.StartNew();
-            // A few seconds more after the end, in case a window comes late.
-            var after = new Stopwatch();
-            while (clock.Elapsed.TotalSeconds < 60 && after.Elapsed.TotalSeconds < 3)
-            {
-                if (end is null && (end = session.TryWait(0.2, "disconnected", "signed in", "problem", "fatal")) is not null) after.Start();
-                else if (end is not null) Thread.Sleep(200);
-                asked |= MainWindow.ShownBy("CredentialUIBroker").Except(before).Any();
-            }
-            var dialogs = session.Seen.Where(e => e.Kind.StartsWith("dialog", StringComparison.Ordinal)).Select(e => e.Kind).ToArray();
-            if (dialogs.Length > 0) Fact($"{what}: dialogs of the control: {string.Join(", ", dialogs)}");
-        }
+        var port = ((System.Net.IPEndPoint)fake.LocalEndpoint).Port;
+        var result = Follow(what, Settings(secret) with { Host = "127.0.0.1", Port = port, User = name, Domain = "" });
         done.Cancel();
         serving.Wait(5000);
 
         var connections = got.Select(bytes => { lock (bytes) return bytes.ToArray(); }).ToArray();
-        bool Has(string text) => connections.Any(bytes => bytes.AsSpan().IndexOf(System.Text.Encoding.ASCII.GetBytes(text)) >= 0
-            || bytes.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes(text)) >= 0);
-        var (hasName, hasSecret) = (Has(name), Has(secret));
-        Fact($"{what}: ended with \"{end?.Kind ?? "nothing within 60 s"}\" {end?.Code}/{end?.Extended} \"{end?.Text}\"");
+        var (hasName, hasSecret) = (connections.Any(b => NoNla.Holds(b, name)), connections.Any(b => NoNla.Holds(b, secret)));
         // 0x16 is the start of TLS, 0x03 the start of an X.224 connection request.
         Fact($"{what}: {connections.Length} connections, {string.Join(" and ", connections.Select(b => b.Length == 0 ? "nothing" : $"{b.Length} bytes from 0x{b[0]:X2}"))}; "
-            + $"the user name {(hasName ? "WAS" : "was not")} in them, the password {(hasSecret ? "WAS" : "was not")}; a window of CredentialUIBroker {(asked ? "APPEARED" : "never appeared")}");
-        if (end?.Kind != "disconnected") wrong.Add($"{what}: the connection did not end with \"disconnected\"");
+            + $"the user name {(hasName ? "WAS" : "was not")} in them, the password {(hasSecret ? "WAS" : "was not")}; a window of CredentialUIBroker {(result.Asked ? "APPEARED" : "never appeared")}");
+        // It ends by itself, or closing it ends it.
+        if (!result.IsGone) wrong.Add($"{what}: the connection was not gone 5 s after closing");
         if (connections.All(b => b.Length == 0)) wrong.Add($"{what}: nothing was sent to the server, so nothing was measured");
-        if (asked) wrong.Add($"{what}: a window of CredentialUIBroker appeared");
+        if (result.Asked || result.PasswordField) wrong.Add($"{what}: there was a question for a password");
+        if (result.Dialogs.Length > 0) wrong.Add($"{what}: a dialog of the control appeared ({result.Dialogs})");
         if (hasName || hasSecret) wrong.Add($"{what}: the server got the user name or the password");
     }
     Require(wrong.Count == 0, string.Join(". ", wrong) + ".");

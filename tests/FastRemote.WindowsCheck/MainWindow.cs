@@ -152,20 +152,27 @@ internal sealed unsafe partial class MainWindow : IDisposable
     }
 
     /// <summary>The visible windows of any program with this process name.</summary>
-    public static List<nint> ShownBy(string process)
+    public static List<nint> ShownBy(string process) => Shown(number =>
+    {
+        try
+        {
+            using var owner = System.Diagnostics.Process.GetProcessById((int)number);
+            return owner.ProcessName == process;
+        }
+        // The process ended in the meantime.
+        catch (Exception problem) when (problem is ArgumentException or InvalidOperationException) { return false; }
+    });
+
+    /// <summary>The visible top-level windows of one process.</summary>
+    public static List<nint> ShownOfProcess(int process) => Shown(number => number == process);
+
+    private static List<nint> Shown(Func<uint, bool> isWanted)
     {
         List<nint> all = [];
         for (var window = FindWindowExW(0, 0, 0, 0); window != 0; window = FindWindowExW(0, window, 0, 0))
         {
             uint number = 0;
-            if (IsWindowVisible(window) == 0 || GetWindowThreadProcessId(window, &number) == 0) continue;
-            try
-            {
-                using var owner = System.Diagnostics.Process.GetProcessById((int)number);
-                if (owner.ProcessName == process) all.Add(window);
-            }
-            // The process ended in the meantime.
-            catch (Exception problem) when (problem is ArgumentException or InvalidOperationException) { }
+            if (IsWindowVisible(window) != 0 && GetWindowThreadProcessId(window, &number) != 0 && isWanted(number)) all.Add(window);
         }
         return all;
     }

@@ -37,6 +37,7 @@ jobs:
       - name: Test the parts without a window
         run: dotnet test --project tests/FastRemote.Tests
       - name: Let the computer connect to itself
+        id: loopback
         shell: pwsh
         run: ./tools/prepare-loopback.ps1
       - name: Connect, and see what happens when things go wrong
@@ -65,6 +66,19 @@ jobs:
         with:
           name: check-results
           path: artifacts/results
+          retention-days: 14
+      # The last check, because it changes how this computer accepts connections. Also when another one failed: it needs
+      # only the computer as it was prepared, and puts that back. Only the upload of what it saw comes after it.
+      - name: Measure a host without Network Level Authentication
+        if: ${{ !cancelled() && steps.loopback.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 12
+        run: ./tools/measure-no-nla.ps1 artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote/FastRemote.exe artifacts/results-nla
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() && steps.loopback.outcome == 'success' }}
+        with:
+          name: no-nla-results
+          path: artifacts/results-nla
           retention-days: 14
 
   # Typing Chinese with an input method. A job of its own, so that the others do not get slower. Where the input method
