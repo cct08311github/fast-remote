@@ -83,13 +83,16 @@ internal abstract class Tab
         }
         if (Book.Now.MaySendPassword(Host)) return (account, true);
 
-        var others = Book.Now.Hosts.Where(h => h.Id != Host.Id && h.Group == Host.Group && h.Group is not null && Book.Now.AccountOf(h)?.Id == account.Id && !Book.Now.MaySendPassword(h)).ToArray();
-        var all = new CheckBox { Content = $"同一群組的另外 {others.Length} 台也可以（{string.Join("、", others.Take(4).Select(h => h.Address))}{(others.Length > 4 ? " 等" : "")}）", IsVisible = others.Length > 0 };
+        // What the person sees now is all that a yes is for, even when the list changes while the question is open.
+        var shown = Book.Now.AllowanceFor(Host);
+        var others = Book.Now.Hosts.Where(h => h.Id != Host.Id && h.Group == Host.Group && h.Group is not null && Book.Now.AccountOf(h)?.Id == account.Id && !Book.Now.MaySendPassword(h)).Select(h => (h.Id, h.Address, Allowance: Book.Now.AllowanceFor(h))).ToArray();
+        var all = new CheckBox { Content = new TextBlock { TextWrapping = Avalonia.Media.TextWrapping.Wrap, Text = $"同一群組的另外 {others.Length} 台也可以（{string.Join("、", others.Select(h => h.Address))}）" }, IsVisible = others.Length > 0 };
         if (!await Ask.Show(Window, "把儲存的密碼送到這台主機？", $"帳號「{account.Name}」還沒有用在 {Host.Address}。請確認位址正確。", "送出並連線", more: all)) return null;
-        var ids = others.Where(_ => all.IsChecked == true).Select(h => h.Id).Append(Host.Id).ToHashSet();
-        Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => ids.Contains(h.Id) ? h with { Allowed = i.AllowanceFor(h) } : h)] });
+        var yes = others.Where(_ => all.IsChecked == true).Select(h => (h.Id, h.Allowance)).Append((Host.Id, shown)).ToDictionary(p => p.Item1, p => p.Item2);
+        Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => yes.TryGetValue(h.Id, out var allowed) && allowed == i.AllowanceFor(h) ? h with { Allowed = allowed } : h)] });
         Host = Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) ?? Host;
-        return (Book.Now.AccountOf(Host), Book.Now.MaySendPassword(Host));
+        account = Book.Now.AccountOf(Host);
+        return (account, account?.Secret is not null && Book.Now.MaySendPassword(Host));
     }
 }
 

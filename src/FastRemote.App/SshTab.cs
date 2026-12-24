@@ -82,7 +82,9 @@ internal sealed class SshTab : Tab
 
     private async Task SignIn(CancellationToken stop)
     {
-        if (await Credentials() is not { } sign) { NotConnected("沒有送出任何帳號或密碼。"); return; }
+        var answer = await Credentials();
+        stop.ThrowIfCancellationRequested();
+        if (answer is not { } sign) { NotConnected("沒有送出任何帳號或密碼。"); return; }
         var (account, saved) = sign;
         string? passphrase = null;
         byte[]? password = null;
@@ -92,7 +94,7 @@ internal sealed class SshTab : Tab
             if (saved && OperatingSystem.IsWindows()) password = Secrets.Open(account!.Secret!, account.Id.ToString());
             else if (Host.KeyFile is null || user is null)
             {
-                if (await PasswordWindow.Ask(Window, Host, user, withPassword: Host.KeyFile is null) is not { } typed) { NotConnected("沒有送出任何帳號或密碼。"); return; }
+                if (await PasswordWindow.Ask(Window, Host, user, withPassword: Host.KeyFile is null) is not { } typed) { stop.ThrowIfCancellationRequested(); NotConnected("沒有送出任何帳號或密碼。"); return; }
                 (user, password) = (typed.User, typed.Password);
             }
             stop.ThrowIfCancellationRequested();

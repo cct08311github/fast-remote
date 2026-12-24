@@ -160,7 +160,7 @@ internal sealed class AccountWindow : SmallWindow
                 if (password.Text is { Length: > 0 } text)
                 {
                     if (!OperatingSystem.IsWindows()) { Say("這個系統不能加密儲存密碼。"); return; }
-                    secret = Secrets.Protect(text, id.ToString());
+                    if (!Try(() => secret = Protect(text, id))) return;
                 }
                 // A saved password belongs to one user name. Under another one it would only be a failed sign-in.
                 else if (account is { Secret: not null } && Same(account.User, typedUser) && Same(account.Domain, typedDomain)) secret = account.Secret;
@@ -184,6 +184,9 @@ internal sealed class AccountWindow : SmallWindow
         Fill("帳號", 440, body, Look.Button("取消", Close), good);
         Opened += (_, _) => (account is null ? name : password).Focus();
     }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static byte[] Protect(string text, Guid id) => Secrets.Protect(text, id.ToString());
 
     private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.Ordinal);
 }

@@ -106,6 +106,12 @@ internal sealed unsafe partial class MainWindow : IDisposable
         return (area[2], area[3]);
     }
 
+    public static string ClassOf(nint window)
+    {
+        var name = stackalloc char[100];
+        return new string(name, 0, GetClassNameW(window, name, 100));
+    }
+
     /// <summary>Presses Ctrl+Shift+K like a keyboard does, for whichever window has the focus.</summary>
     public static void PressSearch()
     {
@@ -154,6 +160,7 @@ internal sealed unsafe partial class MainWindow : IDisposable
     [LibraryImport("user32")] private static partial uint GetWindowThreadProcessId(nint window, uint* process);
     [LibraryImport("user32")] private static partial int ClientToScreen(nint window, int* point);
     [LibraryImport("user32")] private static partial int GetClientRect(nint window, int* area);
+    [LibraryImport("user32")] private static partial int GetClassNameW(nint window, char* name, int size);
     [LibraryImport("user32")] private static partial void keybd_event(byte key, byte scan, uint flags, nint extra);
     [LibraryImport("user32")] private static partial uint MapVirtualKeyW(uint code, uint kind);
     [LibraryImport("kernel32")] private static partial uint GetCurrentThreadId();

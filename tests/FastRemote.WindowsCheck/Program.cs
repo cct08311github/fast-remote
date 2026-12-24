@@ -191,7 +191,12 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
         Console.WriteLine($"    {clock.ElapsedMilliseconds,6} ms: {line}");
         if (line.StartsWith("fact ", StringComparison.Ordinal)) Fact(line[5..]);
         if (!line.StartsWith("stage ", StringComparison.Ordinal)) continue;
-        if (line == "stage press-search") MainWindow.PressSearch();
+        if (line == "stage press-search")
+        {
+            var focus = MainWindow.Focus();
+            Console.WriteLine($"    the keyboard is with process {focus.Process} of {string.Join(", ", Process.GetProcessesByName("FastRemote").Select(p => p.Id))}, window {MainWindow.ClassOf(focus.Window)}");
+            MainWindow.PressSearch();
+        }
         else Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/app-{line[6..]}.png");
         app.StandardInput.WriteLine();
     }

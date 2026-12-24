@@ -4,7 +4,7 @@ namespace FastRemote.Rdp;
 
 internal static unsafe partial class Win32
 {
-    public const uint WM_DESTROY = 0x2, WM_SIZE = 0x5, WM_SETFOCUS = 0x7, WM_CLOSE = 0x10, WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104, WM_TIMER = 0x113, WM_APP = 0x8000;
+    public const uint WM_DESTROY = 0x2, WM_SIZE = 0x5, WM_SETFOCUS = 0x7, WM_TIMER = 0x113, WM_APP = 0x8000;
 
     public struct WindowClass
     {
@@ -41,5 +41,10 @@ internal static unsafe partial class Win32
     [LibraryImport("user32")] public static partial nint SetTimer(nint window, nint id, uint milliseconds, nint callback);
     [LibraryImport("user32")] public static partial int KillTimer(nint window, nint id);
     [LibraryImport("user32")] public static partial short GetKeyState(int key);
+    [LibraryImport("user32", EntryPoint = "SetWindowsHookExW")] public static partial nint SetWindowsHookEx(int kind, delegate* unmanaged[Stdcall]<int, nint, nint, nint> procedure, nint library, uint thread);
+    [LibraryImport("user32")] public static partial nint CallNextHookEx(nint hook, int code, nint w, nint l);
+    [LibraryImport("user32")] public static partial int EnumChildWindows(nint window, delegate* unmanaged[Stdcall]<nint, nint, int> each, nint data);
+    [LibraryImport("user32")] public static partial uint GetWindowThreadProcessId(nint window, uint* process);
+    [LibraryImport("kernel32")] public static partial uint GetCurrentThreadId();
     [LibraryImport("ole32")] public static partial int OleInitialize(nint reserved);
 }

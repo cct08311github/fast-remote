@@ -85,6 +85,13 @@ internal sealed class FastRemoteApp(string? selfTest, FirstInstance? first) : Ap
             var book = selfTest is not null ? SelfTest.Book() : HostBook.Open();
             var window = new MainWindow(book);
             first?.Listen(window.ComeForward);
+            // One thing that goes wrong does not end all connections. The message has no details that could be secret.
+            Avalonia.Threading.Dispatcher.UIThread.UnhandledException += (_, e) =>
+            {
+                if (selfTest is not null || e.Exception is OutOfMemoryException) return;
+                e.Handled = true;
+                _ = Ask.Tell(window, "發生沒有預期的錯誤", $"剛才的動作沒有完成，其他連線不受影響。錯誤類型：{e.Exception.GetType().Name}");
+            };
             desktop.MainWindow = window;
             if (selfTest is not null) SelfTest.Run(window, selfTest, desktop);
         }

@@ -15,6 +15,8 @@ public static unsafe class SessionHost
     private const uint ResizeDelay = 250;
 
     private static readonly ConcurrentQueue<SessionCommand> Commands = new();
+    private static readonly Lock Gate = new();
+    private static readonly HashSet<uint> Heard = [];
     private static readonly DateTime Started = Process.GetCurrentProcess().StartTime.ToUniversalTime();
     private static StreamWriter _reports = StreamWriter.Null;
     private static bool _forTests;
@@ -55,11 +57,6 @@ public static unsafe class SessionHost
         Win32.Message message;
         while (Win32.GetMessage(&message, 0, 0, 0) > 0)
         {
-            if (message.Id is Win32.WM_KEYDOWN or Win32.WM_SYSKEYDOWN && IsReserved((int)message.W))
-            {
-                Report("shortcut", (int)message.W, Win32.GetKeyState(0x10) < 0 ? 1 : 0);
-                continue;
-            }
             Win32.TranslateMessage(&message);
             Win32.DispatchMessage(&message);
         }
@@ -68,11 +65,14 @@ public static unsafe class SessionHost
 
     private static SessionCommand? Read(StreamReader lines) => lines.ReadLine() is { } line ? ProtocolJson.ReadCommand(line) : null;
 
-    private static void Report(string kind, int code = 0, int extended = 0, string? text = null) =>
-        _reports.WriteLine(ProtocolJson.Write(new SessionEvent(kind)
+    private static void Report(string kind, int code = 0, int extended = 0, string? text = null)
+    {
+        var line = ProtocolJson.Write(new SessionEvent(kind)
         {
             At = (long)(DateTime.UtcNow - Started).TotalMilliseconds, Window = _window, Code = code, Extended = extended, Text = text,
-        }));
+        });
+        lock (Gate) _reports.WriteLine(line);
+    }
 
     private static void Open(SessionCommand open)
     {
@@ -117,8 +117,8 @@ public static unsafe class SessionHost
         switch (member)
         {
             case 1: Report("connecting"); break;
-            case 2: Report("connected"); break;
-            case 3: _signedIn = true; Report("signed in"); break;
+            case 2: ListenForShortcuts(); Report("connected"); break;
+            case 3: _signedIn = true; ListenForShortcuts(); Report("signed in"); break;
             case 4:
                 _signedIn = false;
                 var extended = _control!.ExtendedReason;
@@ -130,6 +130,41 @@ public static unsafe class SessionHost
             case 19: Report("dialog closed"); break;
             case 22: Report("sign-in error", value); break;
         }
+    }
+
+    /// <summary>
+    /// The control takes the keyboard on a thread of its own. This listens on the threads of this process that have a
+    /// window of the control, and on nothing else, so keys for other programs never come by here.
+    /// </summary>
+    private static void ListenForShortcuts()
+    {
+        Listen(Win32.GetCurrentThreadId());
+        Win32.EnumChildWindows(_window, &ListenToWindow, 0);
+        if (_forTests) Report("listening", Heard.Count);
+    }
+
+    private static void Listen(uint thread)
+    {
+        const int keyboard = 2;
+        if (!Heard.Contains(thread) && Win32.SetWindowsHookEx(keyboard, &KeyPressed, 0, thread) != 0) Heard.Add(thread);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
+    private static int ListenToWindow(nint window, nint nothing)
+    {
+        uint process;
+        var thread = Win32.GetWindowThreadProcessId(window, &process);
+        if (process == Environment.ProcessId) Listen(thread);
+        return 1;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
+    private static nint KeyPressed(int code, nint key, nint details)
+    {
+        if (code != 0 || !IsReserved((int)key)) return Win32.CallNextHookEx(0, code, key, details);
+        // The highest bit is set when the key goes up. The remote computer sees neither.
+        if ((details & 0x80000000) == 0) Report("shortcut", (int)key, Win32.GetKeyState(0x10) < 0 ? 1 : 0);
+        return 1;
     }
 
     /// <summary>The few shortcuts that stay with this program while the remote screen has the keyboard.</summary>

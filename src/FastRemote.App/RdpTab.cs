@@ -14,6 +14,7 @@ internal sealed class RdpTab : Tab
     private Trial.Connection? _trial;
     private Guid? _account;
     private bool _savedPassword, _wanted, _wasIn;
+    private int _turn;
 
     public RdpTab(MainWindow window, Host host) : base(window, host)
     {
@@ -30,7 +31,11 @@ internal sealed class RdpTab : Tab
         try
         {
             EndProcess();
-            if (await Credentials() is not { } sign)
+            var turn = ++_turn;
+            var answer = await Credentials();
+            // The tab was closed or connected again while the question was open.
+            if (turn != _turn) return;
+            if (answer is not { } sign)
             {
                 ShowCard("尚未連線", "沒有送出任何帳號或密碼。", Again("連線"));
                 Set(TabState.Ended, "尚未連線");
@@ -133,7 +138,12 @@ internal sealed class RdpTab : Tab
         _process = null;
     }
 
-    public override void Close() => EndProcess();
+    public override void Close()
+    {
+        _turn++;
+        _wanted = false;
+        EndProcess();
+    }
 }
 
 /// <summary>Says in words why a connection ended. The numbers are from Microsoft's page about ExtendedDisconnectReasonCode and OnDisconnected.</summary>
