@@ -4,6 +4,7 @@
     <AssemblyName>FastRemote</AssemblyName>
     <RootNamespace>FastRemote.App</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets/fastremote.ico</ApplicationIcon>
     <PublishAot>true</PublishAot>
     <!-- Linux is only for looking at the windows during development. -->
     <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
@@ -12,6 +13,7 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup>
+    <AvaloniaResource Include="Assets/fastremote.ico" />
     <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
     <ProjectReference Include="../FastRemote.Core/FastRemote.Core.csproj" />

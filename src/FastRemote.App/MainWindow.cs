@@ -30,6 +30,7 @@ internal sealed partial class MainWindow : Window
         Book = book;
         (Title, Width, Height, MinWidth, MinHeight, WindowStartupLocation) = ("FastRemote", 1280, 800, 760, 480, WindowStartupLocation.CenterScreen);
         Background = Look.Frame;
+        using (var icon = Avalonia.Platform.AssetLoader.Open(new Uri("avares://FastRemote/Assets/fastremote.ico"))) Icon = new WindowIcon(icon);
         _search = new SearchWindow(this);
         _sidebar = new Sidebar(this);
         _empty = Look.Column(6, Look.Text("選一台主機開始", size: 17, weight: FontWeight.SemiBold), Look.Paragraph("按 Ctrl+K 輸入名稱、位址或群組的一部分，再按 Enter。", Look.Quiet));
