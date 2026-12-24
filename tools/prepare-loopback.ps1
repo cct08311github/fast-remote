@@ -35,12 +35,19 @@ foreach ($i in 1..30) {
 }
 "Listening on 3389: $listening"
 
-# Trust the certificate that this machine made for itself, as a company does for its servers. Without this the program
+# A name and a certificate for it that this machine trusts, as a company does for its servers. Without this the program
 # shows the warning of Windows, which is right but needs a person.
-$print = (Get-CimInstance -Namespace root/cimv2/TerminalServices -ClassName Win32_TSGeneralSetting).SSLCertificateSHA1Hash
-$certificate = Get-Item "Cert:\LocalMachine\Remote Desktop\$print"
+$name = 'loopback.test'
+Add-Content "$env:windir\System32\drivers\etc\hosts" "`n127.0.0.2 $name"
+$certificate = New-SelfSignedCertificate -DnsName $name -CertStoreLocation Cert:\LocalMachine\My -KeyExportPolicy NonExportable `
+    -Provider 'Microsoft Software Key Storage Provider' -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.1')
+$key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($certificate).Key.UniqueName
+icacls "$env:ProgramData\Microsoft\Crypto\Keys\$key" /grant '*S-1-5-20:R' | Out-Null
 $trusted = [Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
 $trusted.Open('ReadWrite')
 $trusted.Add([Security.Cryptography.X509Certificates.X509Certificate2]::new($certificate.RawData))
 $trusted.Close()
-"Trusted: $($certificate.Subject)"
+Get-CimInstance -Namespace root/cimv2/TerminalServices -ClassName Win32_TSGeneralSetting |
+    Set-CimInstance -Property @{ SSLCertificateSHA1Hash = $certificate.Thumbprint }
+"FASTREMOTE_TEST_HOST=$name" >> $env:GITHUB_ENV
+"Certificate: $($certificate.Subject)"
