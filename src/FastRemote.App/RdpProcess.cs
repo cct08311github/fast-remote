@@ -95,6 +95,7 @@ internal sealed partial class RdpProcess : IDisposable
                     continue;
                 }
                 if (!_limit.MayWait()) throw new InvalidDataException();
+                report = Limited(report);
                 Dispatcher.UIThread.Post(() =>
                 {
                     _limit.Taken();
@@ -127,6 +128,18 @@ internal sealed partial class RdpProcess : IDisposable
         }
         catch (Exception problem) when (problem is IOException or ObjectDisposedException or InvalidDataException) { }
     }
+
+    /// <summary>
+    /// The words of the process are cut before anything shows or keeps them. What a "prompt shown" says is a number for
+    /// the self-test, and no words.
+    /// </summary>
+    private static SessionEvent Limited(SessionEvent report) => report.Kind switch
+    {
+        "problem" or "fatal" => report with { Text = ReportedText.OnCard(report.Text) },
+        "ready" => report with { Text = ReportedText.Line(report.Text, ReportedText.MostOfVersion) },
+        "prompt shown" => report,
+        _ => report with { Text = report.Text is null ? null : ReportedText.Line(report.Text, ReportedText.MostOnCard) },
+    };
 
     /// <summary>A session that a server has taken over could send a line without an end.</summary>
     private static string? ReadLine(StreamReader reader)
