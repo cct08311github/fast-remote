@@ -9,7 +9,7 @@ namespace SandboxTry;
 internal sealed class Link : IDisposable
 {
     private readonly BlockingCollection<SessionEvent> _events = [];
-    private readonly StreamWriter _commands;
+    private readonly byte[] _password;
     public Started Process { get; }
     public List<SessionEvent> Seen { get; } = [];
     public Stopwatch Clock { get; } = Stopwatch.StartNew();
@@ -20,19 +20,7 @@ internal sealed class Link : IDisposable
     public Link(Started process, nint parent = 0, int width = 900, int height = 650, byte[]? password = null, bool hidden = false)
     {
         Process = process;
-        // For --password-on-pipe: the length and the bytes, before the first command.
-        if (password is not null)
-        {
-            try
-            {
-                process.Input.Write(BitConverter.GetBytes(password.Length));
-                process.Input.Write(password);
-                process.Input.Flush();
-            }
-            catch (IOException) { }
-            finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(password); }
-        }
-        _commands = new StreamWriter(process.Input, new UTF8Encoding(false)) { AutoFlush = true };
+        _password = password ?? [];
         new Thread(() =>
         {
             try
@@ -71,9 +59,14 @@ internal sealed class Link : IDisposable
         return true;
     }
 
+    // As the program sends it: the bytes of the password behind the line of the command that has settings.
     public void Send(SessionCommand command)
     {
-        try { _commands.WriteLine(ProtocolJson.Write(command)); }
+        try
+        {
+            CommandPipe.Write(Process.Input, command, (_, _) => [.. _password]);
+            Process.Input.Flush();
+        }
         catch (IOException) { }
     }
 

@@ -67,7 +67,8 @@ static int All(string set, string connection, string results)
     Relay.Start(listen, relayPort, server);
     Environment.SetEnvironmentVariable("SANDBOX_PORT", relayPort.ToString());
     var given = new List<string> { $"server: {(other is null ? "this computer's own Remote Desktop service" : "the one that does not share this computer's accounts, " + other)}, through a relay on {listen}:{relayPort}" };
-    Console.WriteLine(given[0]);
+    if (other is not null) given.Add("the connection program of this job differs from the product in one value: PutNegotiateSecurity true, so that the X.224 request comes first; the server allows NLA only");
+    foreach (var line in given) Console.WriteLine(line);
     var serverLog = Environment.GetEnvironmentVariable("SANDBOX_SERVER_LOG");
 
     var table = new Dictionary<(string, string), (string Status, string Facts)>();
@@ -149,19 +150,31 @@ static int All(string set, string connection, string results)
     ServerLines();
     try
     {
-        foreach (var way in names.Select(Way.Named))
+        var queue = new Queue<string>(names);
+        // Whether the clipboard did not get through in one direction.
+        bool Lost(string label)
         {
+            lock (table)
+                return new[] { "clip-out", "clip-in" }.Any(item => table.TryGetValue((label, item), out var found) && found.Status == "DOES NOT WORK");
+        }
+        while (queue.TryDequeue(out var name))
+        {
+            var way = Way.Named(name);
             if (runs.Count > 0) Thread.Sleep(5_000);
             var again = runs.Count(r => r.Way.Name == way.Name);
             var label = again == 0 ? way.Name : $"{way.Name}#{again + 1}";
             runs.Add((label, way));
             Console.WriteLine($"==== {label} at {clock.Elapsed.TotalSeconds:F0} s");
-            // For the event logs: when the attempt at low integrity began.
-            if (way.Name == "low") File.WriteAllText(Path.Combine(results, "low-since.txt"), DateTime.Now.ToString("o"));
             try { ends[label] = Child(label, ["--way", way.Name, connection, results], 200); }
             catch (Exception problem) { ends[label] = $"not started: {problem.Message} {(problem as System.ComponentModel.Win32Exception)?.NativeErrorCode}"; }
             if (Failed(label) is { } step) Console.WriteLine($"  {label} STOPPED or failed at {step}");
             ServerLines();
+            if (set != "why") continue;
+            // A loss is tried once more. If the product's limits lose it, its two parts alone; if neither 0x80 nor 0x40 does,
+            // the other two limits that were set together with them.
+            if (Lost(label) && again == 0) queue.Enqueue(name);
+            if (label == "product" && Lost(label)) foreach (var part in new[] { "only-policy", "only-limit" }) queue.Enqueue(part);
+            if (label == "ui-40" && !Lost("ui-80") && !Lost("ui-40")) foreach (var limit in new[] { "ui-10", "ui-08" }) queue.Enqueue(limit);
         }
     }
     finally
@@ -213,9 +226,9 @@ internal static partial class Program
     // Each set is one job of the workflow.
     private static readonly Dictionary<string, string[]> Sets = new()
     {
-        // Against this computer's own server: how far the attempt at low integrity gets. It comes last, for the event logs.
-        ["why"] = ["none", "none-job", "low"],
-        // Against the other server, alternating; then with the job, and once with a wrong password.
-        ["target"] = ["none", "low-labels", "none", "low-labels", "none", "low-labels", "low", "none-job", "low-labels-job", "none-wrong"],
+        // Against this computer's own server: which limit takes the clipboard away. More are added by what is found.
+        ["why"] = ["none", "product", "ui-80", "ui-40"],
+        // Against the other server, alternating; then with the product's limits, and once with a wrong password.
+        ["target"] = ["none", "low-labels", "none", "low-labels", "none", "low-labels", "low-labels-product", "none-wrong"],
     };
 }

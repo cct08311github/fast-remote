@@ -10,11 +10,30 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup>
-    <!-- The sources of the connection part as they are, with Secrets.cs of this folder in the place of DPAPI. -->
+    <!-- The sources of the connection part as they are. -->
     <Compile Include="../../../src/FastRemote.Rdp/*.cs" />
     <ProjectReference Include="../../../src/FastRemote.Core/FastRemote.Core.csproj" />
     <Compile Include="../../../src/FastRemote.App/ProcessHardening.cs" />
   </ItemGroup>
+  <!-- Only with -p:SandboxNegotiate=true, for the server that wants the negotiation first: a copy of RdpControl.cs that
+       differs in one value is compiled in the place of the product's file. The build stops if the line is not found. -->
+  <PropertyGroup Condition="'$(SandboxNegotiate)' == 'true'">
+    <DefineConstants>$(DefineConstants);NEGOTIATE</DefineConstants>
+  </PropertyGroup>
+  <Target Name="Negotiate" BeforeTargets="CoreCompile" Condition="'$(SandboxNegotiate)' == 'true'">
+    <PropertyGroup>
+      <NegotiateFrom>Set(target, PutNegotiateSecurity, false)</NegotiateFrom>
+      <NegotiateTo>Set(target, PutNegotiateSecurity, true)</NegotiateTo>
+      <Original>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../../../src/FastRemote.Rdp/RdpControl.cs'))</Original>
+      <Changed>$([MSBuild]::Escape($(Original.Replace($(NegotiateFrom), $(NegotiateTo)))))</Changed>
+    </PropertyGroup>
+    <Error Condition="!$(Original.Contains($(NegotiateFrom)))" Text="The line to change is not in RdpControl.cs" />
+    <WriteLinesToFile File="$(IntermediateOutputPath)RdpControl.negotiate.cs" Lines="$(Changed)" Overwrite="true" />
+    <ItemGroup>
+      <Compile Remove="../../../src/FastRemote.Rdp/RdpControl.cs" />
+      <Compile Include="$(IntermediateOutputPath)RdpControl.negotiate.cs" />
+    </ItemGroup>
+  </Target>
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
     <LinkerArg Include="/DEPENDENTLOADFLAG:0x800" />
   </ItemGroup>

@@ -82,6 +82,7 @@ internal sealed class WayRun
         });
         var signedIn = Step("signin", 60, () =>
         {
+            var expected = _way.WrongPassword ? "expected to be refused, the password is wrong: " : "";
             var link = Live();
             link.Send(new SessionCommand("connect") { Settings = Settings() });
             var end = link.TryWait(45, _events is null ? "signed in" : "connected", "signed in", "disconnected", "problem", "fatal", "dialog shown");
@@ -97,7 +98,7 @@ internal sealed class WayRun
             // A server that is no Windows may never report the sign-in itself; NLA is done before a connection is there.
             if (end?.Kind == "connected" && _events is not null) end = link.TryWait(10, "signed in", "disconnected", "dialog shown") ?? end;
             return end?.Kind == "signed in" || end?.Kind == "connected" && _events is not null ? $"{end.Kind} after {link.Clock.ElapsedMilliseconds} ms from the start"
-                : throw new InvalidOperationException($"ended with \"{end?.Kind ?? "nothing in time"}\" {end?.Code}/{end?.Extended} {end?.Text}; {State(link)}");
+                : throw new InvalidOperationException($"{expected}ended with \"{end?.Kind ?? "nothing in time"}\" {end?.Code}/{end?.Extended} {end?.Text}; {State(link)}");
         });
         var goOn = _way.MoveIn && signedIn;
         var picture = Step("picture", 100, () =>
@@ -235,7 +236,7 @@ internal sealed class WayRun
         }
         var good = Report.Item(_way.Name, item, seconds, check);
         // A way whose window was moved in goes through all the steps after the sign-in, to show each thing that fails.
-        if (!good && !(_way.MoveIn && item is not ("start" or "control" or "move-in" or "signin"))) _stopped = item;
+        if (!good && !(_way.MoveIn && item is not ("start" or "control" or "move-in" or "signin")) && item != "clip-out") _stopped = item;
         return good;
     }
 
