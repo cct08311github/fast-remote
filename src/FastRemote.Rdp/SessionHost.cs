@@ -20,7 +20,9 @@ public static unsafe class SessionHost
     private static readonly DateTime Started = StartOfProcess();
     private static StreamWriter _reports = StreamWriter.Null;
     private static bool _forTests;
-    private static nint _window, _dialogs, _prompt, _imeLike, _cling, _clingNext;
+    private static nint _window, _dialogs, _prompt, _imeLike, _cling, _clingNext, _unfocused;
+    private static bool _staysActive;
+    private static int _keys;
     private static bool _promptRegistered;
     private static RdpControl? _control;
     private static int _width, _height, _scale, _lateSignIn;
@@ -70,6 +72,8 @@ public static unsafe class SessionHost
         Win32.Message message;
         while (Win32.GetMessage(&message, 0, 0, 0) > 0)
         {
+            // Counted before anything can use them up: WM_KEYDOWN and WM_SYSKEYDOWN.
+            if (_forTests && message.Id is (0x100 or 0x104)) _keys++;
             // Enter presses the button of the made-up prompt, as in a prompt of Windows.
             if (_prompt != 0 && Win32.IsDialogMessage(_prompt, &message) != 0) continue;
             Win32.TranslateMessage(&message);
@@ -151,6 +155,10 @@ public static unsafe class SessionHost
             case "cling-prompt" when _forTests && _prompt == 0: ShowPrompt(); _cling = _prompt; Win32.SetFocus(_cling); break;
             // The same with two of them, and each hands the keyboard to the other.
             case "cling-prompts" when _forTests && _prompt == 0: ClingWithTwo(); break;
+            // One that is active and gives the focus to no window, so that the keys come to it as system keys. The second
+            // one also makes itself active again when it no longer is.
+            case "unfocus-prompt" or "cling-active" when _forTests && _prompt == 0: Unfocus(command.Do == "cling-active"); break;
+            case "count-keys" when _forTests: Report("prompt keys", _keys); break;
             // A window like the list of characters of an input method, which is not a prompt.
             case "ime-window" when _forTests && _imeLike == 0: ShowImeLike(); break;
             case "close-ime-window" when _forTests && _imeLike != 0: Win32.DestroyWindow(_imeLike); _imeLike = 0; break;
@@ -243,6 +251,14 @@ public static unsafe class SessionHost
         Win32.SetFocus(_cling);
     }
 
+    private static void Unfocus(bool staysActive)
+    {
+        ShowPrompt();
+        (_unfocused, _staysActive) = (_prompt, staysActive);
+        Win32.SetForegroundWindow(_prompt);
+        Win32.SetFocus(0);
+    }
+
     /// <summary>A visible window of a class with CS_IME, shown without taking the keyboard.</summary>
     private static void ShowImeLike()
     {
@@ -268,9 +284,15 @@ public static unsafe class SessionHost
     [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
     private static nint PromptProcedure(nint window, uint message, nint w, nint l)
     {
-        const uint command = 0x111, killFocus = 0x8;
+        const uint command = 0x111, killFocus = 0x8, setFocus = 0x7, activate = 0x6;
         if (message == killFocus && window == _cling) Win32.SetFocus(_clingNext != 0 ? _clingNext : window);
         if (message == killFocus && window == _clingNext) Win32.SetFocus(_cling);
+        if (window == _unfocused && window != 0 && message is (setFocus or activate))
+        {
+            if (message == setFocus || (w & 0xFFFF) != 0) Win32.SetFocus(0);
+            else if (_staysActive) Win32.SetActiveWindow(window);
+            return 0;
+        }
         if (message != command || (w & 0xFFFF) != 1 || window != _prompt) return Win32.DefWindowProc(window, message, w, l);
         ClosePrompt("prompt answered");
         return 0;

@@ -109,11 +109,11 @@ internal static partial class LiveTest
             var (tab, owner) = i % 2 == 0 ? ((Tab)remote, remote.ProcessId) : (terminal, Environment.ProcessId);
             window.Select(tab);
             var time = Stopwatch.StartNew();
-            while (Keyboard.Owner() != owner && time.ElapsedMilliseconds < 1000) await Task.Delay(5);
+            while (Keyboard.FocusOwner() != owner && time.ElapsedMilliseconds < 1000) await Task.Delay(5);
             await Task.Delay(i % 10 * 12);
-            if (Keyboard.Owner() == owner) continue;
+            if (Keyboard.FocusOwner() == owner) continue;
             await Task.Delay(80);
-            if (Keyboard.Owner() != owner) { wrongPlace++; Console.WriteLine($"fact turn {i}: the keyboard is with {Keyboard.Owner()} instead of {owner}"); }
+            if (Keyboard.FocusOwner() != owner) { wrongPlace++; Console.WriteLine($"fact turn {i}: the keyboard is with {Keyboard.FocusOwner()} instead of {owner}"); }
         }
         Console.WriteLine($"fact the keyboard was in the wrong place {wrongPlace} of 100 times, taken back {Keyboard.TakenBack} times");
         Require(wrongPlace == 0, "The keyboard was in the wrong place.");
@@ -147,11 +147,11 @@ internal static partial class LiveTest
         window.Select(remote);
         await Task.Delay(500);
         await SignsInBehindTheSearch(remote, "The remote desktop");
-        await Until(5, () => Keyboard.Owner() == remote.ProcessId, "After the search the remote desktop does not get the keyboard.");
+        await Until(5, () => Keyboard.FocusOwner() == remote.ProcessId, "After the search the remote desktop does not get the keyboard.");
         window.Select(terminal);
         await Task.Delay(500);
         await SignsInBehindTheSearch(terminal, "SSH");
-        await Until(5, () => Keyboard.Owner() == Environment.ProcessId && window.IsActive && window.FocusManager?.GetFocusedElement() == terminal.View, "After the search the terminal does not get the keyboard.");
+        await Until(5, () => Keyboard.FocusOwner() == Environment.ProcessId && window.IsActive && window.FocusManager?.GetFocusedElement() == terminal.View, "After the search the terminal does not get the keyboard.");
         window.Select(remote);
         await Task.Delay(500);
 
@@ -160,7 +160,7 @@ internal static partial class LiveTest
         window.Select(terminal);
         await Task.Delay(500);
         await NeedsAClick("of a tab behind");
-        await Until(5, () => Keyboard.Owner() == Environment.ProcessId && Native.Root(Keyboard.Focused()) == frame, "After the prompt the main window does not get the keyboard.");
+        await Until(5, () => Keyboard.FocusOwner() == Environment.ProcessId && Native.Root(Keyboard.WindowWithFocus()) == frame, "After the prompt the main window does not get the keyboard.");
         // In the first second after a switch.
         window.Select(remote);
         await NeedsAClick("of the tab just switched to");
@@ -175,9 +175,9 @@ internal static partial class LiveTest
         window.Activate();
         window.Select(remote);
         await Task.Delay(1500);
-        await Until(5, () => Keyboard.Owner() == remote.ProcessId, "The remote desktop does not have the keyboard.");
+        await Until(5, () => Keyboard.FocusOwner() == remote.ProcessId, "The remote desktop does not have the keyboard.");
         await NeedsAClick("of the connection that is being typed into");
-        await Until(5, () => Keyboard.Owner() == remote.ProcessId && Native.Root(Keyboard.Focused()) == frame, "After the prompt the remote desktop does not get the keyboard.");
+        await Until(5, () => Keyboard.FocusOwner() == remote.ProcessId && Native.Root(Keyboard.WindowWithFocus()) == frame, "After the prompt the remote desktop does not get the keyboard.");
 
         await InputMethodWindow();
 
@@ -195,7 +195,7 @@ internal static partial class LiveTest
             var (prompt, _, _) = await ShowPrompt();
             await Task.Delay(500);
             var took = Keyboard.TakenBack > before;
-            var got = Native.Root(Keyboard.Focused()) == frame;
+            var got = Native.Root(Keyboard.WindowWithFocus()) == frame;
             Console.WriteLine($"fact with the window before {(isClosed ? "closed" : "hidden")}, the connection {(took ? "had" : "never had")} the keyboard and the main window {(got ? "got" : "did not get")} it back");
             Require(took && got, "The keyboard did not come back from a connection when the window that had it was gone.");
             remote.Send(new SessionCommand("close-prompt"));
@@ -297,11 +297,11 @@ internal static partial class LiveTest
             Console.WriteLine($"fact a connection that keeps taking the keyboard: {grabber.State} after {shown} windows and {time.ElapsedMilliseconds} ms, highest count {Keyboard.MostGrabs}, card \"{grabber.CardText.ReplaceLineEndings(" | ")}\"");
             Require(grabber.State == TabState.Ended && grabber.CardText.StartsWith(RdpTab.GrabbingTitle, StringComparison.Ordinal), "A connection that keeps taking the keyboard is not ended for it.");
             await Task.Delay(1000);
-            var isHere = Keyboard.Owner() == Environment.ProcessId && Native.Root(Keyboard.Focused()) == frame;
+            var isHere = Keyboard.FocusOwner() == Environment.ProcessId && Native.Root(Keyboard.WindowWithFocus()) == frame;
             Console.WriteLine($"fact after it was ended the keyboard is {(isHere ? "with the main window" : "somewhere else")}, the other connection is {remote.State}");
             Require(isHere && remote.State == TabState.Connected && terminal.State == TabState.Connected, "Ending it did not leave the rest as it was.");
             window.Select(remote);
-            await Until(5, () => Keyboard.Owner() == remote.ProcessId, "After a connection was ended, another does not get the keyboard.");
+            await Until(5, () => Keyboard.FocusOwner() == remote.ProcessId, "After a connection was ended, another does not get the keyboard.");
             window.Close(grabber);
 
             // In the picture of the tab in front. It rightly has the keyboard there unless something is asked, so a made-up
@@ -322,8 +322,51 @@ internal static partial class LiveTest
             grabber = await Greedy(isBehind: true);
             await HoldsOn("cling-prompts", "two prompts that hand it to each other", 9000, 30_000);
             window.Close(grabber);
+
+            // Active, and no window has the focus: Windows sends the keys to the active window then.
+            await DoesNotKeep("unfocus-prompt", "is active without the focus");
+            await DoesNotKeep("cling-active", "is active without the focus and makes itself active again");
             silent.Stop();
             window.Select(remote);
+
+            async Task DoesNotKeep(string command, string what)
+            {
+                grabber = await Greedy(isBehind: true);
+                var takenBack = Keyboard.TakenBack;
+                var clock = Stopwatch.StartNew();
+                grabber.Send(new SessionCommand(command));
+                await Until(5, () => Keyboard.TakenBack > takenBack, "", required: false);
+                var isSeen = Keyboard.TakenBack > takenBack;
+                // Until it is ended, or has been without the keyboard for a while.
+                var without = Stopwatch.StartNew();
+                while (grabber.State != TabState.Ended && without.ElapsedMilliseconds < 1500 && clock.ElapsedMilliseconds < 30_000)
+                {
+                    if (Keyboard.Owner() == grabber.ProcessId) without.Restart();
+                    await Task.Delay(10);
+                }
+                var isEnded = grabber.State == TabState.Ended && grabber.CardText.StartsWith(RdpTab.GrabbingTitle, StringComparison.Ordinal);
+                var isWithout = grabber.State != TabState.Ended && without.ElapsedMilliseconds >= 1500;
+                var after = clock.ElapsedMilliseconds;
+                int? before = null, keys = null;
+                if (isWithout)
+                {
+                    before = await Keys();
+                    await Stage("enter");
+                    keys = await Keys();
+                }
+                Console.WriteLine($"fact a prompt that {what}: {(isSeen ? "seen" : "NOT seen")}, {(isEnded ? "ended for it" : isWithout ? "it lost the keyboard" : $"it KEPT the keyboard, {grabber.State}")} after {after} ms, keys it got before {before?.ToString() ?? "-"}, after a real Enter {keys?.ToString() ?? "-"}");
+                Require(isSeen && (isEnded || isWithout && before is not null && keys == before), $"A prompt that {what} goes on getting what is typed.");
+                window.Close(grabber);
+            }
+
+            async Task<int?> Keys()
+            {
+                var old = grabber.TestPrompt;
+                grabber.Send(new SessionCommand("count-keys"));
+                bool IsTold() => grabber.TestPrompt != old && grabber.TestPrompt is { Kind: "prompt keys" };
+                await Until(5, IsTold, "", required: false);
+                return IsTold() ? grabber.TestPrompt!.Code : null;
+            }
 
             async Task HoldsOn(string command, string with, int least, int most)
             {
@@ -383,7 +426,7 @@ internal static partial class LiveTest
             }
             var taken = Keyboard.TakenBack;
             await Task.Delay(1500);
-            var kept = Keyboard.Owner() == remote.ProcessId && Keyboard.TakenBack == taken;
+            var kept = Keyboard.FocusOwner() == remote.ProcessId && Keyboard.TakenBack == taken;
             // A real Ctrl+Shift+K, which only the connection that gets it reports.
             await Stage("press-search");
             await Until(5, () => window.SearchBox.IsVisible, "", required: false);
@@ -393,7 +436,7 @@ internal static partial class LiveTest
             window.SearchBox.Hide();
             window.Activate();
             window.Select(remote);
-            await Until(5, () => Keyboard.Owner() == remote.ProcessId, "After the search the remote desktop does not get the keyboard.");
+            await Until(5, () => Keyboard.FocusOwner() == remote.ProcessId, "After the search the remote desktop does not get the keyboard.");
             remote.Send(new SessionCommand("close-ime-window"));
             await NeedsAClick("right after a window of an input method");
         }
@@ -416,7 +459,7 @@ internal static partial class LiveTest
             // Before the click and after it are counted by themselves, each with the time of the first time.
             var (isWatching, clickedAt, sinceStart, stays) = (isSearching, long.MaxValue, Stopwatch.StartNew(), true);
             var (leakedBefore, leakedAfter, heldAtClick) = ((long?)null, (long?)null, false);
-            bool HasIt() => Keyboard.Owner() == remote.ProcessId && Native.Root(Keyboard.Focused()) == frame;
+            bool HasIt() => Keyboard.Owner() == remote.ProcessId && Native.Root(Keyboard.WindowWithKeyboard()) == frame;
             var watching = Watch();
             async Task Watch()
             {
@@ -435,7 +478,7 @@ internal static partial class LiveTest
             var took = Keyboard.TakenBack > takenBack;
             if (isSearching)
             {
-                stays = window.SearchBox is { IsVisible: true, IsActive: true, Typed: "zzzz" } && Keyboard.Owner() == Environment.ProcessId;
+                stays = window.SearchBox is { IsVisible: true, IsActive: true, Typed: "zzzz" } && Keyboard.FocusOwner() == Environment.ProcessId;
                 Console.WriteLine($"fact with a prompt and the search open: the search {(stays ? "stayed, with its text and the keyboard" : "did not stay")}, from the prompt to the click the connection in front {When(leakedBefore)} the keyboard");
                 Require(stays && leakedBefore is null, "A prompt took the search away.");
                 // A real key, with the prompt up: it belongs in the search box.
@@ -446,14 +489,14 @@ internal static partial class LiveTest
                 if (!stays) foreach (var line in Keyboard.Trace ?? []) Console.WriteLine($"fact trace {line}");
                 Require(stays && leakedBefore is null, "A key typed with a prompt up did not reach the search.");
             }
-            var alone = remote.TestPrompt is { Kind: "prompt shown" } && Native.IsShown(prompt) && Native.Root(Keyboard.Focused()) != prompt;
+            var alone = remote.TestPrompt is { Kind: "prompt shown" } && Native.IsShown(prompt) && Native.Root(Keyboard.WindowWithKeyboard()) != prompt;
             var seen = Native.RootAt(x, y) == prompt;
             // A stage waits this long before it asks for the click.
             (clickedAt, heldAtClick) = (sinceStart.ElapsedMilliseconds + 300, isSearching && HasIt());
             Keyboard.Note("the click is asked for");
             await Stage($"click {x} {y}");
             var kept = true;
-            for (var time = Stopwatch.StartNew(); time.ElapsedMilliseconds < 2000; await Task.Delay(20)) kept &= Native.Root(Keyboard.Focused()) == prompt;
+            for (var time = Stopwatch.StartNew(); time.ElapsedMilliseconds < 2000; await Task.Delay(20)) kept &= Native.Root(Keyboard.WindowWithFocus()) == prompt;
             if (isSearching) Require(!window.SearchBox.IsVisible, "The search stayed open over a prompt that was clicked.");
             await Stage("enter");
             await Until(3, IsAnswered, "", required: false);
@@ -465,7 +508,7 @@ internal static partial class LiveTest
                 Console.WriteLine($"fact from the click to the answer the connection in front {When(leakedAfter)} the keyboard{(heldAtClick ? ", and had it when the click was asked for" : "")}");
                 // The person was searching, so after the prompt the keyboard is for the window, not for the connection.
                 await Task.Delay(1000);
-                var isInFrame = Keyboard.Owner() == Environment.ProcessId && Native.Root(Keyboard.Focused()) == frame;
+                var isInFrame = Keyboard.FocusOwner() == Environment.ProcessId && Native.Root(Keyboard.WindowWithFocus()) == frame;
                 Console.WriteLine($"fact after the prompt that came while searching, the keyboard is {(isInFrame ? "with the main window" : "somewhere else")}");
                 if (!isInFrame) foreach (var line in Keyboard.Trace ?? []) Console.WriteLine($"fact trace {line}");
                 Require(leakedAfter is null && isInFrame, "The connection got the keyboard after a click on the prompt.");
@@ -491,7 +534,7 @@ internal static partial class LiveTest
                     wasOpen |= window.SearchBox.IsVisible && window.Tabs.OfType<RdpTab>().Any(t => t.Holder != 0 && Native.IsWindowEnabled(t.Holder) != 0);
             }
             bool HasIt() => Keyboard.Owner() == remote.ProcessId;
-            bool IsInFrame() => Keyboard.Owner() == Environment.ProcessId && Native.Root(Keyboard.Focused()) == frame;
+            bool IsInFrame() => Keyboard.FocusOwner() == Environment.ProcessId && Native.Root(Keyboard.WindowWithFocus()) == frame;
             bool IsClosed() => !window.SearchBox.IsVisible;
             // A place in the remote picture that is empty.
             (int X, int Y) Picture() => Native.At(remote.Holder, 30, 0.75);
@@ -536,7 +579,7 @@ internal static partial class LiveTest
             {
                 await Stage("type");
                 await Until(2, () => window.SearchBox.Typed == "zzzzx", "", required: false);
-                return window.SearchBox is { IsVisible: true, Typed: "zzzzx" } && Keyboard.Owner() == Environment.ProcessId;
+                return window.SearchBox is { IsVisible: true, Typed: "zzzzx" } && Keyboard.FocusOwner() == Environment.ProcessId;
             }
             // A real key after the search is gone. It goes to what has the keyboard, which must not be the connection.
             async Task<bool> KeyStaysHere()
@@ -711,7 +754,7 @@ internal static partial class LiveTest
                 var two = (nint)long.Parse(late.TestPrompt.Text!);
                 await Task.Delay(700);
                 var grabbed = Keyboard.TakenBack > takenBack;
-                var held = Native.Root(Keyboard.Focused()) == one;
+                var held = Native.Root(Keyboard.WindowWithFocus()) == one;
                 Console.WriteLine($"fact two prompts: the second {(grabbed ? "took" : "never took")} the keyboard by itself, and the clicked first one {(held ? "has" : "does not have")} it");
                 Require(held, "A second prompt took the keyboard from the one that is answered.");
                 await Stage("enter");
@@ -791,10 +834,10 @@ internal static partial class LiveTest
             if (!accepts)
             {
                 var had = false;
-                for (var time = Stopwatch.StartNew(); time.ElapsedMilliseconds < 1500; await Task.Delay(5)) had |= Native.Root(Keyboard.Focused()) == prompt;
+                for (var time = Stopwatch.StartNew(); time.ElapsedMilliseconds < 1500; await Task.Delay(5)) had |= Native.Root(Keyboard.WindowWithKeyboard()) == prompt;
                 await Stage("enter");
                 await Task.Delay(500);
-                var alone = Native.IsShown(prompt) && Native.Root(Keyboard.Focused()) != prompt;
+                var alone = Native.IsShown(prompt) && Native.Root(Keyboard.WindowWithKeyboard()) != prompt;
                 var took = Keyboard.TakenBack > takenBack;
                 if (!took && !had) Console.WriteLine($"fact NOT TESTED: the {about} never had the keyboard by itself, so taking it back was not checked");
                 // On the title bar, where there is nothing that could accept.
@@ -802,7 +845,7 @@ internal static partial class LiveTest
                 var seen = Native.RootAt(x, y) == prompt;
                 await Stage($"click {x} {y}");
                 await Task.Delay(1000);
-                var kept = Native.Root(Keyboard.Focused()) == prompt;
+                var kept = Native.Root(Keyboard.WindowWithFocus()) == prompt;
                 Console.WriteLine($"fact {about}: before a click {(alone ? "Enter did not reach it" : "Enter reached it")}, {(seen ? "it could be seen" : "it was covered")}, after a click it {(kept ? "had" : "did not have")} the keyboard");
                 Require(alone && seen && kept && (took || !had), $"The {about} does not behave.");
             }
@@ -836,7 +879,7 @@ internal static partial class LiveTest
             window.Select(remote);
             if (remote.State != TabState.Connected) remote.Connect();
             await Until(90, () => remote.State == TabState.Connected, "The remote desktop does not come back after the accepted certificate warning.");
-            await Until(10, () => window.Current == remote && Keyboard.Owner() == remote.ProcessId, "The remote desktop does not have the keyboard after it came back.");
+            await Until(10, () => window.Current == remote && Keyboard.FocusOwner() == remote.ProcessId, "The remote desktop does not have the keyboard after it came back.");
         }
 
         // Without a saved password the program asks, in the tab. The account window of Windows must never come.
@@ -875,7 +918,7 @@ internal static partial class LiveTest
             window.Select(remote);
             await Until(10, () => tab.Asking is not null, "A tab behind does not ask.");
             await Task.Delay(1000);
-            var (hadFocus, owner, far) = (IsFocusIn(tab), Keyboard.Owner(), $"{remote.State} \"{remote.Detail}\", process {remote.ProcessId}");
+            var (hadFocus, owner, far) = (IsFocusIn(tab), Keyboard.FocusOwner(), $"{remote.State} \"{remote.Detail}\", process {remote.ProcessId}");
             window.Select(tab);
             await Task.Delay(500);
             var chosen = IsFocusIn(tab);
@@ -933,7 +976,7 @@ internal static partial class LiveTest
             tab.Connect();
             await Until(60, () => tab.State == TabState.Connected, $"{name} does not come back.");
             await Task.Delay(1500);
-            var stays = window.SearchBox is { IsVisible: true, IsActive: true } && Keyboard.Owner() == Environment.ProcessId;
+            var stays = window.SearchBox is { IsVisible: true, IsActive: true } && Keyboard.FocusOwner() == Environment.ProcessId;
             Console.WriteLine($"fact {name} signed in behind the search, which {(stays ? "kept" : "lost")} the keyboard");
             Require(stays, $"{name} took the keyboard from the search when it signed in.");
             window.SearchBox.Hide();

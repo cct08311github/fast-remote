@@ -125,21 +125,34 @@ internal static unsafe partial class Keyboard
     private static nint RootOf(nint window) => window == 0 ? 0 : GetAncestor(window, TopOfParents);
 
     /// <summary>
-    /// Every move of the keyboard away from a connection goes through here, to a window or with 0 to nowhere. Only the moves
-    /// of <see cref="Allow"/> are made elsewhere, and are told to the same rule. One that has it again after this is counted.
+    /// Every move of the keyboard away from a connection goes through here. Only the moves of <see cref="Allow"/> are made
+    /// elsewhere, and are told to the same rule. One that has it again after this is counted.
+    /// <para>
+    /// With 0 no window gets the focus. Windows then sends the keys to the active window, so a window of this program is made
+    /// the active one first. Where that does not work, the active window is still that of the connection: it goes on getting
+    /// keys, still has the keyboard for every question here, and is counted when it was taken from it.
+    /// </para>
     /// </summary>
     private static void Put(nint window, bool inFront = false)
     {
-        var focus = Focused();
-        var had = ProcessOf(focus);
+        var keys = WindowWithKeyboard();
+        var had = ProcessOf(keys);
+        // The window that had it can be gone by now, when the process makes a new one each time.
+        bool IsIts(nint was) => was != 0 && (ProcessOf(was) == had || IsWindow(was) == 0);
         bool Move()
         {
+            if (window == 0)
+            {
+                var wasActive = IsIts(SetActiveWindow(Usable(Shell)));
+                return Owner() == had ? IsIts(SetFocus(0)) || wasActive : wasActive;
+            }
+            var couldMove = SharesInputWith(had) && CanTake(window);
             // A prompt can have an input of its own, which SetFocus does not reach. Then only this takes the keyboard from it.
             // Read back at once: what the call returns is not enough.
             var isWithout = inFront && SetForegroundWindow(RootOf(window)) != 0 && Owner() != had;
             var was = SetFocus(window);
-            // The window that had it can be gone by now, when the process makes a new one each time.
-            return isWithout || was != 0 && (ProcessOf(was) == had || IsWindow(was) == 0);
+            var error = Marshal.GetLastPInvokeError();
+            return isWithout || KeysGo.IsTakenAgain(IsIts(was), was == 0, error, couldMove);
         }
         if (Watchdog.Find(had) is not { } connection)
         {
@@ -147,9 +160,16 @@ internal static unsafe partial class Keyboard
             return;
         }
         // The prompt that is answered can belong to the same process as the one that took the keyboard from it.
-        RdpProcess? Holder() => window != 0 && ProcessOf(window) == had && RootOf(Focused()) == RootOf(window) ? null : Watchdog.Find(Owner());
-        if (Grabs.Move(connection, Move, Holder, Environment.TickCount64, ApartFor(RootOf(focus)))) End(connection);
+        RdpProcess? Holder() => window != 0 && ProcessOf(window) == had && RootOf(WindowWithKeyboard()) == RootOf(window) ? null : Watchdog.Find(Owner());
+        if (Grabs.Move(connection, Move, Holder, Environment.TickCount64, ApartFor(RootOf(keys)))) End(connection);
     }
+
+    /// <summary>Whether the input of this thread is joined with that of the process, so that SetFocus here can take it from it.</summary>
+    private static bool SharesInputWith(int process) =>
+        Info(GetCurrentThreadId()) is var mine && ProcessOf(mine.Focus != 0 ? mine.Focus : mine.Active) == process;
+
+    private static bool CanTake(nint window) =>
+        IsWindowEnabled(window) != 0 && IsWindowEnabled(RootOf(window)) != 0 && IsWindowVisible(window) != 0 && IsIconic(RootOf(window)) == 0;
 
     // A connection has the keyboard that should not have it.
     private static void Grabbed(int process, long now)
@@ -160,9 +180,9 @@ internal static unsafe partial class Keyboard
     // At the start of a look, before anything in it moves the keyboard: one that it was taken from has it again.
     private static void SeeWhoTookItAgain(MainWindow? main, bool isSearching, bool hasPrompt, long now)
     {
-        var focus = Focused();
-        if (Watchdog.Find(ProcessOf(focus)) is not { } connection || connection == _connection) return;
-        var root = RootOf(focus);
+        var keys = WindowWithKeyboard();
+        if (Watchdog.Find(ProcessOf(keys)) is not { } connection || connection == _connection) return;
+        var root = RootOf(keys);
         if (root == Clicks.Answering || root == Shell && IsRightlyInFront(main, connection.Id, isSearching, hasPrompt)) return;
         if (Grabs.Again(connection, now, ApartFor(root))) End(connection);
     }
@@ -215,7 +235,7 @@ internal static unsafe partial class Keyboard
         string Named(nint window) => window == 0 ? "0" : $"{ClassOf(window)} of {Whose(window)}";
         Collect();
         var box = main?.SearchBox;
-        var line = $"{what}; in front {Named(GetForegroundWindow())}; focus {Named(Focused())}; search {(box is not { IsVisible: true } ? "closed" : box.IsActive ? "active" : "not active")}; main window {(main?.IsActive == true ? "active" : "not active")}; known prompt {Named(_prompt)}{(_prompt != 0 && Clicks.Answering == _prompt ? " (clicked)" : "")}; visible prompts [{string.Join(", ", Visible.Select(Named))}]; held {Rule.IsHeld}";
+        var line = $"{what}; in front {Named(GetForegroundWindow())}; focus {Named(WindowWithFocus())}; keys go to {Named(WindowWithKeyboard())}; search {(box is not { IsVisible: true } ? "closed" : box.IsActive ? "active" : "not active")}; main window {(main?.IsActive == true ? "active" : "not active")}; known prompt {Named(_prompt)}{(_prompt != 0 && Clicks.Answering == _prompt ? " (clicked)" : "")}; visible prompts [{string.Join(", ", Visible.Select(Named))}]; held {Rule.IsHeld}";
         // The same again, like an escalation at every look, is counted and not written out.
         if (line == _noted && trace.Count > 0)
         {
@@ -274,14 +294,30 @@ internal static unsafe partial class Keyboard
         Expect();
     }
 
-    /// <summary>The process that has the keyboard now, or 0.</summary>
-    public static int Owner() => ProcessOf(Focused());
+    /// <summary>The process that gets what is typed now, or 0. Who has the keyboard is always decided by this.</summary>
+    public static int Owner() => ProcessOf(WindowWithKeyboard());
 
-    /// <summary>The window that has the keyboard now, or 0. The self-test looks at it too.</summary>
-    public static nint Focused()
+    /// <summary>The window that gets what is typed now, also when it is only active and has no focus, or 0.</summary>
+    public static nint WindowWithKeyboard()
+    {
+        var info = Info(0);
+        return KeysGo.To(info.Focus, info.Active, info.Focus == 0 && info.Active == 0 ? GetForegroundWindow() : 0);
+    }
+
+    /// <summary>
+    /// The window that really has the focus, or 0. Only for what needs that: whether typing works there, and not whether a
+    /// connection gets keys.
+    /// </summary>
+    public static nint WindowWithFocus() => Info(0).Focus;
+
+    /// <summary>The process of <see cref="WindowWithFocus"/>, or 0.</summary>
+    public static int FocusOwner() => ProcessOf(WindowWithFocus());
+
+    // Of a thread, or with 0 of the one in front. Empty when Windows knows nothing.
+    private static GuiInfo Info(uint thread)
     {
         var info = new GuiInfo { Size = (uint)sizeof(GuiInfo) };
-        return GetGUIThreadInfo(0, &info) != 0 ? info.Focus : 0;
+        return GetGUIThreadInfo(thread, &info) != 0 ? info : default;
     }
 
     /// <summary>
@@ -530,23 +566,26 @@ internal static unsafe partial class Keyboard
             main?.AllowKeyboard();
             // The keyboard may have been taken back since the click. And Windows does not give it by itself to a window
             // that is in front already.
-            if (GetAncestor(Focused(), TopOfParents) != clicked)
+            if (RootOf(WindowWithFocus()) != clicked)
             {
                 SetForegroundWindow(clicked);
-                if (Focused() == 0) SetFocus(clicked);
+                if (WindowWithFocus() == 0) SetFocus(clicked);
             }
         }
 
-        var focus = Focused();
-        var owner = ProcessOf(focus);
+        // Without a focus the keys go to the active window, so the two can differ.
+        var focus = WindowWithFocus();
+        var keys = WindowWithKeyboard();
+        var owner = ProcessOf(keys);
         Grabs.NowWith(Watchdog.Find(owner));
         // A window of a connection that is not inside the main window is a prompt, whichever tab it belongs to.
-        var root = focus == 0 ? 0 : GetAncestor(focus, TopOfParents);
+        var root = RootOf(keys);
         var isPrompt = root != 0 && root != shell && Watchdog.Has(owner);
         var answered = Clicks.Answering is not 0 and var a && IsWindowVisible(a) != 0 ? a : 0;
         var isSecond = isPrompt && answered != 0 && root != answered;
-        Clicks.Focus(root, now, isSecond);
-        if (answered != 0 && root == answered) _inPrompt = focus;
+        // The main window can be active for a moment before the focus is anywhere. That is not yet away from the prompt.
+        Clicks.Focus(focus != 0 || isPrompt ? root : 0, now, isSecond);
+        if (answered != 0 && root == answered && focus != 0) _inPrompt = focus;
         // Another prompt came while one is answered. The rest of what is typed belongs to the one that was clicked.
         if (isSecond && Clicks.Answering == answered)
         {
@@ -588,7 +627,7 @@ internal static unsafe partial class Keyboard
             }
             else
             {
-                // The normal way did not work, for example when the prompt has disabled the main window. Then keys go nowhere.
+                // The normal way did not work, for example when the prompt has disabled the main window. Then no window gets the focus.
                 // Not the main window while a search or a question of this program is open: that would give it to the connection.
                 // A prompt that keeps resisting is not fought with everything at every look.
                 var isDue = _pushed != owner || now - _pushedAt >= PushEvery;
@@ -664,9 +703,9 @@ internal static unsafe partial class Keyboard
 
     private static bool IsInOtherPrompt(nint answered, nint shell)
     {
-        var focus = Focused();
-        var root = focus == 0 ? 0 : GetAncestor(focus, TopOfParents);
-        return root != 0 && root != shell && root != answered && Watchdog.Has(ProcessOf(focus));
+        var keys = WindowWithKeyboard();
+        var root = RootOf(keys);
+        return root != 0 && root != shell && root != answered && Watchdog.Has(ProcessOf(keys));
     }
 
     /// <summary>One look while the search is open. True when it has closed.</summary>
@@ -699,8 +738,8 @@ internal static unsafe partial class Keyboard
     }
 
     /// <summary>
-    /// When the process still has the keyboard, or has it again, keys go nowhere. That also works while the main window is
-    /// disabled or something undoes that it becomes the active one, so neither keeps a process from being counted.
+    /// When the process still has the keyboard, or has it again, no window gets the focus, also while the main window is
+    /// disabled. Whether keys then stay away from the process depends on which window is active, see <see cref="Put"/>.
     /// </summary>
     private static void PutOrNowhere(nint window, int process, bool inFront = false)
     {
@@ -758,7 +797,7 @@ internal static unsafe partial class Keyboard
             return;
         }
         // After a click into the picture that the person sees, the keyboard belongs there.
-        var focus = Focused();
+        var focus = WindowWithFocus();
         if (SearchHandle() == 0 && !Rule.IsHeld && _connection is null && main?.Current is RdpTab tab && focus != 0 && ProcessOf(focus) == tab.ProcessId && GetAncestor(focus, TopOfParents) == shell) return;
         GiveBack(shell);
         if (Rule.IsHeld) main?.KeepToFrame();
@@ -768,8 +807,7 @@ internal static unsafe partial class Keyboard
     private static void Collect()
     {
         Visible.Clear();
-        var focus = Focused();
-        _focusRoot = focus == 0 ? 0 : GetAncestor(focus, TopOfParents);
+        _focusRoot = RootOf(WindowWithKeyboard());
         if (Watchdog.HasAny) EnumWindows(&Add, 0);
     }
 
@@ -830,6 +868,8 @@ internal static unsafe partial class Keyboard
     }
 
     [LibraryImport("user32", SetLastError = true)] private static partial nint SetFocus(nint window);
+    [LibraryImport("user32")] private static partial nint SetActiveWindow(nint window);
+    [LibraryImport("kernel32")] private static partial uint GetCurrentThreadId();
     [LibraryImport("user32")] private static partial nint GetWindow(nint window, uint which);
     [LibraryImport("user32")] private static partial int IsIconic(nint window);
     [LibraryImport("user32")] private static partial int IsChild(nint parent, nint window);

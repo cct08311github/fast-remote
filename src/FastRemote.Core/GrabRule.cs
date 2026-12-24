@@ -4,7 +4,8 @@ namespace FastRemote.Core;
 /// When a connection takes the keyboard so often without the person that it is ended. Taking it back is not enough: from one
 /// look to the next it sees what is typed.
 /// <para>
-/// Counted is a process, whichever of its windows it takes the keyboard with. It counts when it has the keyboard without a
+/// Counted is a process, whichever of its windows it takes the keyboard with. One whose window is active while no window has
+/// the focus has the keyboard as well, see <see cref="KeysGo"/>. It counts when it has the keyboard without a
 /// right to it and was found without it before. One that is only seen to have it still, at however many looks, counts once:
 /// nobody may have been able to take it from it yet, on a slow computer or while a connection that was asked to take it has
 /// not answered.
@@ -23,8 +24,10 @@ namespace FastRemote.Core;
 /// one that takes it no more often than <see cref="Most"/> times in <see cref="Span"/>;
 /// one that takes it after a look and gives it back before the next, which no look sees;
 /// of two connections that hand it to each other, one that never has it at a look: only the other is counted, and ended;
-/// one that holds on while the program cannot move the keyboard at all, neither to its window nor to nowhere, as when
-/// Windows refuses to bring the program to the front;
+/// one that holds on while the program cannot move the keyboard at all, neither to its window nor away from every window,
+/// as when Windows refuses to bring the program to the front;
+/// one that gets keys without having the keyboard: those it has registered with Windows as hot keys, which then reach
+/// nobody else, and those that a menu it has opened may get while the focus is elsewhere, which has not been tried;
 /// the connection that the keyboard is meant for, when its own prompt takes it a moment after it was asked to take it: that
 /// can be what it was asked, and what is typed is for that connection anyway.
 /// And the connection in front, while the main window is active and no search or prompt is open, has the keyboard rightly

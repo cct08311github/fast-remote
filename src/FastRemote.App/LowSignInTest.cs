@@ -119,10 +119,10 @@ internal static class LowSignInTest
             if (window.SearchBox.IsVisible) window.SearchBox.Hide();
             window.Activate();
             window.Select(remote);
-            return await Until(5, () => Keyboard.Owner() == remote.ProcessId);
+            return await Until(5, () => Keyboard.FocusOwner() == remote.ProcessId);
         }
-        bool IsHere() => Keyboard.Owner() == Environment.ProcessId;
-        Result("keys-reach", await Until(5, () => Keyboard.Owner() == remote.ProcessId), "after the sign-in the remote desktop has the keyboard");
+        bool IsHere() => Keyboard.FocusOwner() == Environment.ProcessId;
+        Result("keys-reach", await Until(5, () => Keyboard.FocusOwner() == remote.ProcessId), "after the sign-in the remote desktop has the keyboard");
         await Stage("keys-reach keys-reach");
 
         await Stage($"click {place.X} {place.Y}");
@@ -173,7 +173,7 @@ internal static class LowSignInTest
             else await ToBox();
             bool Right() => to switch
             {
-                0 => Keyboard.Owner() == remote.ProcessId,
+                0 => Keyboard.FocusOwner() == remote.ProcessId,
                 1 => window.SearchBox is { IsVisible: true, IsActive: true } && IsHere(),
                 _ => InBox(),
             };
@@ -183,7 +183,7 @@ internal static class LowSignInTest
             await Task.Delay(80);
             if (Right()) continue;
             wrongPlace++;
-            Console.WriteLine($"fact change {i}: meant for the {(to == 0 ? "remote desktop" : to == 1 ? "search" : "text box")}, the keyboard is with process {Keyboard.Owner()}");
+            Console.WriteLine($"fact change {i}: meant for the {(to == 0 ? "remote desktop" : to == 1 ? "search" : "text box")}, the keyboard is with process {Keyboard.FocusOwner()}");
         }
         Result("switches", wrongPlace == 0 && remote.State == TabState.Connected,
             $"50 changes, the keyboard in the wrong place {wrongPlace} times, taken back {Keyboard.TakenBack} times; the tab is {remote.State}");

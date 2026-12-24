@@ -116,6 +116,29 @@ public sealed class KeyboardRule
     public bool MayGive(bool isSearchOpen, bool hasPrompt) => !IsHeld && !isSearchOpen && !hasPrompt;
 }
 
+/// <summary>Who gets the keys, from what Windows says about the thread in front.</summary>
+public static class KeysGo
+{
+    /// <summary>
+    /// The window that gets what is typed, or 0. Without a focus that is the active window, which gets the keys as system
+    /// keys (WM_SYSKEYDOWN). When Windows names neither, nothing is known of that thread, and it is the window in front.
+    /// </summary>
+    public static nint To(nint focus, nint active, nint front) => focus != 0 ? focus : active != 0 ? active : front;
+
+    /// <summary>
+    /// The program called SetFocus for a window of its own, and the connection still has the keyboard. Whether that means
+    /// that it was taken from it, and that it has taken it again.
+    /// </summary>
+    /// <param name="wasWithIt">The call names a window of the connection as the one that had the focus.</param>
+    /// <param name="wasWithNone">
+    /// The call names none: it failed, or no window had the focus, or the connection made itself active again during it.
+    /// </param>
+    /// <param name="error">What the call says went wrong, 0 for nothing.</param>
+    /// <param name="couldMove">Both have the same input, and the window can take the keyboard: not disabled, hidden or minimized.</param>
+    public static bool IsTakenAgain(bool wasWithIt, bool wasWithNone, int error, bool couldMove) =>
+        wasWithIt || wasWithNone && error == 0 && couldMove;
+}
+
 public enum KeyboardGoes { ToSearch, ToConnection, ToWindow }
 
 /// <summary>How a move of the keyboard ended.</summary>

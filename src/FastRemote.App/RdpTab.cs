@@ -253,12 +253,12 @@ internal sealed class RdpTab : Tab
                 IsAsking = false;
                 Set(State, State == TabState.Connected ? "已連線" : "連線中");
                 break;
-            case "prompt shown" or "prompt answered" or "prompt closed" or "ime window": TestPrompt = report; break;
+            case "prompt shown" or "prompt answered" or "prompt closed" or "prompt keys" or "ime window": TestPrompt = report; break;
             case "focus":
                 if (OperatingSystem.IsWindows() && _process is { } asked) Keyboard.FocusReported(asked, report.Code != 0, report.Text);
                 break;
             case "shortcut":
-                if (OperatingSystem.IsWindows() && ReportRule.Shortcut(Window.Current == this, Keyboard.Owner() == ProcessId)
+                if (OperatingSystem.IsWindows() && ReportRule.Shortcut(Window.Current == this, Keyboard.FocusOwner() == ProcessId)
                     && Keyboard.TakeShortcut(report.Code, report.Extended != 0)) Window.Shortcut(report.Code, report.Extended != 0);
                 break;
             case "disconnected":

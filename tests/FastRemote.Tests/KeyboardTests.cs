@@ -5,6 +5,31 @@ namespace FastRemote.Tests;
 
 public sealed class KeyboardTests
 {
+    [Theory]
+    // The focus is in a child of a connection, the main window is the active one: the input of both is joined.
+    [InlineData(3, 1, 1, 3)]
+    // No focus: the active window gets the keys, whoever it belongs to.
+    [InlineData(0, 2, 1, 2)]
+    [InlineData(0, 1, 1, 1)]
+    // Nothing is known of the thread in front.
+    [InlineData(0, 0, 2, 2)]
+    [InlineData(0, 0, 0, 0)]
+    public void KeysGoToTheFocusThenToTheActiveWindowThenToTheOneInFront(int focus, int active, int front, int to) =>
+        Assert.Equal((nint)to, KeysGo.To(focus, active, front));
+
+    [Theory]
+    [InlineData(true, false, 0, true, true)]
+    [InlineData(true, false, 0, false, true)]
+    // It had no focus to lose, or made itself active again during the call.
+    [InlineData(false, true, 0, true, true)]
+    // The call failed, or could not reach it: that says nothing about who holds on.
+    [InlineData(false, true, 87, true, false)]
+    [InlineData(false, true, 0, false, false)]
+    // A window of this program had the focus before.
+    [InlineData(false, false, 0, true, false)]
+    public void OnlyACallThatCouldMoveTheKeyboardSaysThatItWasTakenAgain(bool wasWithIt, bool wasWithNone, int error, bool couldMove, bool isTaken) =>
+        Assert.Equal(isTaken, KeysGo.IsTakenAgain(wasWithIt, wasWithNone, error, couldMove));
+
     private const nint Search = 1, Main = 2, Prompt = 3, Program = 4, Switcher = 5;
 
     private static bool Looks(KeyboardRule rule, bool hasPrompt, params (nint Front, InFront Kind)[] looks) =>
