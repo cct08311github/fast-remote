@@ -20,7 +20,7 @@ public static unsafe class SessionHost
     private static readonly DateTime Started = StartOfProcess();
     private static StreamWriter _reports = StreamWriter.Null;
     private static bool _forTests;
-    private static nint _window, _dialogs, _prompt, _imeLike, _cling;
+    private static nint _window, _dialogs, _prompt, _imeLike, _cling, _clingNext;
     private static bool _promptRegistered;
     private static RdpControl? _control;
     private static int _width, _height, _scale, _lateSignIn;
@@ -149,6 +149,8 @@ public static unsafe class SessionHost
             // window of its own in the picture, or with the made-up prompt.
             case "cling" when _forTests && _cling == 0: Cling(); break;
             case "cling-prompt" when _forTests && _prompt == 0: ShowPrompt(); _cling = _prompt; Win32.SetFocus(_cling); break;
+            // The same with two of them, and each hands the keyboard to the other.
+            case "cling-prompts" when _forTests && _prompt == 0: ClingWithTwo(); break;
             // A window like the list of characters of an input method, which is not a prompt.
             case "ime-window" when _forTests && _imeLike == 0: ShowImeLike(); break;
             case "close-ime-window" when _forTests && _imeLike != 0: Win32.DestroyWindow(_imeLike); _imeLike = 0; break;
@@ -231,6 +233,16 @@ public static unsafe class SessionHost
         Win32.SetFocus(_cling);
     }
 
+    private static void ClingWithTwo()
+    {
+        const uint caption = 0x00C80000, visible = 0x10000000;
+        ShowPrompt();
+        fixed (char* name = "FastRemote.Prompt", title = "FastRemote test 2")
+            _clingNext = Win32.CreateWindowEx(0, name, title, caption | visible, 260, 260, 420, 220, 0, 0, 0, 0);
+        _cling = _prompt;
+        Win32.SetFocus(_cling);
+    }
+
     /// <summary>A visible window of a class with CS_IME, shown without taking the keyboard.</summary>
     private static void ShowImeLike()
     {
@@ -257,7 +269,8 @@ public static unsafe class SessionHost
     private static nint PromptProcedure(nint window, uint message, nint w, nint l)
     {
         const uint command = 0x111, killFocus = 0x8;
-        if (message == killFocus && window == _cling) Win32.SetFocus(window);
+        if (message == killFocus && window == _cling) Win32.SetFocus(_clingNext != 0 ? _clingNext : window);
+        if (message == killFocus && window == _clingNext) Win32.SetFocus(_cling);
         if (message != command || (w & 0xFFFF) != 1 || window != _prompt) return Win32.DefWindowProc(window, message, w, l);
         ClosePrompt("prompt answered");
         return 0;

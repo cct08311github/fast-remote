@@ -12,7 +12,8 @@ namespace FastRemote.WindowsCheck;
 /// read the client's core data, "Processing block CS_CORE", which it reaches only after CredSSP has been passed; it reads
 /// no further block and does not get to "Received EarlyCapabilityFlags"; and peer.c says that
 /// rdp_server_accept_mcs_connect_initial() failed. In that function every other way out before those capabilities writes
-/// a line of its own (a length or a desktop size that is wrong, a name that cannot be read), or is a lack of memory.
+/// a line of its own (a length or a desktop size that is wrong, a name that cannot be read), or is a lack of memory, or an
+/// unknown postBeta2ColorDepth or colorDepth, which is refused without a line as well. The product is not known to send one.
 /// </summary>
 internal static class LowSignInVerdict
 {

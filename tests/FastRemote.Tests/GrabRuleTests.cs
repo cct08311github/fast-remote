@@ -39,31 +39,123 @@ public sealed class GrabRuleTests
         Assert.Equal(1, _rule.Highest);
     }
 
+    // A look every 30 ms, in the order of the program, at a keyboard that is in a window like "a1", the first of "a". Each
+    // time the program takes it, it is where the first function says, and at the next look where the second one says. Says
+    // who was ended and when.
+    private (string? Who, int At) Looks(int apart, Func<string, string> atOnce, Func<string, string>? later = null, bool works = true, int until = Span)
+    {
+        var window = "a1";
+        string? Holder() => window == "" ? null : window[0] == 'a' ? "a" : "b";
+        for (var now = 0; now < until; now += 30)
+        {
+            if (Holder() is { } again && _rule.Again(again, now, apart)) return (again, now);
+            _rule.NowWith(Holder());
+            if (Holder() is { } who)
+            {
+                if (_rule.Took(who, now)) return (who, now);
+                bool Take()
+                {
+                    window = atOnce(window);
+                    return works;
+                }
+                if (_rule.Move(who, Take, Holder, now, apart)) return (who, now);
+            }
+            if (later is not null) window = later(window);
+        }
+        return (null, -1);
+    }
+
+    private void IsEndedInTime((string? Who, int At) ended, int apart)
+    {
+        Assert.Equal("a", ended.Who);
+        Assert.InRange(ended.At, Most * apart, Most * (apart + 30));
+    }
+
     [Theory]
     [InlineData(GrabRule<string>.ApartOfAWindow)]
     [InlineData(GrabRule<string>.ApartOfAPrompt)]
-    public void OneThatWillNotGiveItUpIsEndedAfterSoManyTimesApart(int apart)
+    public void OneThatWillNotGiveItUpIsEndedAfterSoManyTimesApart(int apart) => IsEndedInTime(Looks(apart, window => window), apart);
+
+    [Theory]
+    [InlineData(GrabRule<string>.ApartOfAWindow)]
+    [InlineData(GrabRule<string>.ApartOfAPrompt)]
+    public void TwoWindowsThatHandItToEachOtherAreOneProcess(int apart) =>
+        IsEndedInTime(Looks(apart, window => window == "a1" ? "a2" : "a1"), apart);
+
+    [Fact]
+    public void ANewWindowEachTimeIsStillTheSameProcess()
     {
-        var ended = -1;
-        // A look every 30 ms, and at each one it is back at once.
-        for (var now = 0; now < Span && ended < 0; now += 30)
+        var made = 1;
+        IsEndedInTime(Looks(GrabRule<string>.ApartOfAPrompt, _ => $"a{++made}"), GrabRule<string>.ApartOfAPrompt);
+    }
+
+    [Fact]
+    public void OneThatWaitsAMomentAndHasItAtTheNextLookIsEndedToo() =>
+        IsEndedInTime(Looks(GrabRule<string>.ApartOfAPrompt, _ => "", _ => "a1"), GrabRule<string>.ApartOfAPrompt);
+
+    [Fact]
+    public void HandingItToAnotherConnectionBetweenTheLooksDoesNotHelp() =>
+        IsEndedInTime(Looks(GrabRule<string>.ApartOfAPrompt, _ => "b1", _ => "a1"), GrabRule<string>.ApartOfAPrompt);
+
+    [Fact]
+    public void OfTwoConnectionsThatTakeTurnsAtTheLooksEachIsCounted()
+    {
+        var ended = Looks(GrabRule<string>.ApartOfAPrompt, window => window == "a1" ? "b1" : "a1");
+        Assert.NotNull(ended.Who);
+        Assert.InRange(ended.At, 0, Most * 1000);
+    }
+
+    [Fact]
+    public void WhenTheProgramCannotMoveItOneThatHasItCountsOnce()
+    {
+        Assert.Null(Looks(GrabRule<string>.ApartOfAWindow, window => window, works: false).Who);
+        Assert.Equal(1, _rule.Highest);
+    }
+
+    [Fact]
+    public void ASlowConnectionThatGetsItLaterEndsNobody()
+    {
+        _rule.Took("a", 0);
+        Assert.False(_rule.Move("a", () => true, () => null, 0, GrabRule<string>.ApartOfAWindow));
+        _rule.Given("b");
+        for (var now = 30; now < 20_000; now += 30)
         {
-            var ends = _rule.Took("a", now);
-            ends |= _rule.Kept("a", now, apart);
-            _rule.NowWith("a");
-            if (ends) ended = now;
+            _rule.NowWith(now > 5000 ? "b" : null);
+            if (now > 5000) Assert.False(_rule.Again("b", now, GrabRule<string>.ApartOfAWindow));
         }
-        Assert.InRange(ended, Most * apart, Most * (apart + 30));
+        Assert.Equal(1, _rule.Highest);
     }
 
     [Fact]
     public void ItCountsAgainOnlyAfterTheTimeInBetween()
     {
+        const int apart = GrabRule<string>.ApartOfAWindow;
         _rule.Took("a", 1000);
-        Assert.False(_rule.Kept("a", 1000 + GrabRule<string>.ApartOfAWindow - 1, GrabRule<string>.ApartOfAWindow));
+        _rule.Moved("a");
+        Assert.False(_rule.Again("a", 1000 + apart - 1, apart));
         Assert.Equal(1, _rule.Highest);
-        _rule.Kept("a", 1000 + GrabRule<string>.ApartOfAWindow, GrabRule<string>.ApartOfAWindow);
+        _rule.Again("a", 1000 + apart, apart);
         Assert.Equal(2, _rule.Highest);
+        // And only once for each time that it was taken.
+        _rule.Again("a", 1000 + 2 * apart, apart);
+        Assert.Equal(2, _rule.Highest);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OneThatWasGivenItOrClickedHasItRightly(bool isClicked)
+    {
+        _rule.Moved("a");
+        if (isClicked)
+        {
+            _rule.Took("a", 0);
+            _rule.Moved("a");
+            _rule.Chosen("a");
+        }
+        else _rule.Given("a");
+        Assert.False(_rule.Again("a", 5000, GrabRule<string>.ApartOfAWindow));
+        Assert.Equal(isClicked ? 1 : 0, _rule.Highest);
     }
 
     [Fact]
