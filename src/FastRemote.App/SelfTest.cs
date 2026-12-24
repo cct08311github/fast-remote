@@ -35,6 +35,8 @@ internal static class SelfTest
     {
         protected override Control Screen { get; } = new Panel();
         public int Connects { get; private set; }
+        public int Cancels { get; private set; }
+        protected override void CancelAttempt() => Cancels++;
         protected override void ConnectNow() => Connects++;
         public override void TakeKeyboard() { }
         public override void Close() { }
@@ -48,6 +50,44 @@ internal static class SelfTest
                 if (!await WaitToAsk("測試。", account, false, isWanted)) return false;
             return true;
         }
+    }
+
+    /// <summary>A refused password stops the other attempts that are under way with it, and no others.</summary>
+    private static void Refusal(MainWindow window, Action<bool, string> require)
+    {
+        var (before, front) = (window.Book.Now, window.Current!);
+        var accounts = Enumerable.Range(0, 2).Select(i => new Account { Id = Guid.NewGuid(), Name = $"拒絕 {i}", User = "ops", Protocol = Protocol.Ssh, Secret = [1] }).ToArray();
+        var hosts = Enumerable.Range(0, 5).Select(i => new Host { Id = Guid.NewGuid(), Name = $"拒絕 {i}", Address = "192.0.2.1", Protocol = Protocol.Ssh, Account = accounts[i == 4 ? 1 : 0].Id }).ToArray();
+        window.Book.Change(n => n with { Accounts = [.. n.Accounts, .. accounts], Hosts = [.. n.Hosts, .. hosts] });
+        window.Book.Change(n => n with { Hosts = [.. n.Hosts.Select(h => hosts.Any(x => x.Id == h.Id) ? h with { Allowed = n.AllowanceFor(h) } : h)] });
+        var tabs = hosts.Select(h => new Probe(window, window.Book.Now.Hosts.Single(n => n.Id == h.Id))).ToArray();
+        foreach (var tab in tabs) window.Add(tab);
+        // Within the time in which a password that has worked counts as good, so all of them start together.
+        window.SignIns.Worked(accounts[0].Id);
+        window.SignIns.Worked(accounts[1].Id);
+        foreach (var (tab, i) in tabs.Select((tab, i) => (tab, i)))
+        {
+            require(tab.Try(accounts[i == 4 ? 1 : 0]) is { IsCompletedSuccessfully: true, Result: true }, "A password that has worked is waited for.");
+            tab.Is(i == 1 ? TabState.Connected : TabState.Connecting);
+        }
+        tabs[0].IsRefusedWith(accounts[0]);
+        require(tabs[2] is { State: TabState.Ended, Cancels: 1, NothingSent: false } && tabs[3] is { State: TabState.Ended, Cancels: 1 }, "Attempts with a refused password go on.");
+        require(tabs[2].CardText.Contains("可能已經送出", StringComparison.Ordinal), "The card claims that nothing was sent.");
+        require(tabs[0] is { State: TabState.Connecting, Cancels: 0 } && tabs[1] is { State: TabState.Connected, Cancels: 0 } && tabs[4] is { State: TabState.Connecting, Cancels: 0 }, "A tab is stopped that the refusal says nothing about.");
+
+        // A password typed since is another one.
+        var next = accounts[0] with { Secret = [2] };
+        window.Book.Put(next);
+        window.SignIns.NewPassword(next.Id);
+        window.SignIns.Worked(next.Id);
+        require(tabs[3].Try(next) is { IsCompletedSuccessfully: true, Result: true }, "The new password may not be tried.");
+        tabs[3].Is(TabState.Connecting);
+        tabs[0].IsRefusedWith(accounts[0]);
+        require(tabs[3] is { State: TabState.Connecting, Cancels: 1 }, "A refusal of the old password stops an attempt with the new one.");
+
+        foreach (var tab in tabs) window.Close(tab);
+        window.Select(front);
+        window.Book.Change(_ => before);
     }
 
     /// <summary>A question in a window of its own only comes for the tab in front, when nothing else is open.</summary>
@@ -295,6 +335,7 @@ internal static class SelfTest
             for (var i = 0; i < 20; i++) { window.Select(window.Tabs[i % 2]); await Settle(20); }
             await FirstTurns(window, Require);
             await Questions(window, Require);
+            Refusal(window, Require);
             if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FASTREMOTE_TEST_HOST") is { Length: > 0 } host) await LiveTest.Run(window, host, problems, desktop);
             File.WriteAllText(Path.Combine(folder, "selftest.txt"), $"searchable after {Trial.SearchableAfter:0} ms\n20000 lines in {flood} ms\nlongest wait in ms during a flood:{worst}\nsearch {Trial.Middle(Trial.Searches)}\nswitch {Trial.Middle(Trial.Switches)}\nrefused protections: {string.Join(", ", Trial.RefusedProtections)}\n{(problems.Count == 0 ? "passed" : "FAILED\n" + string.Join('\n', problems))}\n");
         }

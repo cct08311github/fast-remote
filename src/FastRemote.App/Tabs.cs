@@ -8,7 +8,7 @@ namespace FastRemote.App;
 internal enum TabState { Connecting, Connected, Ended }
 
 /// <summary>One open host: the remote screen or terminal, and a card in its place while there is none.</summary>
-internal abstract class Tab
+internal abstract class Tab : ISigningIn
 {
     private readonly Border _card = new() { Background = Look.Panel, IsVisible = false };
 
@@ -33,6 +33,7 @@ internal abstract class Tab
     protected MainWindow Window { get; }
     protected HostBook Book => Window.Book;
     public Host Host { get; protected set; }
+    public string HostName => Host.Name;
     public Panel Content { get; } = new() { Background = Look.Desk };
     public TabState State { get; private set; }
     public string Detail { get; private set; } = "";
@@ -91,7 +92,22 @@ internal abstract class Tab
     /// <summary>A server has refused the password of this attempt. One that was typed since is not the refused one.</summary>
     protected void Refuse(Account tried)
     {
-        if (IsStillSaved(tried.Id, tried.Secret)) Window.Refuse(tried.Id);
+        if (!IsStillSaved(tried.Id, tried.Secret)) return;
+        // Marked first, so that nothing starts with it in between.
+        Window.Refuse(tried.Id);
+        foreach (var other in Window.Tabs.ToArray())
+            if (other != this) other.StopRefused(tried);
+    }
+
+    /// <summary>Another host has refused <paramref name="refused"/>. An attempt that is under way with it is cancelled.</summary>
+    private void StopRefused(Account refused)
+    {
+        if (State != TabState.Connecting || _sent is not { } sent || !FirstSignIns.IsStoppedBy(sent.Account, sent.Secret, refused.Id, refused.Secret)) return;
+        _attempt = null;
+        CancelAttempt();
+        var whether = NothingSent ? "沒有送出密碼。" : "這台的密碼可能已經送出，無法確定。";
+        ShowCard("已停止連線", $"另一台主機拒絕了帳號「{refused.Name}」的密碼，為了避免連續失敗而鎖住帳號，停止了這台的連線。{whether}", Again("更新密碼並連線"));
+        Set(TabState.Ended, NothingSent ? "沒有送出密碼" : "已停止連線");
     }
 
     private bool IsStillSaved(Guid account, byte[]? secret) => Book.Now.Accounts.FirstOrDefault(a => a.Id == account) is { } now && now.Secret.AsSpan().SequenceEqual(secret);

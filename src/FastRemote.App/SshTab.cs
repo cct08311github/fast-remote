@@ -175,7 +175,7 @@ internal sealed class SshTab : Tab
                     passphrase = typed;
                     stop.ThrowIfCancellationRequested();
                 }
-                catch (SshFailure failure) when (failure.Problem == SshProblem.WrongSignIn && saved)
+                catch (SshFailure failure) when (failure.Problem == SshProblem.WrongSignIn && saved && !stop.IsCancellationRequested)
                 {
                     Refuse(account!);
                     throw;
