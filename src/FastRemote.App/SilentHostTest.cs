@@ -47,8 +47,14 @@ internal static class SilentHostTest
             }
             var clock = Stopwatch.StartNew();
             var told = new bool[tabs.Count];
-            while (told.Contains(false) && clock.ElapsedMilliseconds < ConnectLimit.Milliseconds + 30_000)
+            var asks = new bool[tabs.Count];
+            // Long enough also for a dialog that the other side leaves open for longer than the time limit.
+            while (told.Contains(false) && clock.ElapsedMilliseconds < 3 * ConnectLimit.Milliseconds + 30_000)
             {
+                for (var i = 0; i < tabs.Count; i++)
+                    // Whether the program takes a window of this connection for a prompt.
+                    if (tabs[i].ProcessId != 0 && Keyboard.ShowsPrompt(tabs[i].ProcessId) != asks[i])
+                        Console.WriteLine($"prompt {i} {((asks[i] = !asks[i]) ? "yes" : "no")}");
                 for (var i = 0; i < tabs.Count; i++)
                     if (!told[i] && tabs[i].State != TabState.Connecting)
                     {

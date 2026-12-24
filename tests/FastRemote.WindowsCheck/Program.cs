@@ -84,6 +84,10 @@ Check("The members of the control are where this program expects them", () =>
         && TypeLibrary.Slots("mstscax.dll", RdpControl.Extended)["put_Property"] == RdpControl.PutProperty, "A member is somewhere else.");
 });
 
+Check("The published program asks for version 6 of the common controls", () =>
+    // Without it the control crashes its process at its first task dialog.
+    Require(NoNla.Holds(File.ReadAllBytes(program), "Microsoft.Windows.Common-Controls"), "The manifest of the program does not name them."));
+
 Check("The control of Windows loads in the natively compiled program", () =>
 {
     using var session = new Session(program, "load");
