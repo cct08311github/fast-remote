@@ -164,8 +164,11 @@ internal sealed class MainWindow : Window
     /// </summary>
     public bool MayAskForKeyboard(Tab tab) => _justOpened == tab && Current == tab && IsActive && !_search.IsVisible;
 
+    /// <summary>Whether a window of this program other than the search is open, like a question or the choice of a file.</summary>
+    public bool HasOtherWindow => _picking || OwnedWindows.Any(w => w != _search && w.IsVisible);
+
     /// <summary>Whether this tab may open a question in a window of its own now.</summary>
-    public bool MayAsk(Tab tab) => QuestionRule.MayAsk(Current == tab, _search.IsOpen, _picking || OwnedWindows.Any(w => w != _search && w.IsVisible),
+    public bool MayAsk(Tab tab) => QuestionRule.MayAsk(Current == tab, IsActive, _search.IsOpen, HasOtherWindow,
         OperatingSystem.IsWindows() && Keyboard.HasPrompt());
 
     private Tab Make(Host host) => host.Protocol switch

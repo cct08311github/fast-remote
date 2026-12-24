@@ -498,14 +498,16 @@ internal static unsafe partial class Keyboard
             }
             (_refused, _raiseUntil) = (root, Environment.TickCount64 + RaiseFor);
         }
-        // Taking the keyboard back brings the main window forward. The prompt stays where it can be seen and clicked.
-        if (_prompt != 0 && Clicks.Answering != _prompt && Environment.TickCount64 < _raiseUntil) SetWindowPos(_prompt, 0, 0, 0, 0, 0, OnlyRaise);
+        // Taking the keyboard back brings the main window forward. The prompt stays where it can be seen and clicked. Not
+        // over another program, and a search or a question of this program stays above it, see Raise.
+        if (_prompt != 0 && Clicks.Answering != _prompt && Environment.TickCount64 < _raiseUntil && shell != 0 && IsIconic(shell) == 0 && IsOursInFront()) Raise(_prompt, shell);
         if (isPrompt) return;
         // A prompt of a connection does not belong to the main window, so nothing else keeps it above that one. Raised
-        // without giving it the keyboard. Not while the search is open, which it would cover.
-        if (box is null && shell != 0)
+        // without giving it the keyboard. Only while the person is at the main window itself: it must not come up over what
+        // they are about to click in a search, a question or another program.
+        if (box is null && shell != 0 && main is { IsActive: true, HasOtherWindow: false } && IsIconic(shell) == 0)
             foreach (var prompt in Visible)
-                if (IsBelow(prompt, shell)) SetWindowPos(prompt, 0, 0, 0, 0, 0, OnlyRaise);
+                if (IsBelow(prompt, shell)) Raise(prompt, shell);
         if (focus != 0) _refused = 0;
 
         if (owner == 0 || owner == _connection?.Id || !Watchdog.Has(owner)) return;
@@ -523,6 +525,22 @@ internal static unsafe partial class Keyboard
         Note("taking back from a connection");
         TakenBack++;
         GiveBack(shell);
+    }
+
+    /// <summary>Puts a prompt directly above the main window, under whatever else is above that one.</summary>
+    private static void Raise(nint prompt, nint shell)
+    {
+        const nint topmost = 0x8;
+        var above = GetWindow(shell, Above);
+        if (above == prompt) return;
+        // After a window that stays on top, it would stay on top as well. Then the top of the others is directly above.
+        SetWindowPos(prompt, above != 0 && (GetWindowLongPtrW(above, ExtendedStyle) & topmost) == 0 ? above : 0, 0, 0, 0, 0, OnlyRaise);
+    }
+
+    private static bool IsOursInFront()
+    {
+        var front = ProcessOf(GetForegroundWindow());
+        return front == 0 || front == Environment.ProcessId || Watchdog.Has(front);
     }
 
     private static bool IsBelow(nint window, nint other)
@@ -692,6 +710,7 @@ internal static unsafe partial class Keyboard
 
     [LibraryImport("user32", SetLastError = true)] private static partial nint SetFocus(nint window);
     [LibraryImport("user32")] private static partial nint GetWindow(nint window, uint which);
+    [LibraryImport("user32")] private static partial int IsIconic(nint window);
     [LibraryImport("user32")] private static partial int IsChild(nint parent, nint window);
     [LibraryImport("user32")] private static partial nint GetWindowLongPtrW(nint window, int which);
     [LibraryImport("user32")] private static partial int GetWindowRect(nint window, int* area);

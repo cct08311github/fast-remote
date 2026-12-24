@@ -243,7 +243,7 @@ internal abstract class Tab : ISigningIn
         // Other tabs must not wait for a question that nobody sees. The turn is asked for again before the password goes out.
         Window.SignIns.Over(this, true);
         NothingSent = true;
-        ShowCard(Waiting, $"{about}\n切換到這個分頁，並關閉搜尋和其他視窗後，就會出現問題。");
+        ShowCard(Waiting, $"{about}\n回到 FastRemote、切換到這個分頁，並關閉搜尋和其他視窗後，就會出現問題。");
         Set(TabState.Connecting, Waiting);
         while (!Window.MayAsk(this))
         {
