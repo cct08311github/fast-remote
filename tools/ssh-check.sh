@@ -22,13 +22,15 @@ common="PasswordAuthentication yes
 KbdInteractiveAuthentication yes
 UsePAM yes
 LogLevel DEBUG1
-IgnoreUnknown PerSourcePenalties
-PerSourcePenalties no
 PidFile none
 ListenAddress 127.0.0.1"
 printf '%s\nPort 2201\nHostKey %s\n' "$common" "$folder/host_1" > "$folder/sshd1"
 printf '%s\nPort 2202\nHostKey %s\n' "$common" "$folder/host_2" > "$folder/sshd2"
 printf '%s\nPort 2203\nHostKey %s\nKexAlgorithms diffie-hellman-group14-sha1\nMACs hmac-sha1\n' "$common" "$folder/host_1" > "$folder/sshd3"
+# Newer servers stop answering an address for a while after a failed sign-in, and all checks come from the same one.
+for i in 1 2 3; do
+  if /usr/sbin/sshd -t -f "$folder/sshd$i" -o PerSourcePenalties=no 2> /dev/null; then echo 'PerSourcePenalties no' >> "$folder/sshd$i"; fi
+done
 servers=()
 trap 'kill "${servers[@]}" 2> /dev/null; rm -rf "$folder"' EXIT
 for i in 1 2 3; do
