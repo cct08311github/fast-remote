@@ -46,6 +46,7 @@ public sealed class KeyboardTests
         Assert.True(Looks(rule, false, (Program, InFront.Other)));
         // Back from that program, the keyboard is for the window and not for a connection.
         Assert.False(rule.MayGive(false, false));
+        Assert.False(rule.MayTakeOnActivation(5000));
         rule.Release();
         Assert.True(rule.MayGive(false, false));
     }
@@ -66,12 +67,27 @@ public sealed class KeyboardTests
     }
 
     [Fact]
-    public void AClickElsewhereInTheProgramClosesAtOnce()
+    public void AClickElsewhereInTheProgramClosesAtOnceAndTheWindowKeepsTheKeyboard()
     {
         var rule = new KeyboardRule();
-        rule.PromptClicked(true, true);
         Assert.True(rule.LookAtSearch(Main, InFront.Own, true, true));
+        Assert.False(rule.MayGive(false, false));
+        Assert.False(rule.MayTakeOnActivation(5000));
+        // A press on the picture or a chosen tab.
+        rule.Release();
         Assert.True(rule.MayGive(false, false));
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void AfterEscapeTheConnectionGetsTheKeyboardOnlyWithoutAPrompt(bool hasPrompt, bool may)
+    {
+        var rule = new KeyboardRule();
+        rule.Release();
+        rule.SearchClosed(hasPrompt);
+        Assert.Equal(may, rule.MayOpen(false, false));
+        Assert.Equal(may, rule.MayTakeOnActivation(5000));
     }
 
     [Theory]
@@ -138,6 +154,49 @@ public sealed class KeyboardTests
         Assert.Equal(KeyboardGoes.ToSearch, KeyboardRule.BackTo(true, true));
         Assert.Equal(KeyboardGoes.ToConnection, KeyboardRule.BackTo(false, true));
         Assert.Equal(KeyboardGoes.ToWindow, KeyboardRule.BackTo(false, false));
+    }
+
+    [Theory]
+    // Under the pointer the main window, else the place or a window in it, else something over it; in the area of the
+    // place; the place open.
+    [InlineData("main", false, false, false)] // The sidebar, a tab head or a button.
+    [InlineData("main", true, false, true)] // The place while it is closed to input.
+    [InlineData("main", true, true, false)]
+    [InlineData("place", true, true, true)]
+    [InlineData("over", true, false, false)]
+    public void OnlyAPressOnThePictureCountsAsOne(string under, bool isInArea, bool isOpen, bool counts) =>
+        Assert.Equal(counts, KeyboardRule.IsOnPicture(under == "main" ? Main : Program, Main, under == "place", isInArea, isOpen));
+
+    [Theory]
+    [InlineData(false, false, true, KeyboardGoes.ToConnection)]
+    [InlineData(true, false, true, KeyboardGoes.ToWindow)]
+    [InlineData(false, true, true, KeyboardGoes.ToWindow)]
+    [InlineData(false, false, false, KeyboardGoes.ToWindow)]
+    public void AfterAnAnswerAConnectionGetsTheKeyboardOnlyWithNothingElseOpen(bool hasOther, bool isHeld, bool had, KeyboardGoes goes) =>
+        Assert.Equal(goes, KeyboardRule.AfterAnswer(hasOther, isHeld, had));
+
+    [Fact]
+    public void AnotherProgramSeenBeforeTheSearchWasOpenedCountsNoMore()
+    {
+        var rule = new KeyboardRule();
+        Assert.False(Looks(rule, false, (Program, InFront.Other)));
+        rule.SearchOpened();
+        Assert.False(Looks(rule, false, (Program, InFront.Other)));
+        Assert.True(Looks(rule, false, (Program, InFront.Other)));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void ASecondPromptDoesNotEndTheAnswerToTheFirst(bool isPrompt, bool stays)
+    {
+        var clicks = new PromptClicks();
+        clicks.Saw([Prompt]);
+        clicks.Buttons(true, true, Prompt, 0);
+        Assert.Equal(Prompt, clicks.TakeClick(0));
+        clicks.Focus(Prompt, 10);
+        clicks.Focus(Program, 20, isPrompt);
+        Assert.Equal(stays ? Prompt : 0, clicks.Answering);
     }
 
     /// <summary>A connection that has the keyboard when its window is closed, and takes it again so often.</summary>

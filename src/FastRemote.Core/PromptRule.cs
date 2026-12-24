@@ -62,13 +62,16 @@ public sealed class PromptClicks
         return on;
     }
 
-    /// <summary>Where the keyboard is at this look, 0 when nowhere. A click counts for as long as it stays in the prompt.</summary>
-    public void Focus(nint window, long now)
+    /// <summary>
+    /// Where the keyboard is at this look, 0 when nowhere. A click counts for as long as it stays in the prompt. Another
+    /// prompt that takes it does not count: the person is still answering the one they clicked.
+    /// </summary>
+    public void Focus(nint window, long now, bool isOtherPrompt = false)
     {
         if (Answering == 0) return;
         if (!_arrived && now - _clickedAt > Arrival) Answering = 0;
         else if (window == Answering) _arrived = true;
-        else if (_arrived && window != 0) Answering = 0;
+        else if (_arrived && window != 0 && !isOtherPrompt) Answering = 0;
     }
 
     public void Closed(nint window)

@@ -37,7 +37,11 @@ internal sealed class MainWindow : Window
             if (e.Property != IsVisibleProperty) return;
             if (OperatingSystem.IsWindows()) Keyboard.Note($"the search is {(_search.IsVisible ? "shown" : "hidden")}");
             if (_search.IsVisible) return;
-            if (OperatingSystem.IsWindows()) Keyboard.SearchClosed();
+            if (OperatingSystem.IsWindows())
+            {
+                Keyboard.SearchClosed();
+                if (Keyboard.IsHeld) KeepToFrame();
+            }
             AllowKeyboard();
         };
         _sidebar = new Sidebar(this);
@@ -65,17 +69,21 @@ internal sealed class MainWindow : Window
         {
             _frameClicked = true;
             TakeKeyboardBack();
-            // The person is back in the window.
-            if (OperatingSystem.IsWindows() && Keyboard.IsHeld && !_search.IsVisible)
-            {
-                Keyboard.Release();
-                AllowKeyboard();
-            }
         }, RoutingStrategies.Tunnel);
         Activated += (_, _) =>
         {
             _frameClicked = false;
-            if (OperatingSystem.IsWindows()) Keyboard.Note("the main window was activated");
+            if (OperatingSystem.IsWindows())
+            {
+                Keyboard.Note("the main window was activated");
+                // At once, not later: a terminal in this window has the keys as soon as the window is active.
+                if (_search.IsVisible)
+                {
+                    KeepToFrame();
+                    _search.Activate();
+                }
+                else if (Keyboard.IsHeld) KeepToFrame();
+            }
             Dispatcher.UIThread.Post(() =>
             {
                 if (_frameClicked || !IsActive || _search.IsVisible || Current is not { State: TabState.Connected } tab) return;
@@ -141,6 +149,8 @@ internal sealed class MainWindow : Window
         var clock = Stopwatch.StartNew();
         var isSwitch = Current is not null && Current != tab && tab.State == TabState.Connected;
         Current = tab;
+        // Choosing a tab ends a search, and asks for that connection.
+        if (_search.IsVisible) _search.Hide();
         if (OperatingSystem.IsWindows()) Keyboard.Release();
         foreach (var other in _tabs) other.Content.IsVisible = other == tab;
         ShowTabs();

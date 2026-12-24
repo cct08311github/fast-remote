@@ -98,27 +98,14 @@ internal sealed unsafe partial class MainWindow : IDisposable
 
     private void Move(nint window, nint open)
     {
-        var after = "";
-        // The focus is in this window but not in the window itself, and not in the place that stays open.
-        bool IsInClosed()
-        {
-            var focus = Focus().Window;
-            return focus != 0 && focus != window && GetAncestor(focus, 2) == window && focus != open && IsChild(open, focus) == 0;
-        }
-        void TakeBack(int tries)
-        {
-            if (tries == 1) after = $"right after closing the windows the focus was with {Describe(window)}";
-            else
+        var after = $"right after closing the windows:";
+        var worked = KeyboardMove.Do(window, open, () =>
             {
-                if (tries == 2) Retried++;
-                InputThreads.LetOthersIn();
-            }
-            var was = SetFocus(window);
-            // Tells a call that failed from one that was undone at once.
-            var error = Marshal.GetLastPInvokeError();
-            after += $", SetFocus number {tries} returned {(was == 0 ? "0" : "the window before")} with error {error}, then the focus was with {Describe(window)}";
-        }
-        var worked = HandOver.Do(() => { foreach (var place in _places) if (place != open) EnableWindow(place, 0); }, TakeBack, IsInClosed, () => { if (open != 0) EnableWindow(open, 1); });
+                foreach (var place in _places) if (place != open) EnableWindow(place, 0);
+                after += $" the focus was with {Describe(window)}";
+            },
+            () => { if (open != 0) EnableWindow(open, 1); }, () => window, step => after += $", {step}, then the focus was with {Describe(window)}", out var wasRetried);
+        if (wasRetried) Retried++;
         // For a wrong turn: what had the keyboard at each step of the last change.
         LastTake = $"{after}{(worked ? "" : "; A CONNECTION KEPT IT")}";
     }
@@ -204,6 +191,43 @@ internal sealed unsafe partial class MainWindow : IDisposable
         Thread.Sleep(100);
     }
 
+    /// <summary>
+    /// Shows a window of this program, which is another one for the program under test, and clicks it, so that it really is
+    /// in front. Disposing takes it away.
+    /// </summary>
+    public static IDisposable ShowOther(int x, int y)
+    {
+        var shown = new ManualResetEventSlim();
+        uint id = 0;
+        var thread = new Thread(() =>
+        {
+            // A static control takes clicks only with SS_NOTIFY.
+            const uint popupVisible = 0x80000000 | 0x10000000, notify = 0x100, topmost = 0x8, quit = 0x12;
+            nint window;
+            fixed (char* kind = "STATIC")
+                window = CreateWindowExW(topmost, kind, kind, popupVisible | notify, x, y, 200, 120, 0, 0, 0, 0);
+            id = GetCurrentThreadId();
+            shown.Set();
+            Message message;
+            while (GetMessageW(&message, 0, 0, 0) > 0 && message.Id != quit) DispatchMessageW(&message);
+            DestroyWindow(window);
+        }) { IsBackground = true };
+        thread.Start();
+        shown.Wait(5000);
+        Thread.Sleep(100);
+        Click(x + 100, y + 60);
+        return new Other(() =>
+        {
+            PostThreadMessageW(id, 0x12, 0, 0);
+            thread.Join(5000);
+        });
+    }
+
+    private sealed class Other(Action end) : IDisposable
+    {
+        public void Dispose() => end();
+    }
+
     /// <summary>Presses Enter like a keyboard does, for whichever window has the focus.</summary>
     public static void PressEnter() => Press(0x0D);
 
@@ -278,12 +302,12 @@ internal sealed unsafe partial class MainWindow : IDisposable
     [LibraryImport("user32")] private static partial int GetClassNameW(nint window, char* name, int size);
     [LibraryImport("user32")] private static partial void keybd_event(byte key, byte scan, uint flags, nint extra);
     [LibraryImport("user32")] private static partial uint MapVirtualKeyW(uint code, uint kind);
-    [LibraryImport("user32")] private static partial nint GetAncestor(nint window, uint which);
-    [LibraryImport("user32")] private static partial int IsChild(nint parent, nint window);
     [LibraryImport("user32")] private static partial nint SendMessageW(nint window, uint message, nint w, nint l);
     [LibraryImport("user32")] private static partial int EnableWindow(nint window, int enable);
     [LibraryImport("user32")] private static partial int IsWindowEnabled(nint window);
     [LibraryImport("user32")] private static partial int SetCursorPos(int x, int y);
     [LibraryImport("user32")] private static partial uint SendInput(uint count, Input* inputs, int size);
     [LibraryImport("kernel32")] private static partial uint GetCurrentThreadId();
+    [LibraryImport("user32")] private static partial int PostThreadMessageW(uint thread, uint message, nint w, nint l);
+    [LibraryImport("user32")] private static partial int DestroyWindow(nint window);
 }

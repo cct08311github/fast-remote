@@ -2,6 +2,8 @@ using System.Text;
 using System.Threading.Channels;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.Input;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Threading;
@@ -34,7 +36,15 @@ internal sealed class SshTab : Tab
 
     public SshTab(MainWindow window, Host host) : base(window, host)
     {
-        _view = new TerminalView(Send) { Typed = Send, MayPaste = MayPaste };
+        // What a person types is not sent while they search, nor after a search that ended without them.
+        _view = new TerminalView(Send) { Typed = text => { if (MayType()) Send(text); }, MayPaste = MayPaste };
+        // A press in the terminal is the person going back to it. With the search open the looks see to that.
+        _view.AddHandler(InputElement.PointerPressedEvent, (_, _) =>
+        {
+            if (!OperatingSystem.IsWindows() || Window.SearchBox.IsVisible || !Keyboard.IsHeld) return;
+            Keyboard.Release();
+            Window.AllowKeyboard();
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
         _parser = new Parser(_view.Text);
         var bar = new ScrollBar { Orientation = Orientation.Vertical, AllowAutoHide = false, Focusable = false, SmallChange = 1 };
         var following = false;
@@ -53,6 +63,8 @@ internal sealed class SshTab : Tab
         _screen = new DockPanel { Children = { bar, _view } };
         Content.Children.Insert(0, _screen);
     }
+
+    private bool MayType() => !OperatingSystem.IsWindows() || !Window.SearchBox.IsVisible && !Keyboard.IsHeld;
 
     protected override Control Screen => _screen;
     public TerminalView View => _view;

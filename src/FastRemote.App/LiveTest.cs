@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Interactivity;
@@ -173,6 +174,8 @@ internal static partial class LiveTest
         await Until(5, () => Keyboard.Owner() == remote.ProcessId, "The remote desktop does not have the keyboard.");
         await NeedsAClick("of the connection that is being typed into");
         await Until(5, () => Keyboard.Owner() == remote.ProcessId && Native.Root(Keyboard.Focused()) == frame, "After the prompt the remote desktop does not get the keyboard.");
+
+        await LeavesTheSearch();
 
         // The window that had the keyboard is hidden, or gone, when a connection takes it.
         foreach (var isClosed in new[] { false, true })
@@ -360,6 +363,195 @@ internal static partial class LiveTest
             await Until(5, () => !Native.IsShown(prompt), "The made-up prompt does not close.");
         }
 
+        // The ways out of the search with the connection in front, each with real input.
+        async Task LeavesTheSearch()
+        {
+            var (isWatching, wasOpen) = (true, false);
+            var watching = Watch();
+            // At no moment while the search is open may a connection's window be open to input.
+            async Task Watch()
+            {
+                for (; isWatching; await Task.Delay(5))
+                    wasOpen |= window.SearchBox.IsVisible && window.Tabs.OfType<RdpTab>().Any(t => t.Holder != 0 && Native.IsWindowEnabled(t.Holder) != 0);
+            }
+            bool HasIt() => Keyboard.Owner() == remote.ProcessId;
+            bool IsInFrame() => Keyboard.Owner() == Environment.ProcessId && Native.Root(Keyboard.Focused()) == frame;
+            bool IsClosed() => !window.SearchBox.IsVisible;
+            // A place in the remote picture that is empty, and one on the title bar.
+            (int X, int Y) Picture() => Native.At(remote.Holder, 30, 0.75);
+            (int X, int Y) Title() => Native.At(frame, 200, 0) is var (x, y) ? (x, y + 15) : default;
+            async Task FromTheConnection()
+            {
+                window.Select(remote);
+                await Until(3, HasIt, "The remote desktop does not get the keyboard when its tab is chosen.");
+                window.Find("zzzz");
+                await Task.Delay(400);
+            }
+            async Task<bool> Types()
+            {
+                await Stage("type");
+                await Until(2, () => window.SearchBox.Typed == "zzzzx", "", required: false);
+                return window.SearchBox is { IsVisible: true, Typed: "zzzzx" } && Keyboard.Owner() == Environment.ProcessId;
+            }
+            // A real key after the search is gone. It goes to what has the keyboard, which must not be the connection.
+            async Task<bool> KeyStaysHere()
+            {
+                var had = !IsInFrame();
+                await Stage("type");
+                for (var time = Stopwatch.StartNew(); time.ElapsedMilliseconds < 400; await Task.Delay(5)) had |= HasIt();
+                return !had && IsInFrame();
+            }
+            void Report(bool good, string fact)
+            {
+                Console.WriteLine($"fact {fact}{(wasOpen ? "; a connection was open to input while the search was open" : "")}");
+                Require(good && !wasOpen, $"Leaving the search does not behave: {fact}.");
+                wasOpen = false;
+            }
+            static string Yes(bool good) => good ? "yes" : "NO";
+
+            await FromTheConnection();
+            var typed = await Types();
+            var (x, y) = Title();
+            await Stage($"click {x} {y}");
+            await Until(1.5, IsClosed, "", required: false);
+            await Task.Delay(400);
+            var (closed, kept) = (IsClosed(), await KeyStaysHere());
+            Report(typed && closed && kept, $"a click elsewhere in the window while searching: the key before arrived in the search {Yes(typed)}, the search closed {Yes(closed)}, the next key stayed with the main window {Yes(kept)}");
+
+            await FromTheConnection();
+            typed = await Types();
+            (x, y) = Picture();
+            var reaches = Native.RootAt(x, y) == frame;
+            await Stage($"click {x} {y}");
+            await Until(1.5, () => IsClosed() && HasIt(), "", required: false);
+            var (first, second) = (IsClosed() && HasIt(), false);
+            closed = IsClosed();
+            if (!first)
+            {
+                await Stage($"click {x} {y}");
+                await Until(1.5, HasIt, "", required: false);
+                second = HasIt();
+            }
+            Report(typed && reaches && closed && (first || second), $"a click on the picture while searching: the key before arrived in the search {Yes(typed)}, the search closed {Yes(closed)}, the first click gave the connection the keyboard {Yes(first)}{(first ? "" : $", the second {Yes(second)}")}");
+
+            await FromTheConnection();
+            typed = await Types();
+            await Stage("other-program");
+            await Until(2, IsClosed, "", required: false);
+            var other = Native.ProcessNumber(Native.GetForegroundWindow());
+            var isAway = other != 0 && other != Environment.ProcessId && other != remote.ProcessId;
+            closed = IsClosed();
+            await Stage("other-gone");
+            (x, y) = Title();
+            await Stage($"click {x} {y}");
+            await Task.Delay(500);
+            kept = await KeyStaysHere();
+            (x, y) = Picture();
+            await Stage($"click {x} {y}");
+            await Until(1.5, HasIt, "", required: false);
+            var back = HasIt();
+            Report(typed && isAway && closed && kept && back, $"another program in front while searching: it was in front {Yes(isAway)}, the key before arrived in the search {Yes(typed)}, the search closed {Yes(closed)}, back in the window a key stayed there {Yes(kept)}, a click on the picture gave the connection the keyboard {Yes(back)}");
+
+            await FromTheConnection();
+            typed = await Types();
+            await Stage("escape");
+            await Until(2, () => IsClosed() && HasIt(), "", required: false);
+            (closed, back) = (IsClosed(), HasIt());
+            Report(typed && closed && back, $"Escape while searching: the key before arrived in the search {Yes(typed)}, the search closed {Yes(closed)}, the connection got the keyboard back {Yes(back)}");
+
+            await FromTheConnection();
+            var (prompt, _, _) = await ShowPrompt();
+            await Task.Delay(300);
+            typed = await Types();
+            await Stage("escape");
+            await Until(2, IsClosed, "", required: false);
+            await Task.Delay(400);
+            (closed, kept) = (IsClosed(), await KeyStaysHere());
+            remote.Send(new SessionCommand("close-prompt"));
+            await Until(5, () => !Native.IsShown(prompt), "The made-up prompt does not close.");
+            await Task.Delay(500);
+            var stayed = IsInFrame();
+            Report(typed && closed && kept && stayed, $"Escape while searching with a prompt open: the key before arrived in the search {Yes(typed)}, the search closed {Yes(closed)}, the next key stayed with the main window {Yes(kept)}, also after the prompt was gone {Yes(stayed)}");
+
+            // The same with a terminal in front, which is a part of the main window itself.
+            window.Select(terminal);
+            await Task.Delay(400);
+            window.Find("zzzz");
+            await Task.Delay(400);
+            typed = await Types();
+            await Stage("other-program");
+            await Until(2, IsClosed, "", required: false);
+            closed = IsClosed();
+            await Stage("other-gone");
+            (x, y) = Title();
+            await Stage($"click {x} {y}");
+            await Task.Delay(500);
+            var sent = Echoes();
+            await Stage("type");
+            await Task.Delay(700);
+            kept = Echoes() == sent;
+            var from = terminal.View.PointToScreen(new Avalonia.Point(terminal.View.Bounds.Width / 2, terminal.View.Bounds.Height / 2));
+            await Stage($"click {from.X} {from.Y}");
+            await Task.Delay(300);
+            await Stage("type");
+            await Until(3, () => Echoes() > sent, "", required: false);
+            back = Echoes() > sent;
+            Report(typed && closed && kept && back, $"a terminal in front, another program in front while searching: the key before arrived in the search {Yes(typed)}, the search closed {Yes(closed)}, back in the window a key stayed out of the terminal {Yes(kept)}, after a click into the terminal a key arrived {Yes(back)}");
+            int Echoes() => Shown(terminal).Count(c => c == 'x');
+
+            // Two prompts at once: the second from a connection that is still signing in, to a server that says nothing.
+            window.Select(remote);
+            await Task.Delay(500);
+            var silent = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            silent.Start();
+            Host slow = desk with { Id = Guid.NewGuid(), Name = "沒有回應", Address = "127.0.0.1", Port = ((System.Net.IPEndPoint)silent.LocalEndpoint).Port };
+            window.Book.Change(i => i with { Hosts = [slow, .. i.Hosts] });
+            window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == slow.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
+            window.Open(window.Book.Now.Hosts.Single(h => h.Id == slow.Id));
+            var late = (RdpTab)window.Current!;
+            window.Select(remote);
+            await Task.Delay(1500);
+            var (one, ax, ay) = await ShowPrompt();
+            await Task.Delay(300);
+            await Stage($"click {ax} {ay}");
+            var before = remote.TestPrompt;
+            var its = late.TestPrompt;
+            var takenBack = Keyboard.TakenBack;
+            late.Send(new SessionCommand("prompt"));
+            await Until(5, () => late.TestPrompt != its && late.TestPrompt is { Kind: "prompt shown" }, "", required: false);
+            if (late.TestPrompt is not { Kind: "prompt shown" }) Console.WriteLine($"fact NOT TESTED: no second prompt, the other connection is {late.State} {late.Detail}");
+            else
+            {
+                var two = (nint)long.Parse(late.TestPrompt.Text!);
+                await Task.Delay(700);
+                var grabbed = Keyboard.TakenBack > takenBack;
+                var held = Native.Root(Keyboard.Focused()) == one;
+                Console.WriteLine($"fact two prompts: the second {(grabbed ? "took" : "never took")} the keyboard by itself, and the clicked first one {(held ? "has" : "does not have")} it");
+                Require(held, "A second prompt took the keyboard from the one that is answered.");
+                await Stage("enter");
+                await Until(3, () => remote.TestPrompt != before && remote.TestPrompt is { Kind: "prompt answered" }, "", required: false);
+                var answered = remote.TestPrompt is { Kind: "prompt answered" };
+                await Task.Delay(700);
+                var framed = IsInFrame();
+                Console.WriteLine($"fact two prompts: Enter {(answered ? "answered" : "did not answer")} the first, and then the keyboard {(framed ? "was with the main window" : "was not with the main window")}");
+                Require(framed, "With another prompt open a connection got the keyboard after the answer.");
+                late.Send(new SessionCommand("close-prompt"));
+                await Until(5, () => !Native.IsShown(two), "The second made-up prompt does not close.");
+            }
+            if (Native.IsShown(one))
+            {
+                remote.Send(new SessionCommand("close-prompt"));
+                await Until(5, () => !Native.IsShown(one), "The made-up prompt does not close.");
+            }
+            window.Close(late);
+            silent.Stop();
+
+            isWatching = false;
+            await watching;
+            window.Select(remote);
+            await Task.Delay(500);
+        }
+
         // The real warning about a certificate: this computer by an address that its certificate does not name. Never accepted.
         async Task CertificateWarning()
         {
@@ -420,7 +612,9 @@ internal static partial class LiveTest
             // Whether closing the tab could close that window safely depends on whose window owns it.
             var owner = Native.GetWindow(front, 4);
             var owned = owner == 0 ? "none" : $"{Native.ClassOf(owner)} of {NameOf((int)Native.ProcessNumber(owner))}{(Native.ProcessNumber(owner) == connection ? ", the connection" : "")}";
-            var seen = $"in front is {name} with class {Native.ClassOf(front)} and title \"{Native.TextOf(front)}\", which belongs to {whose}, its owner is {owned}; the connection is {tab.State} {tab.Detail}";
+            // The title of a window of another program says what the person has there, so it is not written down.
+            var title = process == connection || name == "CredentialUIBroker" ? Native.TextOf(front) : "not written down";
+            var seen = $"in front is {name} with class {Native.ClassOf(front)} and title \"{title}\", which belongs to {whose}, its owner is {owned}; the connection is {tab.State} {tab.Detail}";
             await Stage("no-account");
             window.Close(tab);
             await Task.Delay(1500);
@@ -532,6 +726,14 @@ internal static partial class LiveTest
         public static nint Root(nint window) => GetAncestor(window, 2);
         public static nint RootAt(int x, int y) => Root(WindowFromPoint(new Point { X = x, Y = y }));
         public static bool IsShown(nint window) => IsWindowVisible(window) != 0;
+
+        /// <summary>A place in a window, so far from its left edge and at this part of its height.</summary>
+        public static (int X, int Y) At(nint window, int left, double down)
+        {
+            var area = stackalloc int[4];
+            GetWindowRect(window, area);
+            return (area[0] + left, area[1] + (int)((area[3] - area[1]) * down));
+        }
 
         /// <summary>The middle of the title bar, where there is nothing to press.</summary>
         public static (int X, int Y) Title(nint window)

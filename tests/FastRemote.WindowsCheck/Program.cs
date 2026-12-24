@@ -254,6 +254,7 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
     var watching = Task.Run(() => { while (!done.IsCancellationRequested) { foreach (var address in Network.FarAddresses()) far[address] = true; Thread.Sleep(300); } });
     var clock = Stopwatch.StartNew();
     using var tooLong = new Timer(_ => { try { app.Kill(true); } catch (Exception) { } }, null, 300_000, Timeout.Infinite);
+    IDisposable? other = null;
     while (app.StandardOutput.ReadLine() is { } line)
     {
         Console.WriteLine($"    {clock.ElapsedMilliseconds,6} ms: {line}");
@@ -267,6 +268,9 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
         }
         else if (line == "stage enter") MainWindow.PressEnter();
         else if (line == "stage type") MainWindow.Press('X');
+        else if (line == "stage escape") MainWindow.Press(0x1B);
+        else if (line == "stage other-program") other = MainWindow.ShowOther(600, 500);
+        else if (line == "stage other-gone") other?.Dispose();
         else if (line.Split(' ') is ["stage", "click", var x, var y]) MainWindow.Click(int.Parse(x), int.Parse(y));
         else Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/app-{line[6..]}.png");
         app.StandardInput.WriteLine();

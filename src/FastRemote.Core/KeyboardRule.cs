@@ -25,16 +25,16 @@ public sealed class KeyboardRule
     /// <summary>
     /// One look while the search is open. True when it must close: the person clicked somewhere else in this program, or
     /// another program is in front, the same window at two looks, and no prompt is open. Windows names no window, or the
-    /// wrong one, while the front changes.
+    /// wrong one, while the front changes. Either way no connection gets the keyboard by itself afterwards; a press on a
+    /// picture or a chosen tab releases it.
     /// </summary>
     public bool LookAtSearch(nint front, InFront kind, bool isClickedElsewhere, bool hasPrompt)
     {
         var isOther = kind == InFront.Other && front != 0 && !hasPrompt;
         var isStable = isOther && front == _other;
         _other = isOther ? front : 0;
-        if (isClickedElsewhere) IsHeld = false;
-        else if (isStable) IsHeld = true;
-        else return false;
+        if (!isClickedElsewhere && !isStable) return false;
+        IsHeld = true;
         _other = 0;
         return true;
     }
@@ -48,7 +48,7 @@ public sealed class KeyboardRule
         if (wasSearching || !wasTheirs) IsHeld = true;
     }
 
-    /// <summary>The person chose a tab or a host, clicked in the window, or closed the search.</summary>
+    /// <summary>The person chose a tab or a host, pressed on a picture, or closed the search with Escape.</summary>
     public void Release() => IsHeld = false;
 
     /// <summary>The search was closed, for whatever reason. With a prompt open the person has not gone back to a connection.</summary>
@@ -75,6 +75,20 @@ public sealed class KeyboardRule
 
     /// <summary>Whether the window of a connection may be open to input. Not from the click on a prompt until its answer.</summary>
     public bool MayOpen(bool isSearchOpen, bool isAnswering) => !IsHeld && !isSearchOpen && !isAnswering;
+
+    /// <summary>The search has been opened: what was seen in front before counts no more.</summary>
+    public void SearchOpened() => _other = 0;
+
+    /// <summary>
+    /// Whether a press on a window is a press on the picture of the connection in front, and not merely one somewhere in the
+    /// main window. A place that is closed to input is not named as the window under the pointer: the main window is.
+    /// </summary>
+    public static bool IsOnPicture(nint under, nint main, bool isPlaceOrInside, bool isInPlacesArea, bool isPlaceOpen) =>
+        isPlaceOrInside || !isPlaceOpen && isInPlacesArea && under == main;
+
+    /// <summary>Where the keyboard goes after a prompt is gone. With another one open, not to a connection.</summary>
+    public static KeyboardGoes AfterAnswer(bool hasOtherPrompt, bool isHeld, bool hadConnection) =>
+        hasOtherPrompt || isHeld || !hadConnection ? KeyboardGoes.ToWindow : KeyboardGoes.ToConnection;
 
     /// <summary>Where the keyboard goes when it is taken back.</summary>
     public static KeyboardGoes BackTo(bool isSearchOpen, bool hasConnection) =>
