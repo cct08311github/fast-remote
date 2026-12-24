@@ -122,18 +122,44 @@ public enum KeyboardGoes { ToSearch, ToConnection, ToWindow }
 public enum Moved { Opened, Kept, Overtaken }
 
 /// <summary>
-/// Counts the moves of the keyboard. A move can begin while another one waits or calls Windows, which then hands over
-/// messages: the older one must do nothing more.
+/// Runs the moves of the keyboard one after another, never one inside another. A move can be asked for while one is running,
+/// by a message that Windows hands over during a call: then it is only remembered, a newer one in the place of an older one.
+/// The running one ends at its next check, and the newest then runs from the start, so that nothing of an older one comes
+/// after it. All on one thread.
 /// </summary>
 public sealed class Moves
 {
-    private int _latest;
+    private Action<Func<bool>>? _next;
+    private readonly Queue<Action> _after = new();
+    private bool _isRunning;
 
-    /// <summary>Begins a move. The answer tells whether a newer one has begun since.</summary>
-    public Func<bool> Begin()
+    /// <summary>
+    /// Runs this move, which is told whether a newer one waits. False when a move is running: then this one is carried out
+    /// after it, and not yet when this returns.
+    /// </summary>
+    public bool Run(Action<Func<bool>> move)
     {
-        var mine = ++_latest;
-        return () => mine != _latest;
+        _next = move;
+        if (_isRunning) return false;
+        _isRunning = true;
+        try
+        {
+            while (_next is { } now)
+            {
+                _next = null;
+                now(() => _next is not null);
+            }
+        }
+        finally { _isRunning = false; }
+        while (!_isRunning && _after.TryDequeue(out var then)) then();
+        return true;
+    }
+
+    /// <summary>Does this now, or, while moves are running, when the last of them is done.</summary>
+    public void Then(Action action)
+    {
+        if (_isRunning) _after.Enqueue(action);
+        else action();
     }
 }
 

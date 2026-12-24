@@ -115,7 +115,7 @@ Check("A small start gets the size of the window after a slow sign-in", () =>
     using var main = new MainWindow(960, 700);
     // A window of its own inside the main window, open to input, as for the tab in front.
     var place = main.AddHolder(0, 0, 901, 650);
-    main.Give(place);
+    Require(main.Give(place), "The change of the keyboard was not carried out.");
     using var session = new Session(program, "small start", place, 0, 0, 100, 100);
     session.Ready();
     session.Send(new SessionCommand("late") { Width = 1000 });
@@ -206,9 +206,11 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
     }
     for (var i = 0; i < 100; i++)
     {
-        main.Give(leftPlace);
+        // Without waiting after TakeFocus below, so that one change can be asked for while the other runs.
+        var given = main.Give(leftPlace);
+        if (!given) Fact($"turn {turn + 1}: the change was not carried out within 5 s");
         left.Send("focus");
-        Expect("the connection", () => MainWindow.Focus().Process == left.Process.Id);
+        Expect("the connection", () => given && MainWindow.Focus().Process == left.Process.Id);
         main.TakeFocus();
         Expect("the main window", () => MainWindow.Focus().Window == main.Handle);
     }
@@ -236,7 +238,7 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
     Require(!left.Process.HasExited, "The other connection went down too.");
 
     // A connection that has the keyboard and stops answering is the worst case.
-    main.Give(leftPlace);
+    Require(main.Give(leftPlace), "The change of the keyboard was not carried out.");
     left.Send("focus");
     Thread.Sleep(500);
     main.LongestStop();
@@ -275,6 +277,7 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
         else if (line == "stage enter") MainWindow.PressEnter();
         else if (line == "stage type") MainWindow.Press('X');
         else if (line == "stage escape") MainWindow.Press(0x1B);
+        else if (line == "stage next-tab") MainWindow.PressNextTab();
         else if (line == "stage other-program") other = MainWindow.ShowOther(600, 500);
         else if (line == "stage other-gone") other?.Dispose();
         else if (line.Split(' ') is ["stage", "click", var x, var y]) MainWindow.Click(int.Parse(x), int.Parse(y));

@@ -168,7 +168,7 @@ internal static unsafe partial class Keyboard
         // What was pressed until now is not a click elsewhere after this.
         GetAsyncKeyState(1);
         GetAsyncKeyState(2);
-        connection.Send("focus");
+        AskForFocus(connection);
         Watch();
     }
 
@@ -201,8 +201,15 @@ internal static unsafe partial class Keyboard
     /// <summary>A connection has started. A prompt of Windows can come with it.</summary>
     public static void Expect()
     {
-        Look.Interval = TimeSpan.FromMilliseconds(Often);
-        Look.Start();
+        LookEvery(Often);
+        if (!Look.IsEnabled) Look.Start();
+    }
+
+    // Setting the interval starts the wait again, so reports that come more often than it would keep every look away.
+    private static void LookEvery(int milliseconds)
+    {
+        var interval = TimeSpan.FromMilliseconds(milliseconds);
+        if (Look.Interval != interval) Look.Interval = interval;
     }
 
     /// <summary>A press from before the search was opened, like the one that opened it, is not a click outside it.</summary>
@@ -230,26 +237,33 @@ internal static unsafe partial class Keyboard
     public static void Allow(IReadOnlyList<Tab> tabs, Tab? open)
     {
         var shell = (Application.Current as FastRemoteApp)?.Window?.TryGetPlatformHandle()?.Handle ?? 0;
-        var moved = KeyboardMove.Do(shell, open is RdpTab rdp ? rdp.Holder : 0, isOvertaken =>
+        KeyboardMove.Do(shell, open is RdpTab rdp ? rdp.Holder : 0, isOvertaken =>
             {
-                foreach (var tab in tabs)
+                // A copy: a message that is handed over meanwhile can close a tab.
+                foreach (var tab in tabs.ToArray())
                 {
                     if (tab != open) tab.MayHaveKeyboard(false);
                     if (isOvertaken()) break;
                 }
             },
-            () => open?.MayHaveKeyboard(true), () => Usable(shell), Note, out var wasRetried);
-        if (wasRetried) Retried++;
-        // A newer call has done all of it.
-        if (moved == Moved.Overtaken) return;
-        _isStuck = moved == Moved.Kept;
-        if (!_isStuck) return;
-        open?.MayHaveKeyboard(false);
-        Stuck++;
-        Note("a connection kept the keyboard although its window is closed to input");
-        // The looks that follow go on trying.
-        Expect();
+            () => open?.MayHaveKeyboard(true), () => Usable(shell), Note, (moved, wasRetried) =>
+            {
+                if (wasRetried) Retried++;
+                _isStuck = moved == Moved.Kept;
+                if (!_isStuck) return;
+                open?.MayHaveKeyboard(false);
+                Stuck++;
+                Note("a connection kept the keyboard although its window is closed to input");
+                // The looks that follow go on trying.
+                Expect();
+            });
     }
+
+    // While a move of the keyboard runs, the window of the connection can still be closed to input, so it is asked after it.
+    private static void AskForFocus(RdpProcess connection) => KeyboardMove.After(() =>
+    {
+        if (_connection == connection) connection.Send("focus");
+    });
 
     /// <summary>A connection has ended. Nothing must be sent to it any more.</summary>
     public static void Forget(RdpProcess connection)
@@ -264,8 +278,7 @@ internal static unsafe partial class Keyboard
     {
         Clicks.Discard();
         _since = Environment.TickCount64;
-        Look.Interval = TimeSpan.FromMilliseconds(Often);
-        Look.Start();
+        Expect();
     }
 
     private static void Check()
@@ -307,7 +320,7 @@ internal static unsafe partial class Keyboard
         // Prompts of Windows appear while a connection signs in, and one that was not clicked must not have the keyboard long.
         // Often while the search is open or the keyboard is held, so that the pointer is read close to where a press was.
         var isBusy = isFresh || _isStuck || box is not null || Rule.IsHeld || _hadPrompt && _connection is null || _prompt != 0 && Clicks.Answering != _prompt || main?.Tabs.Any(t => t is RdpTab { ProcessId: not 0 } tab && (tab.State == TabState.Connecting || tab.IsAsking)) == true;
-        Look.Interval = TimeSpan.FromMilliseconds(isBusy ? Often : Rarely);
+        LookEvery(isBusy ? Often : Rarely);
 
         var wasSearching = box is not null;
         if (box?.TryGetPlatformHandle()?.Handle is { } search && LookAtSearch(box, search, inFront, shell, pressedOn, hasPrompt)) box = null;
@@ -330,7 +343,7 @@ internal static unsafe partial class Keyboard
             {
                 _asked++;
                 Note($"the connection is asked again, {_asked}");
-                wanted.Send("focus");
+                AskForFocus(wanted);
             }
         }
 
@@ -381,6 +394,8 @@ internal static unsafe partial class Keyboard
                 var mine = Usable(shell);
                 SetForegroundWindow(mine);
                 SetFocus(mine);
+                // Or a terminal in the main window gets the rest of what is typed, and sends it to its host.
+                main?.KeepToFrame();
                 if (IsInOtherPrompt(answered, shell)) SetFocus(0);
             }
             return;
@@ -404,7 +419,7 @@ internal static unsafe partial class Keyboard
                 if (isDue) SetForegroundWindow(mine);
                 SetFocus(mine);
                 if (GetAncestor(Focused(), TopOfParents) == root) SetFocus(0);
-                if (isDue) _connection?.Send("focus");
+                if (isDue && _connection is { } theirs) AskForFocus(theirs);
             }
             (_refused, _raiseUntil) = (root, Environment.TickCount64 + RaiseFor);
         }
@@ -478,7 +493,7 @@ internal static unsafe partial class Keyboard
                 SetForegroundWindow(search);
                 SetFocus(search);
                 break;
-            case KeyboardGoes.ToConnection: _connection!.Send("focus"); break;
+            case KeyboardGoes.ToConnection: AskForFocus(_connection!); break;
             default: SetFocus(Usable(shell)); break;
         }
     }

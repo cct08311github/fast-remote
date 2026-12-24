@@ -11,7 +11,8 @@ public static unsafe partial class KeyboardMove
 {
     /// <summary>
     /// Closes the places to input, takes the keyboard out of them and then opens one, in the order of <see cref="HandOver"/>.
-    /// Messages that are handed over meanwhile can begin a newer move, and then this one does nothing more.
+    /// Messages that are handed over meanwhile can ask for a newer move, see <see cref="Moves"/>: then this one ends and the
+    /// newer one runs, and false is returned to whoever asked for that.
     /// </summary>
     /// <param name="main">The main window.</param>
     /// <param name="open">The place that stays open, or 0.</param>
@@ -19,11 +20,12 @@ public static unsafe partial class KeyboardMove
     /// <param name="openTheOne">Opens that place.</param>
     /// <param name="to">Where the keyboard goes when it has to be taken back.</param>
     /// <param name="record">What happened at each step, for the traces of the self-test.</param>
-    /// <param name="wasRetried">Whether taking back once was not enough.</param>
-    public static Moved Do(nint main, nint open, Action<Func<bool>> closeOthers, Action openTheOne, Func<nint> to, Action<string>? record, out bool wasRetried)
+    /// <param name="done">
+    /// How the move ended and whether taking back once was not enough. Only for a move that no newer one has overtaken.
+    /// </param>
+    public static bool Do(nint main, nint open, Action<Func<bool>> closeOthers, Action openTheOne, Func<nint> to, Action<string>? record, Action<Moved, bool> done) => Latest.Run(isOvertaken =>
     {
         var retried = false;
-        var isOvertaken = Latest.Begin();
         // The keyboard is inside the main window but not in the window itself, and not in the place that stays open.
         bool IsInClosed()
         {
@@ -54,9 +56,11 @@ public static unsafe partial class KeyboardMove
             record?.Invoke($"taking back when closing, try {tries}: SetFocus returned {(was == 0 ? "0" : "the window before")}, error {error}");
         }
         var moved = HandOver.Do(isOvertaken, () => closeOthers(isOvertaken), TakeBack, IsInClosed, openTheOne);
-        wasRetried = retried;
-        return moved;
-    }
+        if (moved != Moved.Overtaken) done(moved, retried);
+    });
+
+    /// <summary>For what needs the move to be carried out, like asking a connection to take the keyboard.</summary>
+    public static void After(Action action) => Latest.Then(action);
 
     // One main window in a process, and only its thread moves the keyboard.
     private static readonly Moves Latest = new();

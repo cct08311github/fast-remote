@@ -156,28 +156,102 @@ public sealed class KeyboardTests
         Assert.Equal(KeyboardGoes.ToWindow, KeyboardRule.BackTo(false, false));
     }
 
-    [Theory]
-    // Where the newer move begins: while the others are closed, while the keyboard is taken back, while the one is opened.
-    [InlineData("close", "close,newer")]
-    [InlineData("take", "close,take,newer")]
-    [InlineData("open", "close,take,open,newer")]
-    public void AMoveThatANewerOneOvertakesDoesNothingMore(string during, string steps)
+    // Places of connections that are open or closed, and moves over them as KeyboardMove makes them. A newer move is asked
+    // for at a chosen step of the first, as a message that Windows hands over during a call does.
+    private sealed class Places
     {
-        var moves = new Moves();
-        var done = new List<string>();
-        var older = moves.Begin();
-        void Step(string step)
+        public readonly Moves Moves = new();
+        public readonly HashSet<string> Open = ["right"];
+        public readonly List<string> Steps = [];
+        public readonly List<string> Done = [];
+
+        public bool Move(string name, string? open, Action<string>? during = null) => Moves.Run(isOvertaken =>
         {
-            done.Add(step);
-            if (step != during) return;
-            var newer = moves.Begin();
-            done.Add("newer");
-            Assert.False(newer());
+            void Step(string step)
+            {
+                Steps.Add($"{name}: {step}");
+                during?.Invoke(step);
+            }
+            var moved = HandOver.Do(isOvertaken, () =>
+                {
+                    foreach (var place in new[] { "left", "right" })
+                    {
+                        if (place == open) continue;
+                        // Windows hands over messages both before the window is closed and after.
+                        Step($"closing {place}");
+                        Open.Remove(place);
+                        Step($"closed {place}");
+                        if (isOvertaken()) return;
+                    }
+                },
+                // The keyboard stays with a connection at the first look, so that it is taken back again.
+                _ => Step("take"), () => !Steps.Contains($"{name}: again") && AddAgain(name),
+                () =>
+                {
+                    Step("opening");
+                    if (open is not null) Open.Add(open);
+                    Step("opened");
+                });
+            if (moved != Moved.Overtaken) Done.Add(name);
+        });
+
+        private bool AddAgain(string name)
+        {
+            Steps.Add($"{name}: again");
+            return true;
         }
-        // The keyboard stays with a connection, so that it would be taken back again.
-        var moved = HandOver.Do(older, () => Step("close"), _ => Step("take"), () => during == "take", () => Step("open"));
-        Assert.Equal(Moved.Overtaken, moved);
-        Assert.Equal(steps, string.Join(",", done));
+    }
+
+    [Theory]
+    [InlineData("closing right", null)]
+    [InlineData("closed right", null)]
+    [InlineData("take", null)]
+    [InlineData("opening", null)]
+    [InlineData("opened", null)]
+    // Two newer ones: the later of them takes the place of the earlier one.
+    [InlineData("closing right", "closing right")]
+    [InlineData("closing right", "closed right")]
+    [InlineData("take", "take")]
+    [InlineData("opening", "opened")]
+    public void ANewerMoveRunsAfterTheOneItFindsRunningAndNothingOfThatOneFollows(string during, string? alsoDuring)
+    {
+        var places = new Places();
+        // The first closes the right one and opens nothing, like taking the keyboard back. Newer ones open one.
+        var asked = false;
+        places.Move("first", null, step =>
+        {
+            if (step == during && !asked)
+            {
+                asked = true;
+                Assert.False(places.Move("second", alsoDuring is null ? "left" : "right"));
+                if (alsoDuring == during) Assert.False(places.Move("third", "left"));
+            }
+            else if (asked && step == alsoDuring && alsoDuring != during) Assert.False(places.Move("third", "left"));
+        });
+        // A step that comes before the point of the first request cannot ask for the third one.
+        var newest = places.Steps.Any(s => s.StartsWith("third:", StringComparison.Ordinal)) ? "third" : "second";
+        Assert.Equal(["left"], places.Open);
+        Assert.Equal([newest], places.Done);
+        var from = places.Steps.FindIndex(s => s.StartsWith($"{newest}:", StringComparison.Ordinal));
+        Assert.All(places.Steps.Skip(from), step => Assert.StartsWith($"{newest}:", step));
+        // The newest one from the start.
+        Assert.Equal($"{newest}: closing right", places.Steps[from]);
+    }
+
+    [Fact]
+    public void WhatNeedsTheMoveWaitsUntilTheNewestIsDone()
+    {
+        var places = new Places();
+        var order = new List<string>();
+        places.Move("first", null, step =>
+        {
+            if (step != "take" || order.Count > 0) return;
+            order.Add("asked");
+            places.Move("second", "left");
+            places.Moves.Then(() => order.Add($"then, after {string.Join(' ', places.Done)}"));
+        });
+        places.Moves.Then(() => order.Add("at once"));
+        Assert.Equal(["asked", "then, after second", "at once"], order);
     }
 
     [Fact]

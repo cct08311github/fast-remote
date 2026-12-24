@@ -23,6 +23,9 @@ internal sealed unsafe partial class MainWindow : IDisposable
     /// <summary>At how many changes the keyboard had to be taken back more than once.</summary>
     public volatile int Retried;
     public volatile string LastTake = "";
+    // The changes that were asked for with Give, and the last of them that has been carried out.
+    private int _asked;
+    private volatile int _done;
 
     public MainWindow(int width, int height)
     {
@@ -46,8 +49,16 @@ internal sealed unsafe partial class MainWindow : IDisposable
     /// <summary>A window for one connection inside this one, like the program makes for each tab. It starts closed to input.</summary>
     public nint AddHolder(int x, int y, int width, int height) => SendMessageW(Handle, 0x8002, (nint)((uint)x | (long)y << 32), (nint)((uint)width | (long)height << 32));
 
-    /// <summary>Opens one of those windows to input and closes the others. Done when this returns.</summary>
-    public void Give(nint place) => SendMessageW(Handle, 0x8003, place, 0);
+    /// <summary>
+    /// Opens one of those windows to input and closes the others. Done when this returns: asked while another change runs,
+    /// it is carried out after that one. False when that took too long.
+    /// </summary>
+    public bool Give(nint place)
+    {
+        var number = Interlocked.Increment(ref _asked);
+        SendMessageW(Handle, 0x8003, place, number);
+        return SpinWait.SpinUntil(() => _done >= number, 5000);
+    }
 
     public static bool IsOpen(nint place) => IsWindowEnabled(place) != 0;
 
@@ -87,7 +98,8 @@ internal sealed unsafe partial class MainWindow : IDisposable
         {
             // The same order as in the program, by the same code.
             case 0x8001 or 0x8003:
-                _current!.Move(window, message == 0x8003 ? w : 0);
+                if (message == 0x8003) _current!.Move(window, w, (int)l);
+                else _current!.Move(window, 0, Volatile.Read(ref _current._asked));
                 return 0;
             case 0x8002: return _current!.MakePlace(window, (int)w, (int)(w >> 32), (int)l, (int)(l >> 32));
             case 0x100: Interlocked.Increment(ref _current!.KeysSeen); return 0;
@@ -96,10 +108,10 @@ internal sealed unsafe partial class MainWindow : IDisposable
         return DefWindowProcW(window, message, w, l);
     }
 
-    private void Move(nint window, nint open)
+    private void Move(nint window, nint open, int number)
     {
         var after = $"right after closing the windows:";
-        var moved = KeyboardMove.Do(window, open, isOvertaken =>
+        KeyboardMove.Do(window, open, isOvertaken =>
             {
                 foreach (var place in _places)
                 {
@@ -108,11 +120,13 @@ internal sealed unsafe partial class MainWindow : IDisposable
                 }
                 after += $" the focus was with {Describe(window)}";
             },
-            () => { if (open != 0) EnableWindow(open, 1); }, () => window, step => after += $", {step}, then the focus was with {Describe(window)}", out var wasRetried);
-        if (wasRetried) Retried++;
-        // For a wrong turn: what had the keyboard at each step of the last change.
-        // Not over what a newer change has written while this one handed over its messages.
-        if (moved != Moved.Overtaken) LastTake = $"{after}{(moved == Moved.Kept ? "; A CONNECTION KEPT IT" : "")}";
+            () => { if (open != 0) EnableWindow(open, 1); }, () => window, step => after += $", {step}, then the focus was with {Describe(window)}", (moved, wasRetried) =>
+            {
+                if (wasRetried) Retried++;
+                // For a wrong turn: what had the keyboard at each step of the last change.
+                LastTake = $"{after}{(moved == Moved.Kept ? "; A CONNECTION KEPT IT" : "")}";
+                _done = number;
+            });
     }
 
     private static string Describe(nint window)
@@ -177,9 +191,13 @@ internal sealed unsafe partial class MainWindow : IDisposable
     }
 
     /// <summary>Presses Ctrl+Shift+K like a keyboard does, for whichever window has the focus.</summary>
-    public static void PressSearch()
+    public static void PressSearch() => Chord(0x11, 0x10, 0x4B);
+
+    /// <summary>Presses Ctrl+Tab, which goes to the next tab.</summary>
+    public static void PressNextTab() => Chord(0x11, 0x09);
+
+    private static void Chord(params byte[] keys)
     {
-        byte[] keys = [0x11, 0x10, 0x4B];
         foreach (var key in keys) { keybd_event(key, (byte)MapVirtualKeyW(key, 0), 0, 0); Thread.Sleep(40); }
         foreach (var key in keys.Reverse()) { keybd_event(key, (byte)MapVirtualKeyW(key, 0), 2, 0); Thread.Sleep(40); }
     }

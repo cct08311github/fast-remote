@@ -4,6 +4,7 @@ using System.Runtime.Versioning;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using FastRemote.Core;
@@ -377,11 +378,40 @@ internal static partial class LiveTest
             bool HasIt() => Keyboard.Owner() == remote.ProcessId;
             bool IsInFrame() => Keyboard.Owner() == Environment.ProcessId && Native.Root(Keyboard.Focused()) == frame;
             bool IsClosed() => !window.SearchBox.IsVisible;
-            // A place in the remote picture that is empty, and one on the title bar.
+            // A place in the remote picture that is empty.
             (int X, int Y) Picture() => Native.At(remote.Holder, 30, 0.75);
-            (int X, int Y) Title() => Native.At(frame, 200, 0) is var (x, y) ? (x, y + 15) : default;
+            // A click at a place on the screen, after a look at what is there. A place above the screen is not where the
+            // pointer goes, and what it then lies on can be something that does something.
+            async Task ClickAt((int X, int Y) wanted)
+            {
+                Native.SetCursorPos(wanted.X, wanted.Y);
+                var at = Native.Pointer();
+                var under = Native.WindowAt(at.X, at.Y);
+                var control = window.InputHitTest(window.PointToClient(new PixelPoint(at.X, at.Y)))?.GetType().Name ?? "none";
+                var isMain = Native.Root(under) == frame;
+                Console.WriteLine($"fact click wanted at ({wanted.X}, {wanted.Y}), pointer at ({at.X}, {at.Y}), on {Native.ClassOf(under)} of {(isMain ? "the main window" : "ANOTHER window")}, control there {control}");
+                Require(at == wanted && isMain, "The place of a click is not on the screen, or not in the main window.");
+                await Stage($"click {wanted.X} {wanted.Y}");
+            }
+            // A place in the window where a press does nothing: the status line, or else the edge of the sidebar.
+            Task ClickElsewhere()
+            {
+                var parts = ((Grid)window.Content!).Children;
+                var foot = parts.Single(c => Grid.GetRow(c) == 2);
+                var side = parts.OfType<Sidebar>().Single();
+                var places = new[] { 0.5, 0.4, 0.6, 0.3, 0.7, 0.2 }.Select(part => foot.PointToScreen(new Avalonia.Point(foot.Bounds.Width * part, foot.Bounds.Height / 2)))
+                    .Concat(new[] { 2, 4, 6 }.Select(down => side.PointToScreen(new Avalonia.Point(side.Bounds.Width / 2, down))));
+                foreach (var place in places)
+                {
+                    if (!window.Screens.All.Any(screen => screen.WorkingArea.Contains(place)) || Native.RootAt(place.X, place.Y) != frame) continue;
+                    if (window.InputHitTest(window.PointToClient(place)) is Visual hit && (hit == side || hit == foot || foot.IsVisualAncestorOf(hit))) return ClickAt((place.X, place.Y));
+                }
+                Require(false, "No harmless place in the window is on the screen.");
+                return Task.CompletedTask;
+            }
             async Task FromTheConnection()
             {
+                Keyboard.Trace = [];
                 window.Select(remote);
                 await Until(3, HasIt, "The remote desktop does not get the keyboard when its tab is chosen.");
                 window.Find("zzzz");
@@ -404,6 +434,7 @@ internal static partial class LiveTest
             void Report(bool good, string fact)
             {
                 Console.WriteLine($"fact {fact}{(wasOpen ? "; a connection was open to input while the search was open" : "")}");
+                if (!good) foreach (var line in Keyboard.Trace ?? []) Console.WriteLine($"fact trace {line}");
                 Require(good && !wasOpen, $"Leaving the search does not behave: {fact}.");
                 wasOpen = false;
             }
@@ -411,8 +442,7 @@ internal static partial class LiveTest
 
             await FromTheConnection();
             var typed = await Types();
-            var (x, y) = Title();
-            await Stage($"click {x} {y}");
+            await ClickElsewhere();
             await Until(1.5, IsClosed, "", required: false);
             await Task.Delay(400);
             var (closed, kept) = (IsClosed(), await KeyStaysHere());
@@ -427,15 +457,15 @@ internal static partial class LiveTest
 
             await FromTheConnection();
             typed = await Types();
-            (x, y) = Picture();
+            var (x, y) = Picture();
             var reaches = Native.RootAt(x, y) == frame;
-            await Stage($"click {x} {y}");
+            await ClickAt((x, y));
             await Until(1.5, () => IsClosed() && HasIt(), "", required: false);
             var (first, second) = (IsClosed() && HasIt(), false);
             closed = IsClosed();
             if (!first)
             {
-                await Stage($"click {x} {y}");
+                await ClickAt((x, y));
                 await Until(1.5, HasIt, "", required: false);
                 second = HasIt();
             }
@@ -449,15 +479,48 @@ internal static partial class LiveTest
             var isAway = other != 0 && other != Environment.ProcessId && other != remote.ProcessId;
             closed = IsClosed();
             await Stage("other-gone");
-            (x, y) = Title();
-            await Stage($"click {x} {y}");
+            await ClickElsewhere();
             await Task.Delay(500);
             kept = await KeyStaysHere();
-            (x, y) = Picture();
-            await Stage($"click {x} {y}");
+            await ClickAt(Picture());
             await Until(1.5, HasIt, "", required: false);
             var back = HasIt();
             Report(typed && isAway && closed && kept && back, $"another program in front while searching: it was in front {Yes(isAway)}, the key before arrived in the search {Yes(typed)}, the search closed {Yes(closed)}, back in the window a key stayed there {Yes(kept)}, a click on the picture gave the connection the keyboard {Yes(back)}");
+
+            // Back from another program without a click on the picture: the tab, or the keyboard, asks for the connection.
+            foreach (var way in new[] { "a click on its tab", "Ctrl+Tab", "the search and Escape" })
+            {
+                await FromTheConnection();
+                typed = await Types();
+                await Stage("other-program");
+                await Until(2, IsClosed, "", required: false);
+                await Stage("other-gone");
+                await ClickElsewhere();
+                await Task.Delay(500);
+                kept = await KeyStaysHere();
+                if (way == "a click on its tab")
+                {
+                    var heads = (Panel)((Grid)window.Content!).Children.OfType<ScrollViewer>().Single().Content!;
+                    var head = heads.Children[window.Tabs.ToList().IndexOf(remote)];
+                    var place = head.PointToScreen(new Avalonia.Point(30, head.Bounds.Height / 2));
+                    await ClickAt((place.X, place.Y));
+                }
+                else if (way == "Ctrl+Tab")
+                    for (var i = 0; i < window.Tabs.Count && (i == 0 || window.Current != remote); i++)
+                    {
+                        await Stage("next-tab");
+                        await Task.Delay(500);
+                    }
+                else
+                {
+                    await Stage("press-search");
+                    await Until(2, () => !IsClosed(), "", required: false);
+                    await Task.Delay(300);
+                    await Stage("escape");
+                }
+                await Until(2, () => IsClosed() && HasIt(), "", required: false);
+                Report(typed && kept && window.Current == remote && HasIt(), $"back from another program, then {way}: a key stayed with the main window before {Yes(kept)}, the connection got the keyboard {Yes(HasIt())}");
+            }
 
             await FromTheConnection();
             typed = await Types();
@@ -483,6 +546,7 @@ internal static partial class LiveTest
             // The same with a terminal in front, which is a part of the main window itself.
             window.Select(terminal);
             await Task.Delay(400);
+            Keyboard.Trace = [];
             window.Find("zzzz");
             await Task.Delay(400);
             typed = await Types();
@@ -490,21 +554,21 @@ internal static partial class LiveTest
             await Until(2, IsClosed, "", required: false);
             closed = IsClosed();
             await Stage("other-gone");
-            (x, y) = Title();
-            await Stage($"click {x} {y}");
+            await ClickElsewhere();
             await Task.Delay(500);
             var sent = Echoes();
             await Stage("type");
             await Task.Delay(700);
             kept = Echoes() == sent;
             var from = terminal.View.PointToScreen(new Avalonia.Point(terminal.View.Bounds.Width / 2, terminal.View.Bounds.Height / 2));
-            await Stage($"click {from.X} {from.Y}");
+            await ClickAt((from.X, from.Y));
             await Task.Delay(300);
             await Stage("type");
             await Until(3, () => Echoes() > sent, "", required: false);
             back = Echoes() > sent;
             Report(typed && closed && kept && back, $"a terminal in front, another program in front while searching: the key before arrived in the search {Yes(typed)}, the search closed {Yes(closed)}, back in the window a key stayed out of the terminal {Yes(kept)}, after a click into the terminal a key arrived {Yes(back)}");
             int Echoes() => Shown(terminal).Count(c => c == 'x');
+            Keyboard.Trace = null;
 
             // Two prompts at once: the second from a connection that is still signing in, to a server that says nothing.
             window.Select(remote);
@@ -720,7 +784,14 @@ internal static partial class LiveTest
         }
 
         public static nint Root(nint window) => GetAncestor(window, 2);
-        public static nint RootAt(int x, int y) => Root(WindowFromPoint(new Point { X = x, Y = y }));
+        public static nint WindowAt(int x, int y) => WindowFromPoint(new Point { X = x, Y = y });
+        public static nint RootAt(int x, int y) => Root(WindowAt(x, y));
+
+        public static (int X, int Y) Pointer()
+        {
+            Point point;
+            return GetCursorPos(&point) != 0 ? (point.X, point.Y) : default;
+        }
         public static bool IsShown(nint window) => IsWindowVisible(window) != 0;
 
         /// <summary>A place in a window, so far from its left edge and at this part of its height.</summary>
@@ -761,6 +832,8 @@ internal static partial class LiveTest
         [LibraryImport("user32")] private static partial int GetClassNameW(nint window, char* name, int size);
         [LibraryImport("user32")] private static partial int GetWindowTextW(nint window, char* text, int size);
         [LibraryImport("user32")] private static partial nint WindowFromPoint(Point point);
+        [LibraryImport("user32")] public static partial int SetCursorPos(int x, int y);
+        [LibraryImport("user32")] private static partial int GetCursorPos(Point* point);
         [LibraryImport("user32")] public static partial int PostMessageW(nint window, uint message, nint w, nint l);
     }
 
