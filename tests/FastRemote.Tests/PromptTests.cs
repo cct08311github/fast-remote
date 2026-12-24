@@ -18,7 +18,8 @@ public sealed class PromptTests
     private static PromptClicks Seeing(params nint[] visible)
     {
         var clicks = new PromptClicks();
-        Look(clicks, false, false, 0, 0, visible);
+        // The pointer rests on the first of them already.
+        Look(clicks, false, false, visible.FirstOrDefault(), 0, visible);
         return clicks;
     }
 
@@ -28,6 +29,43 @@ public sealed class PromptTests
         var clicks = Seeing(Prompt);
         Assert.Equal(Prompt, Look(clicks, true, true, Prompt, 30, Prompt));
         Assert.Equal(Prompt, clicks.Answering);
+    }
+
+    [Theory]
+    [InlineData(false)] // Pressed elsewhere and moved onto the prompt before the look.
+    [InlineData(true)] // On it at both looks.
+    public void APressCountsOnlyWhereThePointerAlreadyWas(bool counts)
+    {
+        var clicks = new PromptClicks();
+        Look(clicks, false, false, counts ? Prompt : Other, 0, Prompt);
+        Assert.Equal(counts ? Prompt : 0, Look(clicks, true, true, Prompt, 30, Prompt));
+    }
+
+    [Theory]
+    // A dialog with every style of a class but the one of input methods, and others that only look like them.
+    [InlineData(0xFFFEFFFFu, "#32770", false, true)]
+    [InlineData(0u, "#32770", false, true)]
+    [InlineData(0u, "ime", false, true)]
+    [InlineData(0x00010000u, "#32770", false, false)]
+    [InlineData(0u, "IME", false, false)]
+    [InlineData(0u, "MSCTFIME UI", false, false)]
+    [InlineData(0u, "Default IME", false, false)]
+    [InlineData(0x00010000u, "IME", true, true)] // With the keyboard it counts.
+    public void OnlyWindowsOfInputMethodsAreNoPrompts(uint style, string name, bool hasKeyboard, bool isPrompt) =>
+        Assert.Equal(isPrompt, PromptRule.IsPrompt(style, name, hasKeyboard));
+
+    [Fact]
+    public void AReportIsOnlyBelievedWhereItFits()
+    {
+        Assert.True(ReportRule.Shortcut(true, true));
+        Assert.False(ReportRule.Shortcut(false, true));
+        Assert.False(ReportRule.Shortcut(true, false));
+        Assert.True(ReportRule.SignedIn(true));
+        Assert.False(ReportRule.SignedIn(false));
+        Assert.True(ReportRule.Refuses(true, true, true));
+        Assert.False(ReportRule.Refuses(false, true, true));
+        Assert.False(ReportRule.Refuses(true, false, true));
+        Assert.False(ReportRule.Refuses(true, true, false));
     }
 
     [Theory]
@@ -57,6 +95,7 @@ public sealed class PromptTests
         var clicks = Seeing(Prompt, Second);
         Assert.Equal(Prompt, Look(clicks, true, true, Prompt, 30, Prompt, Second));
         Assert.Equal(0, Look(clicks, false, false, Prompt, 60, Prompt, Second));
+        Assert.Equal(0, Look(clicks, false, false, Second, 75, Prompt, Second));
         Assert.Equal(Second, Look(clicks, true, true, Second, 90, Prompt, Second));
         Assert.Equal(Second, clicks.Answering);
     }

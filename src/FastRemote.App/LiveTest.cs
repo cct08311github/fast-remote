@@ -176,6 +176,8 @@ internal static partial class LiveTest
         await NeedsAClick("of the connection that is being typed into");
         await Until(5, () => Keyboard.Owner() == remote.ProcessId && Native.Root(Keyboard.Focused()) == frame, "After the prompt the remote desktop does not get the keyboard.");
 
+        await InputMethodWindow();
+
         await LeavesTheSearch();
 
         // The window that had the keyboard is hidden, or gone, when a connection takes it.
@@ -281,6 +283,34 @@ internal static partial class LiveTest
             }
             Console.WriteLine($"fact {when}, a connection got the keyboard {got} of 10 times that it asked");
             Require(got == 0, $"A connection took the keyboard {when}.");
+        }
+
+        // The list of an input method is a window of the connection too. It must not take the keyboard from it.
+        async Task InputMethodWindow()
+        {
+            var before = remote.TestPrompt;
+            remote.Send(new SessionCommand("ime-window"));
+            await Until(5, () => remote.TestPrompt != before && remote.TestPrompt is { Kind: "ime window" }, "No answer about the window of an input method.");
+            if (remote.TestPrompt!.Code == 0)
+            {
+                Console.WriteLine("fact NOT TESTED: a window of an input method, Windows did not make one with CS_IME");
+                return;
+            }
+            var taken = Keyboard.TakenBack;
+            await Task.Delay(1500);
+            var kept = Keyboard.Owner() == remote.ProcessId && Keyboard.TakenBack == taken;
+            // A real Ctrl+Shift+K, which only the connection that gets it reports.
+            await Stage("press-search");
+            await Until(5, () => window.SearchBox.IsVisible, "", required: false);
+            var reached = window.SearchBox.IsVisible;
+            Console.WriteLine($"fact with a window of an input method the connection {(kept ? "kept" : "LOST")} the keyboard, and a key {(reached ? "reached it" : "did NOT reach it")}");
+            Require(kept && reached, "A window of an input method counted as a prompt.");
+            window.SearchBox.Hide();
+            window.Activate();
+            window.Select(remote);
+            await Until(5, () => Keyboard.Owner() == remote.ProcessId, "After the search the remote desktop does not get the keyboard.");
+            remote.Send(new SessionCommand("close-ime-window"));
+            await NeedsAClick("right after a window of an input method");
         }
 
         async Task<(nint Prompt, int X, int Y)> ShowPrompt()

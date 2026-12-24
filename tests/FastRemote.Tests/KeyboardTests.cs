@@ -316,6 +316,8 @@ public sealed class KeyboardTests
     {
         var clicks = new PromptClicks();
         clicks.Saw([Prompt]);
+        // The pointer is on it already.
+        clicks.Buttons(false, false, Prompt, 0);
         clicks.Buttons(true, true, Prompt, 0);
         Assert.Equal(Prompt, clicks.TakeClick(0));
         clicks.Focus(Prompt, 10);

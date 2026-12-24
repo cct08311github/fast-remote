@@ -199,7 +199,7 @@ internal sealed class RdpTab : Tab
         {
             case "ready": Trial.RdpVersion = report.Text ?? ""; Place(); break;
             case "asked": _trial!.Asked = _trial.Clock.ElapsedMilliseconds; break;
-            case "signed in":
+            case "signed in" when ReportRule.SignedIn(State == TabState.Connecting):
                 _wasIn = true;
                 _trial!.SignedIn = _trial.Clock.ElapsedMilliseconds;
                 Set(TabState.Connected, "已連線");
@@ -219,17 +219,20 @@ internal sealed class RdpTab : Tab
                 IsAsking = false;
                 Set(State, State == TabState.Connected ? "已連線" : "連線中");
                 break;
-            case "prompt shown" or "prompt answered" or "prompt closed": TestPrompt = report; break;
+            case "prompt shown" or "prompt answered" or "prompt closed" or "ime window": TestPrompt = report; break;
             case "focus":
                 if (OperatingSystem.IsWindows() && _process is { } asked) Keyboard.FocusReported(asked, report.Code != 0, report.Text);
                 break;
-            case "shortcut": Window.Shortcut(report.Code, report.Extended != 0); break;
+            case "shortcut":
+                if (OperatingSystem.IsWindows() && ReportRule.Shortcut(Window.Current == this, Keyboard.Owner() == ProcessId)) Window.Shortcut(report.Code, report.Extended != 0);
+                break;
             case "disconnected":
+                var wasConnecting = State == TabState.Connecting;
                 EndProcess();
                 // These codes mean that there was no connection at all. A timeout is not one: it can come after the password.
                 NothingSent = !_wasIn && report.Code is (260 or 520 or 516);
                 var (title, text, wrongPassword) = RdpReasons.Explain(report.Code, report.Extended, _wasIn, _savedPassword);
-                if (wrongPassword && _savedPassword && _account is { } tried) Refuse(tried);
+                if (ReportRule.Refuses(wrongPassword, wasConnecting, _savedPassword) && _account is { } tried) Refuse(tried);
                 _account = null;
                 _trial!.End = $"{report.Code}/{report.Extended}";
                 ShowCard(title, text, Again());

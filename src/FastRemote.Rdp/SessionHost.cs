@@ -21,7 +21,7 @@ public static unsafe class SessionHost
     private static readonly DateTime Started = Process.GetCurrentProcess().StartTime.ToUniversalTime();
     private static StreamWriter _reports = StreamWriter.Null;
     private static bool _forTests;
-    private static nint _window, _prompt;
+    private static nint _window, _prompt, _imeLike;
     private static bool _promptRegistered;
     private static RdpControl? _control;
     private static int _width, _height, _scale, _lateSignIn;
@@ -130,6 +130,9 @@ public static unsafe class SessionHost
             // To see who gets the keyboard when Windows asks something in a window of its own.
             case "prompt" when _forTests && _prompt == 0: ShowPrompt(); break;
             case "close-prompt" when _forTests && _prompt != 0: ClosePrompt("prompt closed"); break;
+            // A window like the list of characters of an input method, which is not a prompt.
+            case "ime-window" when _forTests && _imeLike == 0: ShowImeLike(); break;
+            case "close-ime-window" when _forTests && _imeLike != 0: Win32.DestroyWindow(_imeLike); _imeLike = 0; break;
         }
     }
 
@@ -170,6 +173,19 @@ public static unsafe class SessionHost
         var point = stackalloc int[2] { 30, 30 };
         Win32.ClientToScreen(_prompt, point);
         Report("prompt shown", point[0], point[1], ((long)_prompt).ToString());
+    }
+
+    /// <summary>A visible window of a class with CS_IME, shown without taking the keyboard.</summary>
+    private static void ShowImeLike()
+    {
+        const uint inputMethod = 0x00010000, popup = 0x80000000, border = 0x00800000;
+        fixed (char* name = "FastRemote.InputMethodLike", title = "FastRemote input method test")
+        {
+            var windowClass = new Win32.WindowClass { Size = (uint)sizeof(Win32.WindowClass), Style = inputMethod, Procedure = &PromptProcedure, Name = name, Background = 6 };
+            if (Win32.RegisterClassEx(&windowClass) != 0) _imeLike = Win32.CreateWindowEx(0, name, title, popup | border, 200, 440, 240, 60, 0, 0, 0, 0);
+        }
+        if (_imeLike != 0) Win32.ShowWindow(_imeLike, 4);
+        Report("ime window", _imeLike != 0 ? 1 : 0);
     }
 
     private static void ClosePrompt(string kind)

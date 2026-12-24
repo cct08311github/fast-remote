@@ -10,12 +10,37 @@ public static class PromptRule
 {
     /// <summary>What to do while a prompt has the keyboard. Escalate is for when taking it back did not work.</summary>
     public static PromptStep Next(bool wasClicked, bool wasTakenBack) => wasClicked ? PromptStep.Leave : wasTakenBack ? PromptStep.Escalate : PromptStep.TakeBack;
+
+    /// <summary>The style of the classes of input method windows, CS_IME.</summary>
+    public const nuint ImeStyle = 0x00010000;
+
+    /// <summary>
+    /// Whether a visible window of a connection counts as a prompt. The windows of an input method, such as the list of
+    /// Chinese characters to choose from, do not, or typing Chinese would lose the keyboard. One that has the keyboard
+    /// counts whatever it is. Nothing else is left out, so that no question of Windows is missed.
+    /// </summary>
+    public static bool IsPrompt(nuint classStyle, string className, bool hasKeyboard) =>
+        hasKeyboard || (classStyle & ImeStyle) == 0 && className is not ("IME" or "MSCTFIME UI" or "Default IME");
+}
+
+/// <summary>What a report of a connection process may lead to. It is only believed where it fits what the program knows.</summary>
+public static class ReportRule
+{
+    /// <summary>A shortcut pressed in the remote screen: only from the connection in front that has the keyboard.</summary>
+    public static bool Shortcut(bool isInFront, bool hasKeyboard) => isInFront && hasKeyboard;
+
+    /// <summary>A finished sign-in, only for a tab that waits for one.</summary>
+    public static bool SignedIn(bool isConnecting) => isConnecting;
+
+    /// <summary>Whether a refusal means that the saved password is wrong, so that it is not sent again.</summary>
+    public static bool Refuses(bool isWrongPassword, bool wasConnecting, bool sentSavedPassword) => isWrongPassword && wasConnecting && sentSavedPassword;
 }
 
 /// <summary>
 /// Which prompt the person has clicked, from what each look at the mouse and the windows says. A click is a press on a
-/// prompt that was there to be seen at the look before. So one that comes up under the pointer, also while a button is
-/// held, is not clicked.
+/// prompt that was there to be seen at the look before, with the pointer already on it then. So one that comes up under
+/// the pointer, also while a button is held, is not clicked, and neither is one that the pointer is moved to after a press
+/// somewhere else.
 /// </summary>
 public sealed class PromptClicks
 {
@@ -23,25 +48,25 @@ public sealed class PromptClicks
     private const long Fresh = 1000, Arrival = 500;
     private readonly List<nint> _seen = [];
     private bool _isDown, _arrived;
-    private nint _on;
+    private nint _on, _under;
     private long _pressedAt, _clickedAt;
 
     /// <summary>The prompt that may have the keyboard because it was clicked, or 0.</summary>
     public nint Answering { get; private set; }
 
     /// <summary>
-    /// What the buttons say, and the window under the pointer when one of them is or was down. Returns the window that a new
-    /// press is on, or 0.
+    /// What the buttons say, and the window under the pointer. That is read at the look and not at the press, so it is
+    /// needed at every look while a prompt is visible. Returns the window that a new press is on, or 0.
     /// </summary>
     public nint Buttons(bool isDown, bool wasPressed, nint underPointer, long now)
     {
         var isNew = wasPressed || isDown && !_isDown;
         if (isNew)
         {
-            (_on, _pressedAt) = (_seen.Contains(underPointer) ? underPointer : 0, now);
+            (_on, _pressedAt) = (_seen.Contains(underPointer) && underPointer == _under ? underPointer : 0, now);
             if (underPointer != Answering) Answering = 0;
         }
-        _isDown = isDown;
+        (_isDown, _under) = (isDown, underPointer);
         return isNew ? underPointer : 0;
     }
 
@@ -87,7 +112,7 @@ public sealed class PromptClicks
     public void Forget()
     {
         Discard();
-        _isDown = false;
+        (_isDown, _under) = (false, 0);
         _seen.Clear();
     }
 }

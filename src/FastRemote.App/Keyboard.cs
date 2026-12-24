@@ -20,11 +20,14 @@ internal static unsafe partial class Keyboard
     private const int Often = 30, Rarely = 250, OftenFor = 1000, RaiseFor = 500, PushEvery = 250;
     private const uint TopOfParents = 2, OwnerOf = 4;
     private const int ExtendedStyle = -20;
+    private const int ClassStyle = -26;
     private const nint NeverActive = 0x08000000;
     // Without a new size or place, without activating, and without waiting for the other process.
     private const uint OnlyRaise = 0x1 | 0x2 | 0x10 | 0x4000;
     private static readonly DispatcherTimer Look = new(TimeSpan.FromMilliseconds(Often), DispatcherPriority.Input, (_, _) => Check());
     private static nint _window;
+    // The top window that had the keyboard when the prompts were last collected.
+    private static nint _focusRoot;
     private static RdpProcess? _connection;
     private static long _since;
     // The last prompt of Windows that had the keyboard or was clicked, the one that lost it just now, and the one that
@@ -291,7 +294,7 @@ internal static unsafe partial class Keyboard
         int left = GetAsyncKeyState(1), right = GetAsyncKeyState(2);
         var (down, pressed) = ((left | right) < 0, ((left | right) & 1) != 0);
         var now = Environment.TickCount64;
-        var pressedOn = Clicks.Buttons(down, pressed, down || pressed ? UnderPointer() : 0, now);
+        var pressedOn = Clicks.Buttons(down, pressed, down || pressed || Visible.Count > 0 ? UnderPointer() : 0, now);
         Clicks.Saw(Visible);
         var main = (Application.Current as FastRemoteApp)?.Window;
         var shell = main?.TryGetPlatformHandle()?.Handle ?? 0;
@@ -319,7 +322,7 @@ internal static unsafe partial class Keyboard
         }
         // Prompts of Windows appear while a connection signs in, and one that was not clicked must not have the keyboard long.
         // Often while the search is open or the keyboard is held, so that the pointer is read close to where a press was.
-        var isBusy = isFresh || _isStuck || box is not null || Rule.IsHeld || _hadPrompt && _connection is null || _prompt != 0 && Clicks.Answering != _prompt || main?.Tabs.Any(t => t is RdpTab { ProcessId: not 0 } tab && (tab.State == TabState.Connecting || tab.IsAsking)) == true;
+        var isBusy = isFresh || _isStuck || hasPrompt || box is not null || Rule.IsHeld || _hadPrompt && _connection is null || _prompt != 0 && Clicks.Answering != _prompt || main?.Tabs.Any(t => t is RdpTab { ProcessId: not 0 } tab && (tab.State == TabState.Connecting || tab.IsAsking)) == true;
         LookEvery(isBusy ? Often : Rarely);
 
         var wasSearching = box is not null;
@@ -503,7 +506,7 @@ internal static unsafe partial class Keyboard
     {
         if (SearchHandle() is not 0 and var search && IsWindowEnabled(search) != 0) return search;
         // The window that had it can be closed or hidden by now. Windows would leave the keyboard where it is.
-        if ((IsWindow(_window) == 0 || IsWindowVisible(_window) == 0 || IsWindowEnabled(_window) == 0) && shell != 0) _window = shell;
+        if ((IsWindow(_window) == 0 || IsWindowVisible(_window) == 0 || IsWindowEnabled(_window) == 0 || ProcessOf(_window) != Environment.ProcessId) && shell != 0) _window = shell;
         return _window;
     }
 
@@ -542,6 +545,8 @@ internal static unsafe partial class Keyboard
     private static void Collect()
     {
         Visible.Clear();
+        var focus = Focused();
+        _focusRoot = focus == 0 ? 0 : GetAncestor(focus, TopOfParents);
         if (Watchdog.HasAny) EnumWindows(&Add, 0);
     }
 
@@ -551,7 +556,12 @@ internal static unsafe partial class Keyboard
         if (IsWindowVisible(window) == 0 || !Watchdog.Has(ProcessOf(window))) return 1;
         // Not a window that cannot have the keyboard or has no size: nobody could answer that one.
         var area = stackalloc int[4];
-        if ((GetWindowLongPtrW(window, ExtendedStyle) & NeverActive) == 0 && GetWindowRect(window, area) != 0 && area[2] > area[0] && area[3] > area[1]) Visible.Add(window);
+        if ((GetWindowLongPtrW(window, ExtendedStyle) & NeverActive) == 0 && GetWindowRect(window, area) != 0 && area[2] > area[0] && area[3] > area[1])
+        {
+            var name = stackalloc char[64];
+            var length = GetClassNameW(window, name, 64);
+            if (PromptRule.IsPrompt((nuint)GetClassLongPtrW(window, ClassStyle), new string(name, 0, length), window == _focusRoot)) Visible.Add(window);
+        }
         return 1;
     }
 
@@ -609,6 +619,7 @@ internal static unsafe partial class Keyboard
     [LibraryImport("user32")] private static partial nint GetAncestor(nint window, uint flags);
     [LibraryImport("user32")] private static partial int IsWindow(nint window);
     [LibraryImport("user32")] private static partial int IsWindowVisible(nint window);
+    [LibraryImport("user32")] private static partial nint GetClassLongPtrW(nint window, int index);
     [LibraryImport("user32")] private static partial int IsWindowEnabled(nint window);
     [LibraryImport("user32")] private static partial int SetForegroundWindow(nint window);
     [LibraryImport("user32")] private static partial nint GetForegroundWindow();
