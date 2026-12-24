@@ -1,3 +1,4 @@
+using FastRemote.Core;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
@@ -6,8 +7,16 @@ namespace FastRemote.Rdp;
 
 /// <summary>
 /// A connection process. It runs with few rights, see <see cref="ConnectionLevel"/>, gets nothing of this program but its ends of the pipes, it cannot start a process, and it is in
-/// a Job of its own, which Windows ends with this program however that happens. It never runs without all of these.
+/// a Job of its own, which Windows ends with this program however that happens. A label keeps the other connection processes,
+/// which are the same person at the same level, from opening it or its first thread. It never runs without all of these.
 /// </summary>
+/// <remarks>
+/// What is left between connection processes: the threads that one makes after its start carry only its own low label, so
+/// another could still open one of those and steer it, which gives it what that process holds. An access list without the
+/// person for what is made later would also shut the process out of what it makes and then opens by name, as the control
+/// and the libraries of Windows may do, so it is not set. And windows of low processes on one desktop can send messages to
+/// each other.
+/// </remarks>
 public sealed unsafe partial class ConnectionProcess : IDisposable
 {
     private readonly SafeProcessHandle _process;
@@ -85,6 +94,10 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
             // Suspended, so that not one instruction of it runs outside the Job.
             fixed (char* application = program, commandLine = line, directory = Environment.SystemDirectory)
                 Require(CreateProcessAsUserW(token, application, commandLine, 0, 0, 1, detached | suspended | extendedStartup, 0, directory, &startup, &made) != 0, "CreateProcessAsUser");
+            // Before it runs: all connection processes are the same person at low integrity, and one that a server has taken
+            // over could otherwise open the others, with their passwords. See the remarks on this class for what is left.
+            Require(Labels.ProtectObject(made.Process), "process label");
+            Require(Labels.ProtectObject(made.Thread), "thread label");
             Require(AssignProcessToJobObject(job, made.Process) != 0, "AssignProcessToJobObject");
             Require(ResumeThread(made.Thread) != uint.MaxValue, "ResumeThread");
 

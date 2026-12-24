@@ -49,6 +49,23 @@ internal sealed unsafe partial class MainWindow : IDisposable
     /// <summary>A window for one connection inside this one, like the program makes for each tab. It starts closed to input.</summary>
     public nint AddHolder(int x, int y, int width, int height) => SendMessageW(Handle, 0x8002, (nint)((uint)x | (long)y << 32), (nint)((uint)width | (long)height << 32));
 
+    /// <summary>An edit box in this window, as one that a person types into.</summary>
+    public nint AddEdit(int x, int y, int width, int height) => SendMessageW(Handle, 0x8004, (nint)((uint)x | (long)y << 32), (nint)((uint)width | (long)height << 32));
+
+    /// <summary>Puts this window in front with the keyboard in that box.</summary>
+    public void Type(nint edit)
+    {
+        var (x, y) = Corner(edit);
+        Click(x + 10, y + 10);
+        SendMessageW(Handle, 0x8005, edit, 0);
+    }
+
+    public static string TextOf(nint window)
+    {
+        var text = stackalloc char[200];
+        return new string(text, 0, (int)SendMessageW(window, 0xD, 200, (nint)text));
+    }
+
     /// <summary>
     /// Opens one of those windows to input and closes the others. Done when this returns: asked while another change runs,
     /// it is carried out after that one. False when that took too long.
@@ -102,6 +119,8 @@ internal sealed unsafe partial class MainWindow : IDisposable
                 else _current!.Move(window, 0, Volatile.Read(ref _current._asked));
                 return 0;
             case 0x8002: return _current!.MakePlace(window, (int)w, (int)(w >> 32), (int)l, (int)(l >> 32));
+            case 0x8004: return _current!.MakeEdit(window, (int)w, (int)(w >> 32), (int)l, (int)(l >> 32));
+            case 0x8005: SetFocus(w); return 0;
             case 0x100: Interlocked.Increment(ref _current!.KeysSeen); return 0;
             case 0x2: PostQuitMessage(0); return 0;
         }
@@ -133,6 +152,13 @@ internal sealed unsafe partial class MainWindow : IDisposable
     {
         var (focus, process) = Focus();
         return $"process {process} {(focus == window ? "(this window)" : ClassOf(focus))}";
+    }
+
+    private nint MakeEdit(nint parent, int x, int y, int width, int height)
+    {
+        const uint childVisibleBorder = 0x40000000 | 0x10000000 | 0x00800000;
+        fixed (char* kind = "EDIT")
+            return CreateWindowExW(0, kind, null, childVisibleBorder, x, y, width, height, parent, 0, 0, 0);
     }
 
     private nint MakePlace(nint parent, int x, int y, int width, int height)

@@ -34,14 +34,27 @@ public static unsafe partial class Labels
     public static bool ProtectProcess()
     {
         var level = Level();
-        if (!LabelRule.Protects(ReadProcess(), false, true) && LabelRule.MayReplace(ReadProcess(), level))
+        if (!LabelRule.Protects(ReadObject(-1), false, true) && LabelRule.MayReplace(ReadObject(-1), level))
         {
             var descriptor = Descriptor(LabelRule.Sddl(false, true, level));
             if (descriptor == 0) return false;
             SetKernelObjectSecurity(-1, Label, descriptor);
             LocalFree(descriptor);
         }
-        return LabelRule.Protects(ReadProcess(), false, true);
+        return LabelRule.Protects(ReadObject(-1), false, true);
+    }
+
+    /// <summary>
+    /// A process or thread that this program has just made with fewer rights: a label of the program's own level, which the
+    /// others of its kind cannot open it past. True only when it is there when read back.
+    /// </summary>
+    public static bool ProtectObject(nint handle)
+    {
+        var descriptor = Descriptor(LabelRule.Sddl(false, true, Level()));
+        if (descriptor == 0) return false;
+        var isSet = SetKernelObjectSecurity(handle, Label, descriptor) != 0;
+        LocalFree(descriptor);
+        return isSet && LabelRule.Protects(ReadObject(handle), false, true);
     }
 
     private static bool Protect(string path, bool isFolder)
@@ -67,11 +80,11 @@ public static unsafe partial class Labels
         finally { LocalFree(descriptor); }
     }
 
-    private static string? ReadProcess()
+    private static string? ReadObject(nint handle)
     {
         var data = stackalloc byte[512];
         uint needed;
-        return GetKernelObjectSecurity(-1, Label, data, 512, &needed) != 0 ? Text((nint)data) : null;
+        return GetKernelObjectSecurity(handle, Label, data, 512, &needed) != 0 ? Text((nint)data) : null;
     }
 
     private static string? Text(nint descriptor)

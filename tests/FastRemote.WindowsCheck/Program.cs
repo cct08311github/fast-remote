@@ -105,6 +105,8 @@ Check("A connection process runs at low integrity, without administrator rights"
 
 Check("A connection process is refused the list, the key, the program's memory and the person's folders", () => Probe.Check(program, results, Fact));
 
+Check("A connection process cannot open another one, and what it sees of typed keys", () => Probe.Siblings(program, Fact));
+
 Check("A disk without labels is told apart and nothing is lost", () => Probe.NoLabels(results, Fact));
 
 Check("Signs in and shows the desktop", () =>
