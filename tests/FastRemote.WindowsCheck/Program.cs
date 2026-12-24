@@ -177,6 +177,35 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
     Require(resized is { Kind: "resized" }, "The new size did not reach the remote desktop.");
 });
 
+Check("The whole program: connects, switches, and survives a hang and a crash", () =>
+{
+    var folder = Directory.CreateDirectory($"{results}/app").FullName;
+    using var app = Process.Start(new ProcessStartInfo(program, ["--selftest", folder]) { RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = System.Text.Encoding.UTF8 })!;
+    using var done = new CancellationTokenSource();
+    var far = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
+    var watching = Task.Run(() => { while (!done.IsCancellationRequested) { foreach (var address in Network.FarAddresses()) far[address] = true; Thread.Sleep(300); } });
+    var clock = Stopwatch.StartNew();
+    using var tooLong = new Timer(_ => { try { app.Kill(true); } catch (Exception) { } }, null, 300_000, Timeout.Infinite);
+    while (app.StandardOutput.ReadLine() is { } line)
+    {
+        Console.WriteLine($"    {clock.ElapsedMilliseconds,6} ms: {line}");
+        if (line.StartsWith("fact ", StringComparison.Ordinal)) Fact(line[5..]);
+        if (!line.StartsWith("stage ", StringComparison.Ordinal)) continue;
+        if (line == "stage press-search") MainWindow.PressSearch();
+        else Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/app-{line[6..]}.png");
+        app.StandardInput.WriteLine();
+    }
+    app.WaitForExit();
+    done.Cancel();
+    watching.Wait();
+    var report = File.Exists($"{folder}/selftest.txt") ? File.ReadAllText($"{folder}/selftest.txt") : "no report";
+    Console.WriteLine(report);
+    Fact($"addresses outside this computer: {(far.IsEmpty ? "none" : string.Join(", ", far.Keys))}");
+    Require(app.ExitCode == 0, $"The program ended with {app.ExitCode}.");
+    Require(far.IsEmpty, "The program connected to somewhere else.");
+    Require(Process.GetProcessesByName("FastRemote").Length == 0, "A process stayed behind.");
+});
+
 File.WriteAllLines($"{results}/facts.txt", facts);
 Console.WriteLine();
 Console.WriteLine(failed.Count == 0 ? "Everything passed." : $"{failed.Count} failed:\n  {string.Join("\n  ", failed)}");

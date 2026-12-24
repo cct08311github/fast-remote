@@ -15,6 +15,7 @@ concurrency:
 
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  AVALONIA_TELEMETRY_OPTOUT: 1
   DOTNET_NOLOGO: 1
 
 jobs:
@@ -47,7 +48,7 @@ jobs:
         run: |
           Add-Type -AssemblyName System.Drawing
           . ./tools/show-picture.ps1
-          Get-ChildItem artifacts/results/*.png | ForEach-Object { $p = [Drawing.Image]::FromFile($_.FullName); Show-Picture $_.BaseName $p; $p.Dispose() }
+          Get-ChildItem artifacts/results/*.png, artifacts/results/app/terminal.png, artifacts/results/app/search.png, artifacts/results/app/host.png | ForEach-Object { $p = [Drawing.Image]::FromFile($_.FullName); Show-Picture $_.BaseName $p; $p.Dispose() }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

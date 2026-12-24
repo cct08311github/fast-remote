@@ -54,3 +54,4 @@ Get-CimInstance -Namespace root/cimv2/TerminalServices -ClassName Win32_TSGenera
     Set-CimInstance -Property @{ SSLCertificateSHA1Hash = $certificate.Thumbprint }
 "FASTREMOTE_TEST_HOST=$name" >> $env:GITHUB_ENV
 "Certificate: $($certificate.Subject)"
+Start-Service sshd

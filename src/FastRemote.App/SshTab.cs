@@ -1,0 +1,291 @@
+using System.Text;
+using System.Threading.Channels;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Layout;
+using Avalonia.Threading;
+using FastRemote.Core;
+using FastRemote.Ssh;
+using FastRemote.Terminal;
+
+namespace FastRemote.App;
+
+internal sealed class SshTab : Tab
+{
+    // A server that asks questions without reading the answers cannot fill the memory.
+    private const int MostWaiting = 4 * 1024 * 1024;
+
+    private readonly TerminalView _view;
+    private readonly DockPanel _screen;
+    private readonly Parser _parser;
+    private Link? _link;
+    private CancellationTokenSource? _stop;
+    private Trial.Connection? _trial;
+
+    /// <summary>One connection and what waits to be sent to it.</summary>
+    private sealed class Link(SshTerminal terminal)
+    {
+        public SshTerminal Terminal => terminal;
+        public Channel<byte[]> Out { get; } = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
+        public int Waiting;
+        public DispatcherTimer? Resize { get; set; }
+    }
+
+    public SshTab(MainWindow window, Host host) : base(window, host)
+    {
+        _view = new TerminalView(Send) { Typed = Send, MayPaste = MayPaste };
+        _parser = new Parser(_view.Text);
+        var bar = new ScrollBar { Orientation = Orientation.Vertical, AllowAutoHide = false, Focusable = false, SmallChange = 1 };
+        var following = false;
+        _view.Scrolled += () =>
+        {
+            following = true;
+            int history, rows;
+            lock (_view.Gate) (history, rows) = (_view.Text.OtherScreen ? 0 : _view.Text.HistoryCount, _view.Text.Rows);
+            (bar.Maximum, bar.ViewportSize, bar.LargeChange, bar.Value) = (history, rows, rows, history - Math.Min(history, _view.ScrolledBack));
+            bar.IsVisible = history > 0;
+            following = false;
+        };
+        bar.ValueChanged += (_, e) => { if (!following) _view.ScrollTo((int)Math.Round(bar.Maximum - e.NewValue)); };
+        _view.SizeInTextChanged += SizeChanged;
+        DockPanel.SetDock(bar, Dock.Right);
+        _screen = new DockPanel { Children = { bar, _view } };
+        Content.Children.Insert(0, _screen);
+    }
+
+    protected override Control Screen => _screen;
+    public TerminalView View => _view;
+
+    /// <summary>For the self-test: shows output that no server sent.</summary>
+    public void Pretend(string output)
+    {
+        lock (_view.Gate) _parser.Take(Encoding.UTF8.GetBytes(output));
+        ShowScreen();
+        Set(TabState.Connected, "已連線");
+        _view.Redraw();
+    }
+
+    protected override async void ConnectNow()
+    {
+        End();
+        var stop = _stop = new CancellationTokenSource();
+        try { await SignIn(stop.Token); }
+        catch (OperationCanceledException) { /* The tab was closed. */ }
+        catch (SshFailure failure) { ShowFailure(failure); }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Security.Cryptography.CryptographicException)
+        {
+            ShowCard("無法連線", problem.Message, Again());
+            Set(TabState.Ended, "無法連線");
+        }
+    }
+
+    private async Task SignIn(CancellationToken stop)
+    {
+        if (await Credentials() is not { } sign) { NotConnected("沒有送出任何帳號或密碼。"); return; }
+        var (account, saved) = sign;
+        string? passphrase = null;
+        byte[]? password = null;
+        try
+        {
+            var user = account?.User;
+            if (saved && OperatingSystem.IsWindows()) password = Secrets.Open(account!.Secret!, account.Id.ToString());
+            else if (Host.KeyFile is null || user is null)
+            {
+                if (await PasswordWindow.Ask(Window, Host, user, withPassword: Host.KeyFile is null) is not { } typed) { NotConnected("沒有送出任何帳號或密碼。"); return; }
+                (user, password) = (typed.User, typed.Password);
+            }
+            stop.ThrowIfCancellationRequested();
+            ShowCard("連線中", $"{Host.Address}，連接埠 {Host.RealPort}", Look.Button("取消", () => { _stop?.Cancel(); NotConnected("已取消。"); }));
+            Set(TabState.Connecting, "連線中");
+            _trial = Trial.Begin("SSH");
+
+            while (true)
+            {
+                int columns, rows;
+                lock (_view.Gate) (columns, rows) = (_view.Text.Columns, _view.Text.Rows);
+                var settings = new SshSettings
+                {
+                    Host = Host.Address, Port = Host.RealPort, User = user!, Password = password is { Length: > 0 } ? password : null, KeyFile = Host.KeyFile, KeyPassphrase = passphrase,
+                    Columns = columns, Rows = rows,
+                };
+                var keys = new HostKeys(Book.Now.Servers.Select(s => new HostKey(s.Host, s.Port, s.Kind, s.Fingerprint)));
+                HostKey? shown = null;
+                try
+                {
+                    _trial.Asked ??= _trial.Clock.ElapsedMilliseconds;
+                    // The first look at a new server ends before anything secret is sent. The person decides in peace.
+                    var terminal = await Task.Run(() => SshTerminal.Open(settings, keys, key => { shown = key; return false; }, stop), CancellationToken.None);
+                    if (stop.IsCancellationRequested) { terminal.Dispose(); return; }
+                    Begin(terminal);
+                    return;
+                }
+                catch (SshFailure failure) when (failure.Problem == SshProblem.ServerNotAccepted && shown is not null)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    if (!await AcceptServer(shown)) { NotConnected("沒有接受這台主機的身分，也沒有送出密碼。"); return; }
+                    stop.ThrowIfCancellationRequested();
+                }
+                catch (SshFailure failure) when (failure.Problem == SshProblem.KeyFileLocked)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    if (await PasswordWindow.Passphrase(Window, Host, again: passphrase is not null) is not { } typed) { NotConnected("金鑰檔沒有開啟。"); return; }
+                    passphrase = typed;
+                }
+                catch (SshFailure failure) when (failure.Problem == SshProblem.WrongSignIn && saved)
+                {
+                    Window.RefusedPasswords.Add(account!.Id);
+                    throw;
+                }
+            }
+        }
+        finally { if (password is not null) System.Security.Cryptography.CryptographicOperations.ZeroMemory(password); }
+    }
+
+    private async Task<bool> AcceptServer(HostKey key)
+    {
+        var good = await Ask.Show(Window, "第一次連到這台主機", $"請和主機管理員核對指紋，確認沒有連到假的主機。之後指紋不同就會停止連線。", "指紋正確，連線",
+            more: Look.Column(6, Look.Text($"{key.Host}，連接埠 {key.Port}", Look.Quiet), Fingerprint(key)));
+        if (good) Book.Change(i => i with { Servers = [.. i.Servers, new KnownServer(key.Host, key.Port, key.Kind, key.Fingerprint)] });
+        return good;
+    }
+
+    private static SelectableTextBlock Fingerprint(HostKey key) => new() { Text = $"{key.Kind}\nSHA256:{key.Fingerprint}", FontFamily = Look.Fixed, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+
+    private void NotConnected(string text)
+    {
+        ShowCard("尚未連線", text, Again("連線"));
+        Set(TabState.Ended, "尚未連線");
+    }
+
+    private void ShowFailure(SshFailure failure)
+    {
+        var (title, text) = failure.Problem switch
+        {
+            SshProblem.WrongSignIn => ("登入被拒絕", "主機不接受這組帳號、密碼或金鑰。密碼只送出一次，不會自動重試。"),
+            SshProblem.ServerChanged => ("主機身分和上次不同，已停止連線", "可能是主機重灌過，也可能有人冒充這台主機。沒有送出帳號或密碼。請先向主機管理員確認。"),
+            SshProblem.Unreachable => ("主機沒有回應", "可能是主機關機、位址或連接埠不對，或被防火牆擋下。"),
+            SshProblem.NoCommonSecurity => ("主機的加密方式太舊", "這台主機只提供已知有弱點的加密方式，所以沒有連線。請管理員更新主機的 SSH。"),
+            SshProblem.KeyFile => ("金鑰檔無法使用", "找不到金鑰檔，或格式不支援。"),
+            _ => ("無法連線", failure.Message),
+        };
+        if (failure.Problem == SshProblem.ServerChanged) ShowCard(title, text, Look.Button("主機已重灌，重新確認身分", Forget), Again());
+        else ShowCard(title, text, Again());
+        if (_trial is not null) _trial.End = failure.Problem.ToString();
+        Set(TabState.Ended, title);
+    }
+
+    private async void Forget()
+    {
+        if (!await Ask.Show(Window, "忘記這台主機原本的身分？", $"只有在管理員確認 {Host.Address} 已重灌或更換金鑰時才這樣做。下次連線會請您核對新的指紋。", "已向管理員確認", danger: true)) return;
+        Book.Change(i => i with { Servers = [.. i.Servers.Where(s => !(string.Equals(s.Host, Host.Address, StringComparison.OrdinalIgnoreCase) && s.Port == Host.RealPort))] });
+        Connect();
+    }
+
+    // The open connection
+
+    private void Begin(SshTerminal terminal)
+    {
+        var link = _link = new Link(terminal);
+        lock (_view.Gate) _parser.Take("\ec"u8);
+        _trial!.SignedIn = _trial.Clock.ElapsedMilliseconds;
+        ShowScreen();
+        Set(TabState.Connected, "已連線");
+        if (Window.Current == this) TakeKeyboard();
+        new Thread(() => ReadAll(link)) { IsBackground = true, Name = "SSH output" }.Start();
+        _ = Task.Run(() => WriteAll(link));
+        // The window can have changed its size while the sign-in was going on.
+        SizeChanged();
+    }
+
+    private void ReadAll(Link link)
+    {
+        var buffer = new byte[32 * 1024];
+        try
+        {
+            while (link.Terminal.Read(buffer) is > 0 and var count)
+            {
+                lock (_view.Gate) _parser.Take(buffer.AsSpan(0, count));
+                _view.Redraw();
+            }
+        }
+        catch (Exception problem) when (problem is not OutOfMemoryException) { /* However it ended, it is over. */ }
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!ReferenceEquals(link, _link)) return;
+            End();
+            // What the terminal showed last stays readable until the person signs in again.
+            lock (_view.Gate) _parser.Take("\r\n\e[0;7m 連線已結束，按 Enter 重新連線 \e[0m"u8);
+            _view.Redraw();
+            Set(TabState.Ended, "連線已結束");
+        });
+    }
+
+    private static async Task WriteAll(Link link)
+    {
+        try
+        {
+            await foreach (var bytes in link.Out.Reader.ReadAllAsync().ConfigureAwait(false))
+            {
+                Interlocked.Add(ref link.Waiting, -bytes.Length);
+                link.Terminal.Write(bytes);
+            }
+        }
+        catch (Exception problem) when (problem is not OutOfMemoryException) { /* The reader says that the connection is gone. */ }
+    }
+
+    private void Send(string text)
+    {
+        if (_link is not { } link)
+        {
+            if (text == "\r" && State == TabState.Ended) Connect();
+            return;
+        }
+        var bytes = Encoding.UTF8.GetBytes(text);
+        if (Interlocked.Add(ref link.Waiting, bytes.Length) > MostWaiting) { Interlocked.Add(ref link.Waiting, -bytes.Length); return; }
+        link.Out.Writer.TryWrite(bytes);
+    }
+
+    private Task<bool> MayPaste(string text, bool bracketed)
+    {
+        var production = Book.Now.PlaceOf(Host) == Place.Production;
+        if (bracketed && !production) return Task.FromResult(true);
+        var lines = Paste.Lines(text);
+        var preview = new SelectableTextBlock { Text = string.Join('\n', Paste.Prepare(text, false).Split('\r').Take(8)), FontFamily = Look.Fixed, MaxHeight = 170 };
+        return Ask.Show(Window, $"貼上 {lines} 行到「{Host.Name}」？", production ? "這是正式環境。每一行都可能立刻執行。" : "每一行都可能立刻執行。", "貼上", danger: production, more: preview);
+    }
+
+    /// <summary>While a window edge is dragged the server hears only about the last size.</summary>
+    private void SizeChanged()
+    {
+        if (_link is not { } link) return;
+        link.Resize ??= new DispatcherTimer(TimeSpan.FromMilliseconds(120), DispatcherPriority.Normal, (timer, _) =>
+        {
+            ((DispatcherTimer)timer!).Stop();
+            int columns, rows;
+            lock (_view.Gate) (columns, rows) = (_view.Text.Columns, _view.Text.Rows);
+            Task.Run(() =>
+            {
+                try { link.Terminal.Resize(columns, rows); }
+                catch (Exception problem) when (problem is not OutOfMemoryException) { /* The connection has just ended. */ }
+            });
+        });
+        link.Resize.Stop();
+        link.Resize.Start();
+    }
+
+    public override void TakeKeyboard() => _view.Focus();
+
+    private void End()
+    {
+        _stop?.Cancel();
+        if (_link is not { } link) return;
+        _link = null;
+        link.Resize?.Stop();
+        link.Out.Writer.TryComplete();
+        // Saying goodbye can take a while when the server is gone.
+        Task.Run(link.Terminal.Dispose);
+    }
+
+    public override void Close() => End();
+}

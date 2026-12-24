@@ -1,0 +1,162 @@
+using System.Runtime.Versioning;
+using Avalonia.Controls;
+using FastRemote.Core;
+using FastRemote.Rdp;
+
+namespace FastRemote.App;
+
+[SupportedOSPlatform("windows")]
+internal sealed class RdpTab : Tab
+{
+    private readonly RemoteView _view = new();
+    private RdpProcess? _process;
+    private ConnectionSettings? _next;
+    private Trial.Connection? _trial;
+    private Guid? _account;
+    private bool _savedPassword, _wanted, _wasIn;
+
+    public RdpTab(MainWindow window, Host host) : base(window, host)
+    {
+        Content.Children.Insert(0, _view);
+        _view.Made += Start;
+        _view.Sized += Place;
+        _view.GotKeyboard += () => _process?.Send("focus");
+    }
+
+    protected override Control Screen => _view;
+
+    protected override async void ConnectNow()
+    {
+        try
+        {
+            EndProcess();
+            if (await Credentials() is not { } sign)
+            {
+                ShowCard("尚未連線", "沒有送出任何帳號或密碼。", Again("連線"));
+                Set(TabState.Ended, "尚未連線");
+                return;
+            }
+            var (account, saved) = sign;
+            (_account, _savedPassword, _wasIn) = (account?.Id, saved, false);
+            _next = new ConnectionSettings
+            {
+                Host = Host.Address, Port = Host.RealPort, User = account?.User ?? "", Domain = account?.Domain ?? "",
+                AccountId = account?.Id.ToString() ?? "", ProtectedPassword = saved ? account!.Secret : null,
+            };
+            _trial = Trial.Begin("RDP");
+            _wanted = true;
+            Set(TabState.Connecting, "連線中");
+            ShowScreen();
+            Start();
+        }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception) { Fail(problem.Message); }
+    }
+
+    private void Fail(string text)
+    {
+        ShowCard("無法連線", text, Again());
+        Set(TabState.Ended, "無法連線");
+    }
+
+    /// <summary>Starts when there is both a place for the picture and something to connect to, whichever comes last.</summary>
+    private void Start()
+    {
+        if (!_wanted || _view.Window == 0 || _process is not null || _next is not { } settings) return;
+        _wanted = false;
+        try
+        {
+            var (width, height) = _view.Size;
+            RdpProcess? mine = null;
+            mine = new RdpProcess(new SessionCommand("open") { Parent = _view.Window, Width = Math.Max(width, 200), Height = Math.Max(height, 200) },
+                report => { if (ReferenceEquals(mine, _process)) Happened(report); });
+            _process = mine;
+            _trial!.ProcessId = mine.Id;
+            mine.Send(new SessionCommand("connect") { Settings = settings });
+            // The encrypted password is not needed here any more.
+            _next = null;
+        }
+        catch (Exception problem) when (problem is System.ComponentModel.Win32Exception or InvalidOperationException) { Fail(problem.Message); }
+    }
+
+    private void Place()
+    {
+        var (width, height) = _view.Size;
+        // A window that is made small, or hidden, does not change the size of the remote desktop.
+        if (width >= 50 && height >= 50) _process?.Send(new SessionCommand("move") { Width = width, Height = height });
+    }
+
+    private void Happened(SessionEvent report)
+    {
+        switch (report.Kind)
+        {
+            case "ready": Trial.RdpVersion = report.Text ?? ""; Place(); break;
+            case "asked": _trial!.Asked = _trial.Clock.ElapsedMilliseconds; break;
+            case "signed in":
+                _wasIn = true;
+                _trial!.SignedIn = _trial.Clock.ElapsedMilliseconds;
+                Set(TabState.Connected, "已連線");
+                if (Window.Current == this) TakeKeyboard();
+                break;
+            case "dialog shown": Set(State, "請看 Windows 的提示"); break;
+            case "dialog closed": Set(State, State == TabState.Connected ? "已連線" : "連線中"); break;
+            case "shortcut": Window.Shortcut(report.Code, report.Extended != 0); break;
+            case "disconnected":
+                EndProcess();
+                var (title, text, wrongPassword) = RdpReasons.Explain(report.Code, report.Extended, _wasIn, _savedPassword);
+                if (wrongPassword && _savedPassword && _account is { } account) Window.RefusedPasswords.Add(account);
+                _trial!.End = $"{report.Code}/{report.Extended}";
+                ShowCard(title, text, Again());
+                Set(TabState.Ended, title);
+                break;
+            case "problem" or "fatal":
+                EndProcess();
+                _trial!.End = report.Kind;
+                Fail($"Windows 的遠端桌面元件回報錯誤（{report.Code}）。{report.Text}");
+                break;
+            case "ended":
+                EndProcess();
+                _trial!.End = "程序中止";
+                ShowCard("這條連線停止運作", "其他連線不受影響。遠端主機上的工作通常還在，重新連線就會看到。", Again());
+                Set(TabState.Ended, "停止運作");
+                break;
+        }
+    }
+
+    public override void TakeKeyboard() => _process?.Send("focus");
+
+    /// <summary>For the self-test.</summary>
+    public void Send(SessionCommand command) => _process?.Send(command);
+
+    private void EndProcess()
+    {
+        _process?.Dispose();
+        _process = null;
+    }
+
+    public override void Close() => EndProcess();
+}
+
+/// <summary>Says in words why a connection ended. The numbers are from Microsoft's page about ExtendedDisconnectReasonCode and OnDisconnected.</summary>
+internal static class RdpReasons
+{
+    public static (string Title, string Text, bool WrongPassword) Explain(int code, int extended, bool wasIn, bool saved) => (code, extended) switch
+    {
+        (2055, _) => ("登入被拒絕", saved ? "主機不接受這組帳號或密碼。密碼只送出一次，不會自動重試。" : "主機不接受這組帳號或密碼。", true),
+        (2567, _) => ("登入被拒絕", "主機上沒有這個帳號。", true),
+        (2823, _) => ("登入被拒絕", "這個帳號已停用。", false),
+        (3335, _) => ("登入被拒絕", "這個帳號目前被鎖定。請等鎖定時間過後，或請管理員解鎖。", true),
+        (3591 or 3079, _) => ("登入被拒絕", "這個帳號已過期，或不能在這個時間登入。", false),
+        (3847 or 4615, _) => ("密碼已過期", "主機要求先更改密碼。", true),
+        (260 or 520, _) => ("找不到主機", "這個名稱查不到位址。請確認主機位址。", false),
+        (264 or 516 or 1796, _) => ("主機沒有回應", "可能是主機關機、位址或連接埠不對，或被防火牆擋下。", false),
+        (_, 5) => ("連線被其他人接手", "同一個帳號從別的電腦連上了這台主機。", false),
+        (_, 6) => ("主機資源不足", "遠端主機的記憶體不足。", false),
+        (_, 7 or 2) => ("已由管理員中斷", "遠端主機的管理工具中斷了這條連線。", false),
+        (_, 3) => ("閒置太久", "遠端主機因為閒置而中斷。", false),
+        (_, 4) => ("登入時間超過限制", "遠端主機中斷了這條連線。", false),
+        (_, 11 or 12) => ("已登出", "遠端主機上的工作階段已結束。", false),
+        (1 or 2 or 3, _) when wasIn => ("連線已結束", "連線正常結束。", false),
+        (2308 or 2822 or 3080, _) => ("連線中斷", "網路中斷，或主機正在重新開機。", false),
+        _ => (wasIn ? "連線中斷" : "無法連線", $"Windows 回報的代碼是 {code}／{extended}。", false),
+    };
+}

@@ -57,7 +57,7 @@ public static unsafe class SessionHost
         {
             if (message.Id is Win32.WM_KEYDOWN or Win32.WM_SYSKEYDOWN && IsReserved((int)message.W))
             {
-                Report("shortcut", code: (int)message.W);
+                Report("shortcut", (int)message.W, Win32.GetKeyState(0x10) < 0 ? 1 : 0);
                 continue;
             }
             Win32.TranslateMessage(&message);
@@ -107,7 +107,7 @@ public static unsafe class SessionHost
             case "exit": Win32.DestroyWindow(_window); break;
             // To see what the main window does when a connection stops answering or crashes.
             case "hang" when _forTests: Thread.Sleep(command.Width); break;
-            case "crash" when _forTests: *(int*)8 = 1; break;
+            case "crash" when _forTests: *(int*)0x1234567890 = 1; break;
         }
     }
 

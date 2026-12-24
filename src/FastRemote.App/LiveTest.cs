@@ -1,0 +1,154 @@
+using System.Diagnostics;
+using System.Runtime.Versioning;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Interactivity;
+using Avalonia.VisualTree;
+using FastRemote.Core;
+using FastRemote.Rdp;
+
+namespace FastRemote.App;
+
+/// <summary>
+/// The part of the self-test that connects for real, to the computer it runs on. It says on its output how far it is, and
+/// the program that started it takes pictures of the screen and presses keys.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal static class LiveTest
+{
+    public static async Task Run(MainWindow window, string address, List<string> problems, IClassicDesktopStyleApplicationLifetime desktop)
+    {
+        RdpProcess.ForTests = true;
+        var user = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_USER") ?? "";
+        var password = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? "";
+        Account Make(Protocol protocol, string domain, string secret)
+        {
+            var id = Guid.NewGuid();
+            return new Account { Id = id, Name = $"測試 {protocol}", User = user, Domain = domain, Protocol = protocol, Secret = Secrets.Protect(secret, id.ToString()) };
+        }
+        var (rdp, ssh, wrong) = (Make(Protocol.Rdp, Environment.MachineName, password), Make(Protocol.Ssh, "", password), Make(Protocol.Rdp, Environment.MachineName, "wrong" + Guid.NewGuid()));
+        Host desk = new() { Id = Guid.NewGuid(), Name = "這台電腦", Address = address, Account = rdp.Id, Group = window.Book.Now.Groups[1].Id }, shell = desk with { Id = Guid.NewGuid(), Name = "這台電腦 SSH", Protocol = Protocol.Ssh, Account = ssh.Id },
+            refused = desk with { Id = Guid.NewGuid(), Name = "密碼錯誤", Account = wrong.Id };
+        window.Book.Change(i => i with { Accounts = [.. i.Accounts, rdp, ssh, wrong], Hosts = [desk, shell, refused, .. i.Hosts] });
+
+        // The password only goes out after the person has seen where to.
+        window.Open(desk);
+        await Press("送出並連線");
+        var remote = (RdpTab)window.Current!;
+        await Until(90, () => remote.State != TabState.Connecting, "The remote desktop does not sign in.");
+        Require(remote.State == TabState.Connected, $"The remote desktop ended with: {remote.Detail}.");
+        await Task.Delay(4000);
+        await Stage("remote-desktop");
+
+        await Stage("press-search");
+        await Until(5, () => window.SearchBox.IsVisible, "Ctrl+Shift+K in the remote desktop does not open the search.");
+        await Stage("search-over-remote");
+        window.SearchBox.Hide();
+        window.Activate();
+
+        window.Open(shell);
+        await Press("送出並連線");
+        await Press("指紋正確，連線");
+        var terminal = (SshTab)window.Current!;
+        await Until(30, () => terminal.State != TabState.Connecting, "SSH does not sign in.");
+        Require(terminal.State == TabState.Connected, $"SSH ended with: {terminal.Detail}.");
+        await Task.Delay(1500);
+        terminal.View.Typed!("echo fast-%USERNAME%-remote\r");
+        await Until(10, () => Shown(terminal).Contains($"fast-{user}-remote", StringComparison.OrdinalIgnoreCase), "The shell does not answer.");
+        await Stage("ssh");
+        Require(window.Book.Now.Servers.Any(s => s.Host == address), "The accepted server is not in the list.");
+
+        for (var i = 0; i < 20; i++) { window.Select(i % 2 == 0 ? remote : terminal); await Task.Delay(50); }
+        window.Select(remote);
+        await Task.Delay(500);
+        Require(remote.State == TabState.Connected, "Switching ended the connection.");
+
+        // A connection that has the keyboard and stops answering.
+        Trial.LongestStop = 0;
+        remote.Send(new SessionCommand("hang") { Width = 60000 });
+        await Task.Delay(300);
+        window.Select(terminal);
+        window.Select(remote);
+        await Until(20, () => Trial.Released > 0, "", required: false);
+        await Task.Delay(3000);
+        Console.WriteLine($"fact the window stood still for {Trial.LongestStop:0} ms while a connection hung, released {Trial.Released}");
+        Require(Trial.LongestStop < 3500, "The window stood still for too long.");
+        Require(terminal.State == TabState.Connected, "The other connection went down.");
+        await Stage("after-hang");
+
+        remote.Connect();
+        await Until(60, () => remote.State == TabState.Connected, "The remote desktop does not come back.");
+        await Task.Delay(1000);
+        Trial.LongestStop = 0;
+        remote.Send(new SessionCommand("crash"));
+        await Until(20, () => remote.State == TabState.Ended, "The crash was not noticed.");
+        Console.WriteLine($"fact the window stood still for {Trial.LongestStop:0} ms when a connection crashed");
+        await Stage("after-crash");
+
+        window.Open(refused);
+        await Press("送出並連線");
+        await Until(30, () => window.Current!.State == TabState.Ended, "The wrong password is not reported.");
+        Require(window.RefusedPasswords.Contains(wrong.Id), "The refused password would be used again.");
+        await Stage("wrong-password");
+        window.Current!.Connect();
+        await Until(5, () => desktop.Windows.Any(w => w is AccountWindow), "The refused password does not open the account.");
+        foreach (var open in desktop.Windows.OfType<AccountWindow>().ToArray()) open.Close();
+        await Task.Delay(300);
+        await new TrialWindowOnce(window).Show(() => Stage("trial-live"));
+
+        void Require(bool good, string otherwise) { if (!good) problems.Add(otherwise); }
+
+        async Task Until(double seconds, Func<bool> done, string otherwise, bool required = true)
+        {
+            var time = Stopwatch.StartNew();
+            while (!done())
+            {
+                if (time.Elapsed.TotalSeconds > seconds)
+                {
+                    if (!required) return;
+                    await Stage("failed");
+                    throw new TimeoutException(otherwise);
+                }
+                await Task.Delay(50);
+            }
+        }
+
+        async Task Press(string text)
+        {
+            Button? Find() => desktop.Windows.OfType<SmallWindow>().SelectMany(w => w.GetVisualDescendants()).OfType<Button>().FirstOrDefault(b => b.Content as string == text);
+            await Until(20, () => Find() is not null, $"There is no button {text}.");
+            await Task.Delay(300);
+            if (text.StartsWith("指紋", StringComparison.Ordinal)) await Stage("first-time");
+            Find()!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+
+        static async Task Stage(string name)
+        {
+            await Task.Delay(300);
+            Console.WriteLine($"stage {name}");
+            await Task.Run(Console.ReadLine);
+        }
+
+        static string Shown(SshTab tab)
+        {
+            var text = new System.Text.StringBuilder();
+            lock (tab.View.Gate)
+                for (var row = 0; row < tab.View.Text.Rows; row++)
+                    foreach (var cell in tab.View.Text.Line(row))
+                        if (cell.Text > 0) text.Append(char.ConvertFromUtf32(cell.Text));
+            return text.ToString();
+        }
+    }
+
+    private sealed class TrialWindowOnce(MainWindow owner)
+    {
+        public async Task Show(Func<Task> look)
+        {
+            var window = new TrialWindow();
+            window.Show(owner);
+            await Task.Delay(400);
+            await look();
+            window.Close();
+        }
+    }
+}

@@ -1,0 +1,306 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using FastRemote.Core;
+
+namespace FastRemote.App;
+
+internal sealed partial class MainWindow : Window
+{
+    private readonly StackPanel _heads = new() { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Bottom };
+    private readonly Panel _contents = new() { Background = Look.Panel };
+    private readonly StackPanel _status = new() { Orientation = Orientation.Horizontal, Spacing = 18 };
+    private readonly TextBlock _sharing = Look.Text("", Look.Quiet, 12);
+    private readonly Border _banner = new() { Background = Look.DangerPaper, Padding = new Thickness(14, 8), IsVisible = false };
+    private readonly Control _empty;
+    private readonly Sidebar _sidebar;
+    private readonly SearchWindow _search;
+    private readonly List<Tab> _tabs = [];
+    private bool _closing, _frameClicked;
+
+    public MainWindow(HostBook book)
+    {
+        Book = book;
+        (Title, Width, Height, MinWidth, MinHeight, WindowStartupLocation) = ("FastRemote", 1280, 800, 760, 480, WindowStartupLocation.CenterScreen);
+        Background = Look.Frame;
+        _search = new SearchWindow(this);
+        _sidebar = new Sidebar(this);
+        _empty = Look.Column(6, Look.Text("選一台主機開始", size: 17, weight: FontWeight.SemiBold), Look.Paragraph("按 Ctrl+K 輸入名稱、位址或群組的一部分，再按 Enter。", Look.Quiet));
+        (_empty.HorizontalAlignment, _empty.VerticalAlignment) = (HorizontalAlignment.Center, VerticalAlignment.Center);
+        _contents.Children.Add(_empty);
+
+        var top = new ScrollViewer { Content = _heads, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Height = 40, Margin = new Thickness(8, 0) };
+        var foot = new Border { Background = Look.Panel, BorderBrush = Look.Line, BorderThickness = new Thickness(0, 1, 0, 0), Height = 27, Padding = new Thickness(14, 0), Child = new DockPanel { Children = { _sharing, _status } } };
+        DockPanel.SetDock(_sharing, Dock.Right);
+        var middle = new DockPanel { Children = { _banner, _contents } };
+        DockPanel.SetDock(_banner, Dock.Top);
+        Place(top, 0, 1);
+        Place(_sidebar, 0, 0, rows: 2);
+        Place(middle, 1, 1);
+        Place(foot, 2, 0, columns: 2);
+        Content = new Grid { ColumnDefinitions = [new ColumnDefinition(252, GridUnitType.Pixel), new ColumnDefinition(1, GridUnitType.Star)], RowDefinitions = [new RowDefinition(GridLength.Auto), new RowDefinition(1, GridUnitType.Star), new RowDefinition(GridLength.Auto)], Children = { top, _sidebar, middle, foot } };
+
+        book.Changed += () => { ShowBanner(); ShowStatus(); };
+        ShowBanner();
+        ShowStatus();
+        AddHandler(KeyDownEvent, Keys, RoutingStrategies.Tunnel);
+        // A click on the frame takes the keyboard away from the remote screen, which is a window of another process.
+        AddHandler(PointerPressedEvent, (_, _) => { _frameClicked = true; TakeKeyboardBack(); }, RoutingStrategies.Tunnel);
+        Activated += (_, _) =>
+        {
+            _frameClicked = false;
+            Dispatcher.UIThread.Post(() => { if (!_frameClicked && IsActive && Current is { State: TabState.Connected } tab) tab.TakeKeyboard(); }, DispatcherPriority.Background);
+        };
+        Opened += (_, _) => Dispatcher.UIThread.Post(() => Trial.SearchableAfter ??= Trial.SinceStart, DispatcherPriority.Background);
+
+        static void Place(Control control, int row, int column, int rows = 1, int columns = 1)
+        {
+            Grid.SetRow(control, row);
+            Grid.SetColumn(control, column);
+            Grid.SetRowSpan(control, rows);
+            Grid.SetColumnSpan(control, columns);
+        }
+    }
+
+    public HostBook Book { get; }
+    public Tab? Current { get; private set; }
+    public IReadOnlyList<Tab> Tabs => _tabs;
+    public SearchWindow SearchBox => _search;
+    /// <summary>Accounts whose saved password a server has refused. They are not used again until the person has looked.</summary>
+    public HashSet<Guid> RefusedPasswords { get; } = [];
+    public event Action? TabsChanged;
+
+    public Tab? TabOf(Host host) => _tabs.FirstOrDefault(t => t.Host.Id == host.Id);
+
+    /// <summary>Goes to the open connection of this host, or opens one.</summary>
+    public void Open(Host host)
+    {
+        if (TabOf(host) is { } open) { Select(open); return; }
+        var tab = Make(host);
+        Add(tab);
+        tab.Connect();
+    }
+
+    private Tab Make(Host host) => host.Protocol switch
+    {
+        Protocol.Ssh => new SshTab(this, host),
+        Protocol.Rdp when OperatingSystem.IsWindows() => new RdpTab(this, host),
+        _ => new LaterTab(this, host),
+    };
+
+    public void Add(Tab tab)
+    {
+        _tabs.Add(tab);
+        _contents.Children.Add(tab.Content);
+        tab.Changed += ShowTabs;
+        Select(tab);
+    }
+
+    public void Select(Tab tab)
+    {
+        var clock = Stopwatch.StartNew();
+        var isSwitch = Current is not null && Current != tab && tab.State == TabState.Connected;
+        Current = tab;
+        foreach (var other in _tabs) other.Content.IsVisible = other == tab;
+        ShowTabs();
+        if (tab.State == TabState.Connected) tab.TakeKeyboard();
+        if (isSwitch) Dispatcher.UIThread.Post(() => Trial.Note(Trial.Switches, clock.Elapsed.TotalMilliseconds), DispatcherPriority.Background);
+    }
+
+    public void Close(Tab tab)
+    {
+        var at = _tabs.IndexOf(tab);
+        if (at < 0) return;
+        tab.Changed -= ShowTabs;
+        tab.Close();
+        _tabs.RemoveAt(at);
+        _contents.Children.Remove(tab.Content);
+        if (Current == tab)
+        {
+            Current = null;
+            if (_tabs.Count > 0) { Select(_tabs[Math.Min(at, _tabs.Count - 1)]); return; }
+        }
+        ShowTabs();
+    }
+
+    private void ShowTabs()
+    {
+        _empty.IsVisible = Current is null;
+        _heads.Children.Clear();
+        foreach (var tab in _tabs) _heads.Children.Add(Head(tab));
+        ShowStatus();
+        TabsChanged?.Invoke();
+    }
+
+    private Control Head(Tab tab)
+    {
+        var place = Book.Now.PlaceOf(tab.Host);
+        var current = tab == Current;
+        var name = Look.Text(tab.Host.Name, current ? Look.Ink : Look.Quiet, weight: current ? FontWeight.SemiBold : FontWeight.Normal);
+        name.MaxWidth = 170;
+        var close = Look.IconButton(Look.CloseIcon, $"關閉 {tab.Host.Name}", () => Close(tab));
+        (close.Height, close.Padding, close.Opacity) = (22, new Thickness(3, 0), 0.7);
+        var square = Look.Square(place);
+        square.Opacity = tab.State == TabState.Connected ? 1 : 0.45;
+        var head = new Border
+        {
+            Background = current ? Look.Panel : Brushes.Transparent, BorderBrush = current ? Look.Of(place) : Brushes.Transparent, BorderThickness = new Thickness(0, 3, 0, 0),
+            CornerRadius = new CornerRadius(5, 5, 0, 0), Height = 35, Padding = new Thickness(12, 0, 5, 0), Child = Look.Row(8, square, name, close),
+        };
+        ToolTip.SetTip(head, $"{Book.Now.PathOf(tab.Host)}\n{tab.Host.Address}　{tab.Detail}".Trim());
+        head.PointerPressed += (_, e) =>
+        {
+            var button = e.GetCurrentPoint(head).Properties;
+            if (button.IsMiddleButtonPressed) Close(tab);
+            else if (button.IsLeftButtonPressed) Select(tab);
+        };
+        return head;
+    }
+
+    private void ShowStatus()
+    {
+        _status.Children.Clear();
+        _status.Children.Add(Look.Text($"已連線 {_tabs.Count(t => t.State == TabState.Connected)} 台", Look.Quiet, 12));
+        _sharing.Text = Current?.Host.Protocol == Protocol.Rdp ? "剪貼簿：開　　磁碟分享：關" : "";
+        if (Current is not { } tab) return;
+        var place = Book.Now.PlaceOf(tab.Host);
+        if (place != Place.None) _status.Children.Add(Look.Text(Look.Name(place), Look.Of(place), 12, FontWeight.SemiBold));
+        _status.Children.Add(Look.Text($"{tab.Host.Name}　{tab.Host.Address}", Look.Quiet, 12));
+        _status.Children.Add(Look.Text(tab.Detail, Look.Quiet, 12));
+    }
+
+    private void ShowBanner()
+    {
+        var text = Book.Problem ?? (Book.Trust == Trust.Changed ? "主機清單被其他程式改過。為了安全，已清除儲存的密碼與 SSH 主機身分，請先確認主機位址再重新輸入。" : null);
+        _banner.IsVisible = text is not null;
+        if (text is not null) _banner.Child = Look.Paragraph(text, Look.Danger);
+    }
+
+    // Keyboard
+
+    public void Find(string start = "") => _search.Open(start);
+
+    /// <summary>A shortcut that somebody pressed in a remote desktop.</summary>
+    public void Shortcut(int key, bool shift)
+    {
+        const int tab = 0x09, k = 0x4B;
+        if (key == k) Find();
+        else if (key == tab) Next(shift ? -1 : 1);
+    }
+
+    private void Next(int step)
+    {
+        if (_tabs.Count > 1 && Current is { } current) Select(_tabs[(_tabs.IndexOf(current) + step + _tabs.Count) % _tabs.Count]);
+    }
+
+    private void Keys(object? sender, KeyEventArgs e)
+    {
+        var (control, shift) = (e.KeyModifiers.HasFlag(KeyModifiers.Control), e.KeyModifiers.HasFlag(KeyModifiers.Shift));
+        if (!control || e.KeyModifiers.HasFlag(KeyModifiers.Alt)) return;
+        e.Handled = true;
+        switch (e.Key)
+        {
+            // Ctrl+K alone means something in a shell.
+            case Key.K when shift || FocusManager?.GetFocusedElement() is not TerminalView: Find(); break;
+            case Key.Tab: Next(shift ? -1 : 1); break;
+            case Key.W when shift && Current is { } tab: Close(tab); break;
+            default: e.Handled = false; break;
+        }
+    }
+
+    private void TakeKeyboardBack()
+    {
+        if (OperatingSystem.IsWindows() && TryGetPlatformHandle() is { } handle) SetFocus(handle.Handle);
+    }
+
+    public void ComeForward()
+    {
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    protected override async void OnClosing(WindowClosingEventArgs e)
+    {
+        base.OnClosing(e);
+        var open = _tabs.Count(t => t.State == TabState.Connected);
+        if (!_closing && open > 0 && e.CloseReason != WindowCloseReason.OSShutdown)
+        {
+            e.Cancel = true;
+            if (!await Ask.Show(this, $"關閉並中斷 {open} 條連線？", "遠端桌面上開著的程式會留在主機上。SSH 裡正在執行的指令可能會停止。", "關閉")) return;
+            _closing = true;
+            Close();
+            return;
+        }
+        foreach (var tab in _tabs) tab.Close();
+    }
+
+    // Commands of the list
+
+    public async Task<bool> EditAccount(Account account, string reason)
+    {
+        var window = new AccountWindow(this, account, account.Protocol, reason);
+        await window.ShowDialog(this);
+        return window.Saved is not null;
+    }
+
+    public Task Edit(Host? host, Guid? inGroup = null) => new HostWindow(this, host, inGroup).ShowDialog(this);
+    public Task Edit(Group? group, Guid? parent = null) => new GroupWindow(this, group, parent).ShowDialog(this);
+    public Task ShowAccounts() => new AccountsWindow(this).ShowDialog(this);
+    public Task ShowTrial() => new TrialWindow().ShowDialog(this);
+
+    public async Task Remove(Host host)
+    {
+        if (await Ask.Show(this, $"刪除「{host.Name}」？", "只從清單移除，不影響主機本身。", "刪除", danger: true)) await Change(() => Book.Remove(host));
+    }
+
+    public async Task Remove(Group group)
+    {
+        if (await Ask.Show(this, $"刪除群組「{group.Name}」？", "底下的主機與群組會移到上一層，不會刪除。", "刪除", danger: true)) await Change(() => Book.Remove(group));
+    }
+
+    public async Task Change(Action change)
+    {
+        try { change(); }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { await Ask.Tell(this, "無法儲存主機清單", problem.Message); }
+    }
+
+    public async Task ImportHosts()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "匯入主機", AllowMultiple = true, FileTypeFilter = [new FilePickerFileType("CSV 或 .rdp") { Patterns = ["*.csv", "*.txt", "*.rdp"] }],
+        });
+        if (files.Count == 0) return;
+        var next = Book.Now;
+        var (added, known, unreadable) = (0, 0, 0);
+        try
+        {
+            foreach (var file in files)
+            {
+                await using var stream = await file.OpenReadAsync();
+                using var bytes = new MemoryStream();
+                var part = new byte[81920];
+                while (await stream.ReadAsync(part) is > 0 and var count)
+                {
+                    if (bytes.Length + count > 20 * 1024 * 1024) throw new IOException("檔案太大。");
+                    bytes.Write(part, 0, count);
+                }
+                var result = Import.Add(next, file.Name, bytes.ToArray());
+                next = result.Inventory;
+                (added, known, unreadable) = (added + result.Added, known + result.Known, unreadable + result.Unreadable);
+            }
+        }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { await Ask.Tell(this, "無法讀取檔案", problem.Message); return; }
+        await Change(() => { if (added > 0) Book.Change(_ => next); });
+        await Ask.Tell(this, $"匯入了 {added} 台主機", $"{(known > 0 ? $"{known} 台已經在清單中，沒有變更。" : "")}{(unreadable > 0 ? $"{unreadable} 筆讀不出位址或連線方式，已略過。" : "")}密碼不會匯入。第一次連線時會請您確認位址與帳號。");
+    }
+
+    [LibraryImport("user32")] private static partial nint SetFocus(nint window);
+}

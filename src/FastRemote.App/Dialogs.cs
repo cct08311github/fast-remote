@@ -1,0 +1,351 @@
+using System.Runtime.InteropServices;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using FastRemote.Core;
+
+namespace FastRemote.App;
+
+/// <summary>A small window with a title, something in it, and buttons. Escape closes it without doing anything.</summary>
+internal abstract class SmallWindow : Window
+{
+    protected TextBlock Problem { get; } = new() { Foreground = Look.Danger, TextWrapping = TextWrapping.Wrap, IsVisible = false };
+
+    protected void Fill(string title, double width, Control body, params Button[] buttons)
+    {
+        (Title, Width, SizeToContent, CanResize, ShowInTaskbar, WindowStartupLocation) = (title, width, SizeToContent.Height, false, false, WindowStartupLocation.CenterOwner);
+        CanMinimize = CanMaximize = false;
+        var row = Look.Row(8, buttons);
+        row.HorizontalAlignment = HorizontalAlignment.Right;
+        Content = new Border { Padding = new Thickness(24, 20), Child = Look.Column(14, body, Problem, row) };
+        KeyDown += (_, e) => { if (e.Key == Key.Escape && !e.Handled) Close(); };
+    }
+
+    protected void Say(string problem) => (Problem.Text, Problem.IsVisible) = (problem, true);
+
+    /// <summary>Runs a change of the hosts, and says so when the file cannot be written.</summary>
+    protected bool Try(Action change)
+    {
+        try { change(); return true; }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { Say("無法儲存：" + problem.Message); return false; }
+    }
+
+    protected static Control Field(string name, Control input, string? hint = null)
+    {
+        Avalonia.Automation.AutomationProperties.SetName(input, name);
+        var label = Look.Text(name, Look.Quiet, 12);
+        label.HorizontalAlignment = HorizontalAlignment.Left;
+        input.HorizontalAlignment = HorizontalAlignment.Stretch;
+        var column = Look.Column(4, label, input);
+        if (hint is not null) column.Children.Add(new TextBlock { Text = hint, Foreground = Look.Quiet, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+        return column;
+    }
+
+    protected static Control Beside(params (Control Control, double Share)[] parts)
+    {
+        var grid = new Grid { ColumnSpacing = 12 };
+        foreach (var (control, share) in parts)
+        {
+            Grid.SetColumn(control, grid.ColumnDefinitions.Count);
+            grid.ColumnDefinitions.Add(new ColumnDefinition(share, GridUnitType.Star));
+            grid.Children.Add(control);
+        }
+        return grid;
+    }
+
+    protected static ComboBox Choice<T>(IReadOnlyList<(string Name, T Value)> options, T now) => new()
+    {
+        ItemsSource = options.Select(o => o.Name).ToArray(), SelectedIndex = Math.Max(0, options.ToList().FindIndex(o => EqualityComparer<T>.Default.Equals(o.Value, now))),
+    };
+}
+
+internal sealed class Ask : SmallWindow
+{
+    private bool _yes;
+
+    /// <summary>True only when the person presses the button. For something dangerous Enter does nothing by itself.</summary>
+    public static async Task<bool> Show(Window owner, string title, string text, string yes, bool danger = false, Control? more = null, bool canRefuse = true)
+    {
+        var window = new Ask();
+        var body = Look.Column(10, new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap }, Look.Paragraph(text, Look.Quiet));
+        if (more is not null) body.Children.Add(more);
+        var good = Look.Button(yes, () => { window._yes = true; window.Close(); }, danger ? "danger" : "primary");
+        var no = Look.Button("取消", window.Close);
+        window.Fill("FastRemote", 460, body, canRefuse ? [no, good] : [good]);
+        window.Opened += (_, _) => (danger ? no : good).Focus();
+        await window.ShowDialog(owner);
+        return window._yes;
+    }
+
+    public static Task Tell(Window owner, string title, string text) => Show(owner, title, text, "知道了", canRefuse: false);
+}
+
+/// <summary>A box for a password. It cannot be copied out of the box, and does not go into the undo list or a saved text.</summary>
+internal static class PasswordBox
+{
+    public static TextBox Make() => new() { PasswordChar = '●', RevealPassword = false, IsUndoEnabled = false, MaxLength = 1024 };
+
+    public static byte[] Utf8(TextBox box) => System.Text.Encoding.UTF8.GetBytes(box.Text ?? "");
+}
+
+/// <summary>Asks for what is needed to sign in once. Nothing here is kept.</summary>
+internal sealed class PasswordWindow : SmallWindow
+{
+    private (string User, byte[] Password)? _typed;
+
+    public static async Task<(string User, byte[] Password)?> Ask(Window owner, Host host, string? user, bool withPassword)
+    {
+        var window = new PasswordWindow();
+        var name = new TextBox { Text = user ?? "", MaxLength = 200 };
+        var password = PasswordBox.Make();
+        var good = Look.Button("連線", () =>
+        {
+            if (name.Text?.Trim() is not { Length: > 0 } typed) { window.Say("請輸入帳號。"); return; }
+            window._typed = (typed, PasswordBox.Utf8(password));
+            password.Text = "";
+            window.Close();
+        }, "primary");
+        good.IsDefault = true;
+        var body = Look.Column(12, Look.Text($"登入 {host.Name}", size: 16, weight: FontWeight.SemiBold), Look.Text($"{host.Address}，連接埠 {host.RealPort}", Look.Quiet), Field("帳號", name));
+        if (withPassword) body.Children.Add(Field("密碼", password, "只用在這次連線，不會儲存。"));
+        window.Fill("登入", 400, body, Look.Button("取消", window.Close), good);
+        window.Opened += (_, _) => (user is null || !withPassword ? name : password).Focus();
+        await window.ShowDialog(owner);
+        return window._typed;
+    }
+
+    public static async Task<string?> Passphrase(Window owner, Host host, bool again)
+    {
+        var window = new PasswordWindow();
+        var box = PasswordBox.Make();
+        string? typed = null;
+        var good = Look.Button("開啟", () => { typed = box.Text ?? ""; box.Text = ""; window.Close(); }, "primary");
+        good.IsDefault = true;
+        window.Fill("金鑰檔", 400, Look.Column(12, Look.Text("金鑰檔需要密碼", size: 16, weight: FontWeight.SemiBold), Look.Text(host.Name, Look.Quiet), Field("金鑰檔的密碼", box, "只用在這次連線，不會儲存。")), Look.Button("取消", window.Close), good);
+        if (again) window.Say("這個密碼打不開金鑰檔。");
+        window.Opened += (_, _) => box.Focus();
+        await window.ShowDialog(owner);
+        return typed;
+    }
+}
+
+internal sealed class AccountWindow : SmallWindow
+{
+    public Account? Saved { get; private set; }
+
+    public AccountWindow(MainWindow main, Account? account, Protocol protocol, string? reason = null)
+    {
+        protocol = account?.Protocol ?? protocol;
+        var name = new TextBox { Text = account?.Name ?? "", MaxLength = 100, PlaceholderText = "例如：正式環境維運" };
+        var user = new TextBox { Text = account?.User ?? "", MaxLength = 200 };
+        var domain = new TextBox { Text = account?.Domain ?? "", MaxLength = 200, PlaceholderText = "沒有就留空" };
+        var password = PasswordBox.Make();
+        password.PlaceholderText = account?.Secret is null ? "" : "已儲存，不變更就留空";
+        var keep = new CheckBox { Content = "加密儲存密碼（只有您的 Windows 帳號能解開）", IsChecked = account is null || account.Secret is not null };
+        password.IsEnabled = keep.IsChecked == true;
+        keep.IsCheckedChanged += (_, _) => password.IsEnabled = keep.IsChecked == true;
+
+        var good = Look.Button("儲存", () =>
+        {
+            if (user.Text?.Trim() is not { Length: > 0 } typedUser) { Say("請輸入帳號。"); return; }
+            var typedDomain = domain.Text?.Trim() ?? "";
+            if (typedUser.IndexOf('\\') is > 0 and var at && protocol == Protocol.Rdp) (typedDomain, typedUser) = (typedUser[..at], typedUser[(at + 1)..]);
+            var id = account?.Id ?? Guid.NewGuid();
+            byte[]? secret = null;
+            if (keep.IsChecked == true)
+            {
+                if (password.Text is { Length: > 0 } text)
+                {
+                    if (!OperatingSystem.IsWindows()) { Say("這個系統不能加密儲存密碼。"); return; }
+                    secret = Secrets.Protect(text, id.ToString());
+                }
+                // A saved password belongs to one user name. Under another one it would only be a failed sign-in.
+                else if (account is { Secret: not null } && Same(account.User, typedUser) && Same(account.Domain, typedDomain)) secret = account.Secret;
+                else { Say("請輸入密碼，或取消儲存密碼。"); return; }
+            }
+            var next = new Account { Id = id, Name = name.Text?.Trim() is { Length: > 0 } given ? given : typedUser, User = typedUser, Domain = typedDomain, Protocol = protocol, Secret = secret };
+            if (!Try(() => main.Book.Put(next))) return;
+            password.Text = "";
+            main.RefusedPasswords.Remove(id);
+            Saved = next;
+            Close();
+        }, "primary");
+        good.IsDefault = true;
+
+        var body = Look.Column(12, Look.Text(account is null ? $"新增 {Look.Name(protocol)} 帳號" : $"{Look.Name(protocol)} 帳號", size: 16, weight: FontWeight.SemiBold));
+        if (reason is not null) body.Children.Add(Look.Paragraph(reason, Look.Danger));
+        body.Children.Add(Field("顯示名稱", name));
+        body.Children.Add(protocol == Protocol.Rdp ? Beside((Field("帳號", user), 1), (Field("網域", domain), 1)) : Field("帳號", user));
+        body.Children.Add(Field("密碼", password));
+        body.Children.Add(keep);
+        Fill("帳號", 440, body, Look.Button("取消", Close), good);
+        Opened += (_, _) => (account is null ? name : password).Focus();
+    }
+
+    private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.Ordinal);
+}
+
+internal sealed class HostWindow : SmallWindow
+{
+    public HostWindow(MainWindow main, Host? host, Guid? inGroup = null)
+    {
+        var book = main.Book;
+        var name = new TextBox { Text = host?.Name ?? "", MaxLength = 200 };
+        var address = new TextBox { Text = host?.Address ?? "", MaxLength = 253, PlaceholderText = "名稱或 IP" };
+        var port = new TextBox { Text = host is { Port: not 0 } ? $"{host.Port}" : "", MaxLength = 5 };
+        var note = new TextBox { Text = host?.Note ?? "", MaxLength = 200 };
+        var favorite = new CheckBox { Content = "放進常用", IsChecked = host?.Favorite == true };
+        (string Name, Protocol Value)[] protocols = [("RDP（Windows 遠端桌面）", Protocol.Rdp), ("SSH", Protocol.Ssh), ("VNC（之後支援）", Protocol.Vnc)];
+        var protocol = Choice(protocols, host?.Protocol ?? Protocol.Rdp);
+        (string Name, Guid? Value)[] groups = [("不分組", null), .. GroupList.Paths(book.Now).Select(g => (g.Path, (Guid?)g.Group.Id))];
+        var group = Choice(groups, host is null ? inGroup : host.Group);
+        var keyFile = new TextBox { Text = host?.KeyFile ?? "", PlaceholderText = "用密碼登入就留空", IsReadOnly = true };
+        var pick = Look.Button("選擇…", async () =>
+        {
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { Title = "選擇 SSH 金鑰檔" });
+            if (files.Count > 0 && files[0].TryGetLocalPath() is { } path) keyFile.Text = path;
+        });
+        var clear = Look.Button("清除", () => keyFile.Text = "");
+        var keyRow = new DockPanel { Children = { clear, pick, keyFile } };
+        foreach (var button in new[] { clear, pick }) { DockPanel.SetDock(button, Dock.Right); button.Margin = new Thickness(6, 0, 0, 0); }
+        var keyField = Field("SSH 金鑰檔", keyRow);
+
+        var account = new ComboBox();
+        (string Name, Guid? Value)[] accounts = [];
+        void FillAccounts(Guid? select)
+        {
+            var kind = protocols[protocol.SelectedIndex].Value;
+            var trial = new Host { Id = Guid.Empty, Name = "", Address = "", Protocol = kind, Group = groups[group.SelectedIndex].Value };
+            var inherited = book.Now.AccountOf(trial);
+            accounts = [(inherited is null ? "連線時再輸入" : $"沿用群組：{inherited.Name}", null), .. book.Now.Accounts.Where(a => a.Protocol == kind).Select(a => (a.Name, (Guid?)a.Id))];
+            account.ItemsSource = accounts.Select(a => a.Name).ToArray();
+            account.SelectedIndex = Math.Max(0, Array.FindIndex(accounts, a => a.Value == select));
+            port.PlaceholderText = $"{trial.RealPort}";
+            keyField.IsVisible = kind == Protocol.Ssh;
+        }
+        Guid? Chosen() => account.SelectedIndex >= 0 && account.SelectedIndex < accounts.Length ? accounts[account.SelectedIndex].Value : null;
+        FillAccounts(host?.Account);
+        protocol.SelectionChanged += (_, _) => FillAccounts(Chosen());
+        group.SelectionChanged += (_, _) => FillAccounts(Chosen());
+        var add = Look.Button("新增…", async () =>
+        {
+            var window = new AccountWindow(main, null, protocols[protocol.SelectedIndex].Value);
+            await window.ShowDialog(this);
+            if (window.Saved is { } saved) FillAccounts(saved.Id);
+        });
+        DockPanel.SetDock(add, Dock.Right);
+        add.Margin = new Thickness(6, 0, 0, 0);
+
+        var good = Look.Button("儲存", () =>
+        {
+            if (Address.Split(address.Text ?? "") is not { } place) { Say("請輸入正確的主機名稱或 IP。"); return; }
+            var number = place.Port;
+            if (port.Text?.Trim() is { Length: > 0 } typed && (!int.TryParse(typed, out number) || number is < 1 or > 65535)) { Say("連接埠要在 1 到 65535 之間。"); return; }
+            var next = (host ?? new Host { Id = Guid.NewGuid(), Name = "", Address = "" }) with
+            {
+                Name = name.Text?.Trim() is { Length: > 0 } given ? given : place.Host, Address = place.Host, Port = number, Protocol = protocols[protocol.SelectedIndex].Value,
+                Group = groups[group.SelectedIndex].Value, Account = Chosen(), Note = note.Text?.Trim() ?? "", Favorite = favorite.IsChecked == true, KeyFile = keyFile.Text is { Length: > 0 } file ? file : null,
+            };
+            // Address and account were both in front of the person just now.
+            if (Try(() => book.Put(next with { Allowed = book.Now.AllowanceFor(next) }))) Close();
+        }, "primary");
+        good.IsDefault = true;
+
+        Fill(host is null ? "新增主機" : "編輯主機", 500, Look.Column(12,
+            Look.Text(host is null ? "新增主機" : host.Name, size: 16, weight: FontWeight.SemiBold),
+            Field("名稱", name), Beside((Field("位址", address), 3), (Field("連接埠", port), 1)), Beside((Field("連線方式", protocol), 1), (Field("群組", group), 1)),
+            Field("登入帳號", new DockPanel { Children = { add, account } }), keyField, Field("備註", note), favorite),
+            Look.Button("取消", Close), good);
+        account.HorizontalAlignment = HorizontalAlignment.Stretch;
+        Opened += (_, _) => name.Focus();
+    }
+}
+
+internal sealed class GroupWindow : SmallWindow
+{
+    public GroupWindow(MainWindow main, Group? group, Guid? parent = null)
+    {
+        var book = main.Book;
+        var name = new TextBox { Text = group?.Name ?? "", MaxLength = 100 };
+        (string Name, Place Value)[] places = [.. new[] { Place.None, Place.Production, Place.Test, Place.Development }.Select(p => (p == Place.None ? "跟上層一樣" : Look.Name(p), p))];
+        var place = Choice(places, group?.Place ?? Place.None);
+        // A group cannot go into itself or into one of its own.
+        (string Name, Guid? Value)[] parents = [("最上層", null), .. GroupList.Paths(book.Now).Where(g => group is null || !GroupList.IsInside(book.Now, g.Group, group.Id)).Select(g => (g.Path, (Guid?)g.Group.Id))];
+        var inside = Choice(parents, group is null ? parent : group.Parent);
+        (string Name, Guid? Value)[] accounts = [("不指定", null), .. book.Now.Accounts.Select(a => ($"{a.Name}（{Look.Name(a.Protocol)}）", (Guid?)a.Id))];
+        var account = Choice(accounts, group?.Account);
+
+        var good = Look.Button("儲存", () =>
+        {
+            if (name.Text?.Trim() is not { Length: > 0 } given) { Say("請輸入名稱。"); return; }
+            var next = (group ?? new Group { Id = Guid.NewGuid(), Name = "" }) with { Name = given, Place = places[place.SelectedIndex].Value, Parent = parents[inside.SelectedIndex].Value, Account = accounts[account.SelectedIndex].Value };
+            if (Try(() => book.Put(next))) Close();
+        }, "primary");
+        good.IsDefault = true;
+        Fill(group is null ? "新增群組" : "編輯群組", 440, Look.Column(12, Look.Text(group is null ? "新增群組" : group.Name, size: 16, weight: FontWeight.SemiBold), Field("名稱", name),
+            Beside((Field("環境", place), 1), (Field("放在", inside), 1)), Field("共用帳號", account, "底下沒有自己指定帳號的主機都用這一組。第一次送出密碼前會請您確認位址。")), Look.Button("取消", Close), good);
+        Opened += (_, _) => name.Focus();
+    }
+}
+
+internal static class GroupList
+{
+    /// <summary>Every group with the names of the groups around it, in the order of the list.</summary>
+    public static IEnumerable<(Group Group, string Path)> Paths(Inventory inventory)
+    {
+        var seen = new HashSet<Guid>();
+        return Under(null, "");
+        IEnumerable<(Group, string)> Under(Guid? parent, string path)
+        {
+            foreach (var group in inventory.Groups.Where(g => g.Parent == parent))
+            {
+                if (!seen.Add(group.Id)) continue;
+                var name = path + group.Name;
+                yield return (group, name);
+                foreach (var inner in Under(group.Id, name + " / ")) yield return inner;
+            }
+        }
+    }
+
+    public static bool IsInside(Inventory inventory, Group group, Guid outer)
+    {
+        var seen = new HashSet<Guid>();
+        for (Group? next = group; next is not null && seen.Add(next.Id); next = inventory.Groups.FirstOrDefault(g => g.Id == next.Parent))
+            if (next.Id == outer) return true;
+        return false;
+    }
+}
+
+internal sealed class AccountsWindow : SmallWindow
+{
+    public AccountsWindow(MainWindow main)
+    {
+        var list = new StackPanel { Spacing = 2 };
+        void Show()
+        {
+            list.Children.Clear();
+            if (main.Book.Now.Accounts.Count == 0) list.Children.Add(Look.Paragraph("還沒有帳號。一組帳號可以給多台主機共用，改密碼時只改一處。", Look.Quiet));
+            foreach (var account in main.Book.Now.Accounts)
+            {
+                var uses = main.Book.Now.Hosts.Count(h => main.Book.Now.AccountOf(h)?.Id == account.Id);
+                var text = Look.Column(1, Look.Text(account.Name, weight: FontWeight.SemiBold),
+                    Look.Text($"{Look.Name(account.Protocol)}　{(account.Domain.Length > 0 ? account.Domain + "\\" : "")}{account.User}　{uses} 台主機　{(account.Secret is null ? "每次詢問密碼" : "密碼已加密儲存")}", Look.Quiet, 12));
+                foreach (var line in text.Children) line.HorizontalAlignment = HorizontalAlignment.Left;
+                var edit = Look.Button("編輯", async () => { await new AccountWindow(main, account, account.Protocol).ShowDialog(this); Show(); });
+                var remove = Look.Button("刪除", async () =>
+                {
+                    if (await Ask.Show(this, $"刪除帳號「{account.Name}」？", $"{uses} 台主機會改成連線時再輸入。儲存的密碼會一併刪除。", "刪除", danger: true) && Try(() => main.Book.Remove(account))) Show();
+                });
+                foreach (var button in new[] { remove, edit }) { DockPanel.SetDock(button, Dock.Right); button.Margin = new Thickness(6, 0, 0, 0); button.VerticalAlignment = VerticalAlignment.Center; }
+                list.Children.Add(new Border { Padding = new Thickness(0, 8), BorderBrush = Look.Line, BorderThickness = new Thickness(0, 0, 0, 1), Child = new DockPanel { Children = { remove, edit, text } } });
+            }
+        }
+        Show();
+        async void Add(Protocol protocol) { await new AccountWindow(main, null, protocol).ShowDialog(this); Show(); }
+        Fill("帳號", 560, Look.Column(12, Look.Text("帳號", size: 16, weight: FontWeight.SemiBold), new ScrollViewer { MaxHeight = 420, Content = list }),
+            Look.Button("新增 RDP 帳號", () => Add(Protocol.Rdp)), Look.Button("新增 SSH 帳號", () => Add(Protocol.Ssh)), Look.Button("關閉", Close, "primary"));
+    }
+}

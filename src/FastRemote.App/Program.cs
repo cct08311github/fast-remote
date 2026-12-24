@@ -1,16 +1,93 @@
+using System.Runtime.InteropServices;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Styling;
+using Avalonia.Themes.Fluent;
+using FastRemote.Core;
 using FastRemote.Rdp;
 
 namespace FastRemote.App;
 
-internal static class Program
+internal static partial class Program
 {
     [STAThread]
     private static int Main(string[] arguments)
     {
-        ProcessHardening.Apply();
+        Trial.MarkStart();
+        var refused = OperatingSystem.IsWindows() ? ProcessHardening.Apply() : [];
         if (arguments is ["--rdp-session", ..])
             return SessionHost.Run(Console.OpenStandardInput(), Console.OpenStandardOutput(), arguments.Contains("--for-tests"));
-        // The main window comes in the next step.
-        return 1;
+        Trial.RefusedProtections = refused;
+
+        // The self-test shows made-up hosts, and neither reads nor writes the person's own.
+        var selfTest = arguments is ["--selftest", var folder, ..] ? Directory.CreateDirectory(folder).FullName : null;
+        using var first = selfTest is null ? FirstInstance.Become() : null;
+        if (selfTest is null && first is null) return 0;
+        return AppBuilder.Configure(() => new FastRemoteApp(selfTest, first))
+            .UsePlatformDetect()
+            .With(WindowsDrawing())
+            .StartWithClassicDesktopLifetime([], ShutdownMode.OnMainWindowClose);
+    }
+
+    /// <summary>
+    /// Drawing without the graphics card starts faster. Remote Desktop draws its own picture, so only very large screens
+    /// need the card here.
+    /// </summary>
+    private static Win32PlatformOptions WindowsDrawing() =>
+        OperatingSystem.IsWindows() && (long)GetSystemMetrics(0) * GetSystemMetrics(1) < 5_000_000
+            ? new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.Software] }
+            : new Win32PlatformOptions { CompositionMode = [Win32CompositionMode.RedirectionSurface] };
+
+    [LibraryImport("user32")] private static partial int GetSystemMetrics(int index);
+}
+
+/// <summary>Only one window works with the file of hosts. Starting the program again brings that window forward.</summary>
+internal sealed class FirstInstance : IDisposable
+{
+    private readonly EventWaitHandle _show;
+    private RegisteredWaitHandle? _wait;
+
+    private FirstInstance(EventWaitHandle show) => _show = show;
+
+    public static FirstInstance? Become()
+    {
+        if (!OperatingSystem.IsWindows()) return new FirstInstance(new EventWaitHandle(false, EventResetMode.AutoReset));
+        var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\FastRemote.Show", out var isFirst);
+        if (isFirst) return new FirstInstance(show);
+        show.Set();
+        show.Dispose();
+        return null;
+    }
+
+    public void Listen(Action show) => _wait = ThreadPool.RegisterWaitForSingleObject(_show, (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(show), null, Timeout.Infinite, false);
+
+    public void Dispose()
+    {
+        _wait?.Unregister(null);
+        _show.Dispose();
+    }
+}
+
+internal sealed class FastRemoteApp(string? selfTest, FirstInstance? first) : Application
+{
+    public override void Initialize()
+    {
+        RequestedThemeVariant = ThemeVariant.Light;
+        Styles.Add(new FluentTheme());
+        Styles.AddRange(Look.Styles());
+    }
+
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            var book = selfTest is not null ? SelfTest.Book() : HostBook.Open();
+            var window = new MainWindow(book);
+            first?.Listen(window.ComeForward);
+            desktop.MainWindow = window;
+            if (selfTest is not null) SelfTest.Run(window, selfTest, desktop);
+        }
+        base.OnFrameworkInitializationCompleted();
     }
 }

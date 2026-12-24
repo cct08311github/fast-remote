@@ -23,6 +23,8 @@ public sealed record Host
     public string Note { get; init; } = "";
     public bool Favorite { get; init; }
     public string? KeyFile { get; init; }
+    /// <summary>Where and with which account the person allowed a saved password to go. See <see cref="Inventory.MaySendPassword"/>.</summary>
+    public string? Allowed { get; init; }
 
     [JsonIgnore]
     public int RealPort => Port != 0 ? Port : Protocol switch { Protocol.Rdp => 3389, Protocol.Ssh => 22, _ => 5900 };
@@ -77,6 +79,14 @@ public sealed record Inventory
         var id = host.Account ?? GroupsOf(host).Select(g => g.Account).FirstOrDefault(a => a is not null);
         return Accounts.FirstOrDefault(a => a.Id == id && a.Protocol == host.Protocol);
     }
+
+    /// <summary>
+    /// A saved password only goes to an address that the person has seen together with the account. When either changes,
+    /// also through a group or an import, this is false until the person has looked again.
+    /// </summary>
+    public bool MaySendPassword(Host host) => host.Allowed is { } allowed && allowed == AllowanceFor(host);
+
+    public string? AllowanceFor(Host host) => AccountOf(host) is { } account ? $"{host.Protocol} {host.Address.ToLowerInvariant()} {host.RealPort} {account.Id}" : null;
 
     public Place PlaceOf(Host host) => GroupsOf(host).Select(g => g.Place).FirstOrDefault(p => p != Place.None);
 

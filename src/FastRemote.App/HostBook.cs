@@ -1,0 +1,76 @@
+using FastRemote.Core;
+
+namespace FastRemote.App;
+
+/// <summary>The hosts, groups and accounts while the program runs. Every change is written at once.</summary>
+internal sealed class HostBook
+{
+    private readonly Store? _store;
+    private Search? _search;
+
+    public HostBook(Inventory now, Store? store = null) => (Now, _store) = (now, store);
+
+    public Inventory Now { get; private set; }
+    public Trust Trust { get; private set; }
+    /// <summary>Set when the file could not be read. The program then writes nothing, so nothing can be lost.</summary>
+    public string? Problem { get; private init; }
+    public Search Search => _search ??= new Search(Now);
+    public event Action? Changed;
+
+    public static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastRemote");
+
+    public static HostBook Open()
+    {
+        if (!OperatingSystem.IsWindows()) return new HostBook(new Inventory());
+        var store = new Store(Folder, new WindowsProtection());
+        try
+        {
+            var (inventory, trust) = store.Load();
+            return new HostBook(inventory, store) { Trust = trust };
+        }
+        catch (Exception problem) when (problem is InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            return new HostBook(new Inventory()) { Problem = "主機清單無法讀取，這次的變更不會儲存。清單檔在：" + Folder };
+        }
+    }
+
+    public void Change(Func<Inventory, Inventory> change)
+    {
+        var next = change(Now);
+        if (ReferenceEquals(next, Now)) return;
+        // The old state stays when the file cannot be written.
+        _store?.Save(next);
+        Now = next;
+        _search = null;
+        Trust = Trust.Intact;
+        Changed?.Invoke();
+    }
+
+    public void Put(Host host) => Change(i => i with { Hosts = Replace(i.Hosts, host, h => h.Id == host.Id) });
+    public void Put(Group group) => Change(i => i with { Groups = Replace(i.Groups, group, g => g.Id == group.Id) });
+    public void Put(Account account) => Change(i => i with { Accounts = Replace(i.Accounts, account, a => a.Id == account.Id) });
+    public void Remove(Host host) => Change(i => i with { Hosts = [.. i.Hosts.Where(h => h.Id != host.Id)] });
+
+    /// <summary>What was in the group moves to the group around it.</summary>
+    public void Remove(Group group) => Change(i => i with
+    {
+        Groups = [.. i.Groups.Where(g => g.Id != group.Id).Select(g => g.Parent == group.Id ? g with { Parent = group.Parent } : g)],
+        Hosts = [.. i.Hosts.Select(h => h.Group == group.Id ? h with { Group = group.Parent } : h)],
+    });
+
+    public void Remove(Account account) => Change(i => i with
+    {
+        Accounts = [.. i.Accounts.Where(a => a.Id != account.Id)],
+        Groups = [.. i.Groups.Select(g => g.Account == account.Id ? g with { Account = null } : g)],
+        Hosts = [.. i.Hosts.Select(h => h.Account == account.Id ? h with { Account = null } : h)],
+    });
+
+    private static IReadOnlyList<T> Replace<T>(IReadOnlyList<T> list, T item, Func<T, bool> same)
+    {
+        var result = list.ToList();
+        var at = result.FindIndex(x => same(x));
+        if (at < 0) result.Add(item);
+        else result[at] = item;
+        return result;
+    }
+}

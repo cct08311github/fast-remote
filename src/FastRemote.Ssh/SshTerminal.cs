@@ -4,7 +4,7 @@ using Renci.SshNet.Common;
 
 namespace FastRemote.Ssh;
 
-public enum SshProblem { WrongSignIn, ServerNotAccepted, ServerChanged, Unreachable, NoCommonSecurity, Other }
+public enum SshProblem { WrongSignIn, ServerNotAccepted, ServerChanged, Unreachable, NoCommonSecurity, KeyFile, KeyFileLocked, Other }
 
 public sealed class SshFailure(SshProblem problem, string message, Exception? inner = null) : Exception(message, inner)
 {
@@ -96,9 +96,14 @@ public sealed class SshTerminal : IDisposable
     {
         if (settings.KeyFile is null) return null;
         try { return new PrivateKeyFile(settings.KeyFile, settings.KeyPassphrase); }
+        catch (SshPassPhraseNullOrEmptyException inner) { throw new SshFailure(SshProblem.KeyFileLocked, "The key file needs its password.", inner); }
+        catch (Exception inner) when (settings.KeyPassphrase is not null && inner is SshException or System.Security.Cryptography.CryptographicException)
+        {
+            throw new SshFailure(SshProblem.KeyFileLocked, "The key file does not open with this password.", inner);
+        }
         catch (Exception inner) when (inner is SshException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
-            throw new SshFailure(SshProblem.WrongSignIn, "The key file does not open.", inner);
+            throw new SshFailure(SshProblem.KeyFile, "The key file does not open.", inner);
         }
     }
 
