@@ -67,6 +67,29 @@ internal static class SelfTest
             Save(window, "scrolled");
             Require(tab.View.ScrolledBack == 500, "The history does not scroll.");
 
+            // A server that means harm: short commands that are a lot of work, and a history that goes away under the person.
+            tab.Pretend("\e[3J");
+            using (tab.View.Enter()) Require(tab.View.ScrolledBack == 0, "The view stays in a history that is gone.");
+            var worst = "";
+            foreach (var (name, what) in new[] { ("reset", "\ec"), ("clear", "\e[2J"), ("scroll", "\e[999S"), ("insert", "\e[H\e[999L"), ("other screen", "\e[?1049h\e[?1049l"), ("repeat", "資\e[2000b"), ("text", "abc 資料 \e[31m") })
+            {
+                using var enough = new CancellationTokenSource();
+                var flooding = tab.Flood(what, enough.Token);
+                var (total, longest) = (System.Diagnostics.Stopwatch.StartNew(), 0.0);
+                while (total.ElapsedMilliseconds < 1000)
+                {
+                    var one = System.Diagnostics.Stopwatch.StartNew();
+                    await Task.Delay(5);
+                    await Dispatcher.UIThread.InvokeAsync(() => { using (tab.View.Enter()) { } }, DispatcherPriority.Input);
+                    longest = Math.Max(longest, one.Elapsed.TotalMilliseconds);
+                }
+                enough.Cancel();
+                await flooding;
+                worst += $" {name} {longest:0}";
+                Require(longest < 400, $"The window waits {longest:0} ms while a server floods it with {name}.");
+            }
+            tab.Pretend("\ec$ ");
+
             window.Find("資料");
             await Settle(400);
             Save(window.SearchBox, "search");
@@ -84,7 +107,7 @@ internal static class SelfTest
             }
             for (var i = 0; i < 20; i++) { window.Select(window.Tabs[i % 2]); await Settle(20); }
             if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FASTREMOTE_TEST_HOST") is { Length: > 0 } host) await LiveTest.Run(window, host, problems, desktop);
-            File.WriteAllText(Path.Combine(folder, "selftest.txt"), $"searchable after {Trial.SearchableAfter:0} ms\n20000 lines in {flood} ms\nsearch {Trial.Middle(Trial.Searches)}\nswitch {Trial.Middle(Trial.Switches)}\nrefused protections: {string.Join(", ", Trial.RefusedProtections)}\n{(problems.Count == 0 ? "passed" : "FAILED\n" + string.Join('\n', problems))}\n");
+            File.WriteAllText(Path.Combine(folder, "selftest.txt"), $"searchable after {Trial.SearchableAfter:0} ms\n20000 lines in {flood} ms\nlongest wait in ms during a flood:{worst}\nsearch {Trial.Middle(Trial.Searches)}\nswitch {Trial.Middle(Trial.Switches)}\nrefused protections: {string.Join(", ", Trial.RefusedProtections)}\n{(problems.Count == 0 ? "passed" : "FAILED\n" + string.Join('\n', problems))}\n");
         }
         catch (Exception problem)
         {

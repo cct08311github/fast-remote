@@ -205,6 +205,22 @@ internal sealed class SshTab : Tab
         SizeChanged();
     }
 
+    private void Show(ReadOnlySpan<byte> output)
+    {
+        while (output.Length > 0)
+        {
+            output = output[_view.Take(_parser, output)..];
+            _view.Redraw();
+        }
+    }
+
+    /// <summary>For the self-test: a server that sends the same thing as fast as it can.</summary>
+    public Task Flood(string what, CancellationToken stop)
+    {
+        var bytes = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(what, 32 * 1024 / what.Length)));
+        return Task.Run(() => { while (!stop.IsCancellationRequested) Show(bytes); }, CancellationToken.None);
+    }
+
     private void ReadAll(Link link)
     {
         var buffer = new byte[32 * 1024];
@@ -212,11 +228,7 @@ internal sealed class SshTab : Tab
         {
             while (link.Terminal.Read(buffer) is > 0 and var count)
             {
-                for (var from = 0; from < count;)
-                {
-                    from += _view.Take(_parser, buffer.AsSpan(from, count - from));
-                    _view.Redraw();
-                }
+                Show(buffer.AsSpan(0, count));
             }
         }
         catch (Exception problem) when (problem is not OutOfMemoryException) { /* However it ended, it is over. */ }
