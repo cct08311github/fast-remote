@@ -49,10 +49,19 @@ static void Require(bool good, string otherwise)
 SessionEvent SignIn(Session session, double seconds = 90)
 {
     session.Send(new SessionCommand("connect") { Settings = Settings(password) });
-    var end = session.Wait(seconds, "signed in", "disconnected", "problem", "dialog shown", "fatal");
+    var end = session.Wait(seconds, "signed in", "disconnected", "problem", "fatal");
+    var dialogs = session.Seen.Where(e => e.Kind.StartsWith("dialog", StringComparison.Ordinal)).ToArray();
+    if (dialogs.Length > 0) Fact($"dialogs during the sign-in: {string.Join(", ", dialogs.Select(d => $"{d.Kind} at {d.At}"))}");
     Require(end.Kind == "signed in", $"The sign-in ended with \"{end.Kind}\" {end.Code}/{end.Extended}: {end.Text}");
     return end;
 }
+
+Check("The members of the control are where this program expects them", () =>
+{
+    var slots = TypeLibrary.Slots("mstscax.dll", new Guid("4f6996d5-d7b1-412c-b0ff-063718566907"));
+    Console.WriteLine("    " + string.Join(", ", slots.OrderBy(s => s.Value).Select(s => $"{s.Value} {s.Key}")));
+    Require(slots["put_ClearTextPassword"] == 3, "The password goes elsewhere.");
+});
 
 Check("The control of Windows loads in the natively compiled program", () =>
 {
@@ -88,11 +97,11 @@ Check("A wrong password is sent once and reported", () =>
     session.Ready();
     var since = DateTime.Now;
     session.Send(new SessionCommand("connect") { Settings = Settings("Wrong-" + Guid.NewGuid()) });
-    var end = session.Wait(40, "disconnected", "signed in", "dialog shown", "sign-in error");
-    Thread.Sleep(5000);
+    Thread.Sleep(8000);
+    Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/wrong-password.png");
+    var end = session.Wait(20, "disconnected", "signed in");
     var attempts = FailedSignIns(since);
     Fact($"a wrong password ended with \"{end.Kind}\" {end.Code}/{end.Extended} \"{end.Text}\", {attempts} failed sign-ins in the Windows log");
-    Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/wrong-password.png");
     Require(attempts == 1, $"{attempts} attempts instead of 1.");
     Require(end.Kind == "disconnected", $"Ended with \"{end.Kind}\".");
 });

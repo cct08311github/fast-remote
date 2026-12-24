@@ -2,4 +2,6 @@
   <Project Path="src/FastRemote.App/FastRemote.App.csproj" />
   <Project Path="src/FastRemote.Rdp/FastRemote.Rdp.csproj" />
   <Project Path="tests/FastRemote.WindowsCheck/FastRemote.WindowsCheck.csproj" />
+  <Project Path="src/FastRemote.Ssh/FastRemote.Ssh.csproj" />
+  <Project Path="tests/FastRemote.SshCheck/FastRemote.SshCheck.csproj" />
 </Solution>
