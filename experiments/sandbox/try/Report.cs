@@ -24,6 +24,16 @@ internal static class Report
         ("clip-in", "clipboard, remote to local"),
     ];
 
+    /// <summary>The steps of the ways that meet the warning about a certificate.</summary>
+    public static readonly (string Id, string Title)[] WarningSteps =
+    [
+        .. Steps[..3],
+        ("warning", "the warning about the certificate appears within 30 s"),
+        ("answer", "a mouse click on its button"),
+        ("outcome", "refused: the connection ends without a sign-in; accepted: signed in"),
+        ("picture", "picture is really drawn"),
+    ];
+
     public static readonly (string Id, string Title)[] Probes =
     [
         ("read-documents", "read a file in Documents"),

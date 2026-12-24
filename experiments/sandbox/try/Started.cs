@@ -17,12 +17,21 @@ internal sealed record Way(string Name, string What)
     public bool OneProcess { get; init; }
     /// <summary>Signs in with a wrong password, to show that the target checks it.</summary>
     public bool WrongPassword { get; init; }
+    /// <summary>
+    /// The button of the warning about a certificate that is not trusted, "Yes" or "No". Set only for the ways that run
+    /// after that certificate was taken out of what Windows trusts.
+    /// </summary>
+    public string? Answer { get; init; }
 
     public static readonly Way[] All =
     [
         new("none", "control: the parent's own token, the same list of handles"),
         new("low-labels-product", "low integrity, labels that refuse reading upwards, and the product's limits") { Low = true, Labels = true, Policy = true, OneProcess = true },
         new("none-wrong", "control with a wrong password: must not sign in") { WrongPassword = true },
+        new("warn-medium-no", "certificate not trusted, control: the warning is refused") { Answer = "No" },
+        new("warn-medium-yes", "certificate not trusted, control: the warning is accepted") { Answer = "Yes" },
+        new("warn-low-no", "certificate not trusted, low integrity with labels and the product's limits: the warning is refused") { Low = true, Labels = true, Policy = true, OneProcess = true, Answer = "No" },
+        new("warn-low-yes", "certificate not trusted, low integrity with labels and the product's limits: the warning is accepted") { Low = true, Labels = true, Policy = true, OneProcess = true, Answer = "Yes" },
     ];
 
     public static Way Named(string name) => All.Single(w => w.Name == name);

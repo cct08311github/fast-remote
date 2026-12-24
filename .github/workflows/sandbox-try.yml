@@ -104,7 +104,23 @@ jobs:
             if (Select-String -Quiet -Path "$folder/table.txt" -Pattern '^none \| picture .*\| WORKS \|') { $seen = $true; break }
           }
           if (-not $seen) { '==== no picture either way; the end of the server log:'; Get-Content C:\target\server.log -Tail 80 }
-          exit 0
+
+          # The warning about a certificate: only if the control signed in, and with the server still running as it was. The
+          # certificate that target.ps1 trusted, and no other, is taken out again. Nothing is set on the control.
+          if (-not (Select-String -Quiet -Path "$folder/table.txt" -Pattern '^none \| signin .*\| WORKS \|')) {
+            '==== the control did not sign in: the warning is not tried'
+            exit 0
+          }
+          $thumbprint = [Security.Cryptography.X509Certificates.X509Certificate2]::new('C:\target\target.cer').Thumbprint
+          $trusted = "Cert:\LocalMachine\Root\$thumbprint"
+          if (-not (Test-Path $trusted)) { throw "the certificate $thumbprint is not where target.ps1 put it" }
+          Remove-Item $trusted
+          foreach ($store in 'LocalMachine', 'CurrentUser') {
+            if (Test-Path "Cert:\$store\Root\$thumbprint") { throw "the certificate $thumbprint is still trusted in $store" }
+          }
+          "==== the certificate $thumbprint of the made-up server is no longer trusted"
+          artifacts/sandbox-try/SandboxTry.exe warning artifacts/connection/FastRemote.Connection.exe artifacts/results/warning
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

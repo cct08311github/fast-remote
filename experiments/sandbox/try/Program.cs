@@ -4,8 +4,8 @@ using System.Text;
 using FastRemote.Rdp;
 using SandboxTry;
 
-// Experiment for issue 10: can the connection process run with fewer rights? Arguments: the set of ways (target), FastRemote.Connection.exe and a folder for the results. It needs
-// target.ps1.
+// Experiment for issue 10: can the connection process run with fewer rights? Arguments: the set of ways (target or warning),
+// FastRemote.Connection.exe and a folder for the results. It needs target.ps1.
 // Not by the console: a helper has none.
 Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
 switch (args)
@@ -24,7 +24,7 @@ switch (args)
     case [var set, var connection, var results] when Sets.ContainsKey(set):
         return All(set, Path.GetFullPath(connection), Directory.CreateDirectory(results).FullName);
     default:
-        Console.WriteLine("Usage: SandboxTry target <FastRemote.Connection.exe> <results folder>");
+        Console.WriteLine("Usage: SandboxTry target|warning <FastRemote.Connection.exe> <results folder>");
         return 2;
 }
 
@@ -41,7 +41,8 @@ static unsafe int SelfCheck()
     foreach (var (name, got, expected) in wrong) Console.WriteLine($"{name}: {got} bytes instead of {expected}");
     var ids = Report.Steps.Concat(Report.Probes).Concat(Report.Facts).Select(i => i.Id).ToArray();
     var names = Way.All.Select(w => w.Name).ToArray();
-    var good = wrong.Length == 0 && ids.Distinct().Count() == ids.Length && names.Distinct().Count() == names.Length
+    var warning = Report.WarningSteps.Select(i => i.Id).ToArray();
+    var good = wrong.Length == 0 && ids.Distinct().Count() == ids.Length && warning.Distinct().Count() == warning.Length && names.Distinct().Count() == names.Length
         && Sets.Values.SelectMany(s => s).All(names.Contains);
     Console.WriteLine(good ? $"selfcheck passed: 8 structures, {Report.Steps.Length} steps, {Report.Probes.Length} probes, {Way.All.Length} ways" : "selfcheck FAILED");
     return good ? 0 : 1;
@@ -74,7 +75,10 @@ static int All(string set, string connection, string results)
     var ends = new Dictionary<string, string>();
     List<(string Label, Way Way)> runs = [];
     var clock = Stopwatch.StartNew();
-    const int allSeconds = 14 * 60;
+    // The ways with the warning run after those of the target, in the same step of the job: they get less time.
+    var isWarning = set == "warning";
+    var allSeconds = isWarning ? 4 * 60 : 14 * 60;
+    var steps = isWarning ? Report.WarningSteps : Report.Steps;
 
     string Child(string label, string[] arguments, int seconds)
     {
@@ -117,7 +121,7 @@ static int All(string set, string connection, string results)
     {
         lock (table)
         {
-            foreach (var (item, _) in Report.Steps)
+            foreach (var (item, _) in steps)
                 if (!table.TryGetValue((label, item), out var found) || found.Status == "DOES NOT WORK")
                     return $"{item}: {(found.Status is null ? "no result, " + ends.GetValueOrDefault(label) : found.Facts)}";
             return null;
@@ -144,7 +148,8 @@ static int All(string set, string connection, string results)
     // A label on a file system that has none: a small disk of the throwaway machine, only where a way needs it.
     var disk = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath!)!, "nolabel.vhd");
     var names = Sets[set];
-    if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" && names.Any(n => Way.Named(n).Labels))
+    // The warning ways try nothing with the made-up folder, so they need no such disk.
+    if (!isWarning && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" && names.Any(n => Way.Named(n).Labels))
         Environment.SetEnvironmentVariable("SANDBOX_NOLABEL", FatDisk(disk, true));
     ServerLines();
     try
@@ -178,7 +183,8 @@ static int All(string set, string connection, string results)
     }
 
     var text = new StringBuilder($"\n==================== TABLE of the set {set} ====================\n{string.Join('\n', given)}\nway | item | status | facts\n");
-    var rows = Report.Steps.Concat(Report.Facts.Take(1)).Concat(Report.Probes).Concat(Report.Facts.Skip(1)).ToArray();
+    var rows = isWarning ? steps.Concat(Report.Facts.Take(1)).ToArray()
+        : Report.Steps.Concat(Report.Facts.Take(1)).Concat(Report.Probes).Concat(Report.Facts.Skip(1)).ToArray();
     foreach (var (label, way) in runs)
     {
         text.AppendLine($"---- {label}: {way.What} {ends.GetValueOrDefault(label)}");
@@ -198,7 +204,13 @@ static int All(string set, string connection, string results)
     text.AppendLine("yes = WORKS, NO = DOES NOT WORK, open = ALLOWED, shut = REFUSED, - = NOT TESTED.");
     Console.WriteLine(text);
     File.WriteAllText(Path.Combine(results, "table.txt"), text.ToString());
-    // Red only if nothing could be measured. What does not work is a result, not a failure of the experiment.
+    // The one thing that has to hold: where the control can accept the warning and sign in, low integrity can too.
+    if (isWarning && Failed("warn-medium-yes") is null && Failed("warn-low-yes") is { } lowFailed)
+    {
+        Console.WriteLine($"FAILED: the warning was accepted and signed in at medium integrity, but not at low: {lowFailed}");
+        return 1;
+    }
+    // Otherwise red only if nothing could be measured. What does not work is a result, not a failure of the experiment.
     return table.ContainsKey((Sets[set][0], "start")) ? 0 : 1;
 
     static string Short(string status) => status switch { "WORKS" => "yes", "DOES NOT WORK" => "NO", "ALLOWED" => "open", "REFUSED" => "shut", _ => "-" };
@@ -223,5 +235,7 @@ internal static partial class Program
     {
         // Against the other server: the control, then low integrity, and once with a wrong password.
         ["target"] = ["none", "low-labels-product", "none-wrong"],
+        // After the server's certificate was taken out of what Windows trusts. Each way shows again that nothing was kept.
+        ["warning"] = ["warn-medium-no", "warn-medium-yes", "warn-low-no", "warn-low-yes"],
     };
 }

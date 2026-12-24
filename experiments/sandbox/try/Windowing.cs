@@ -60,7 +60,22 @@ internal static unsafe partial class Windowing
         return facts.Count == 0 ? "no visible window of the connection process or in front" : string.Join(" | ", facts);
     }
 
-    private static string Class(nint window)
+    /// <summary>The visible button with this text in a window, or 0.</summary>
+    public static nint Button(nint window, string text) => Windows(window).FirstOrDefault(w => Class(w) == "Button" && Text(w).Replace("&", "") == text);
+
+    /// <summary>The visible top-level window of a process that asks with "Yes" and "No", or 0.</summary>
+    public static nint Question(int process) => Windows().FirstOrDefault(w => ProcessOf(w) == process && Button(w, "Yes") != 0 && Button(w, "No") != 0);
+
+    public static (int X, int Y) Middle(nint window)
+    {
+        var area = stackalloc int[4];
+        GetWindowRect(window, area);
+        return ((area[0] + area[2]) / 2, (area[1] + area[3]) / 2);
+    }
+
+    public static nint At(int x, int y) => WindowFromPoint((uint)x | (long)y << 32);
+
+    internal static string Class(nint window)
     {
         var text = stackalloc char[128];
         var length = GetClassNameW(window, text, 128);
@@ -68,7 +83,7 @@ internal static unsafe partial class Windowing
     }
 
     // WM_GETTEXT, which also reaches the controls of another process.
-    private static string Text(nint window)
+    internal static string Text(nint window)
     {
         var text = stackalloc char[512];
         text[0] = '\0';
@@ -77,6 +92,8 @@ internal static unsafe partial class Windowing
         return new string(text, 0, (int)Math.Clamp(length, 0, 511));
     }
 
+    [LibraryImport("user32")] public static partial int IsWindowEnabled(nint window);
+    [LibraryImport("user32")] public static partial nint GetWindow(nint window, uint which);
     [LibraryImport("user32", SetLastError = true)] private static partial int AttachThreadInput(uint thread, uint to, int attach);
     [LibraryImport("user32", SetLastError = true)] private static partial nint SetFocus(nint window);
     [LibraryImport("user32", SetLastError = true)] private static partial nint SendMessageTimeoutW(nint window, uint message, nint w, nint l, uint flags, uint timeout, nint* result);

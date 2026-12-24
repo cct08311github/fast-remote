@@ -10,7 +10,7 @@ using static SandboxTry.Native;
 namespace SandboxTry;
 
 /// <summary>Measures one way. Runs in the parent, which has the rights of a normal user.</summary>
-internal sealed class WayRun
+internal sealed partial class WayRun
 {
     private readonly Way _way;
     private readonly string _connection;
@@ -40,12 +40,16 @@ internal sealed class WayRun
         Report.Fact($"parent stands as: {standing}");
         if (refusal is not null)
         {
-            foreach (var (item, _) in Report.Steps.Concat(Report.Probes).Concat(Report.Facts)) Report.Result(name, item, "NOT TESTED", refusal);
+            var items = _way.Answer is null ? Report.Steps.Concat(Report.Probes).Concat(Report.Facts) : Report.WarningSteps.Concat(Report.Facts.Take(1));
+            foreach (var (item, _) in items) Report.Result(name, item, "NOT TESTED", refusal);
             _main.Dispose();
             return;
         }
         // Above what else is on the screen, and in front, as a program that a person uses.
         SetWindowPos(_main.Handle, -1, 0, 0, 0, 0, 0x1 | 0x2);
+        // Where a warning is expected, only on top and not kept there: the program's window does not stay above all others,
+        // and the warning is a window of another process.
+        if (_way.Answer is not null) SetWindowPos(_main.Handle, -2, 0, 0, 0, 0, 0x1 | 0x2);
         Activate();
         if (_way.Labels)
         {
@@ -76,6 +80,16 @@ internal sealed class WayRun
             Activate();
             return inside ? facts : throw new InvalidOperationException(facts);
         });
+        if (_way.Answer is { } answer)
+        {
+            Warned(answer);
+            _link?.Send("disconnect");
+            _link?.TryWait(10, "disconnected");
+            _link?.Dispose();
+            _link = null;
+            _main.Dispose();
+            return;
+        }
         var signedIn = Step("signin", 60, () =>
         {
             var expected = _way.WrongPassword ? "expected to be refused, the password is wrong: " : "";
@@ -96,16 +110,7 @@ internal sealed class WayRun
             return end?.Kind == "signed in" || end?.Kind == "connected" && _events is not null ? $"{end.Kind} after {link.Clock.ElapsedMilliseconds} ms from the start"
                 : throw new InvalidOperationException($"{expected}ended with \"{end?.Kind ?? "nothing in time"}\" {end?.Code}/{end?.Extended} {end?.Text}; {State(link)}");
         });
-        Step("picture", 100, () =>
-        {
-            var link = Live();
-            var agent = _events is null && Until(60_000, AgentAlive);
-            double share = 0;
-            var found = Until(30_000, () => (share = Green()) > 0.3);
-            Screen.Save(Screen.Take(0, 0, 1024, 768), Path.Combine(_results, $"{name}-picture.png"));
-            var facts = $"{share:P0} of the child's place has the color of the remote window; {(_events is not null ? "no helper on this target" : agent ? "the helper in the remote session answers" : "the helper in the remote session does NOT answer")}";
-            return found ? facts : throw new InvalidOperationException(facts);
-        });
+        Step("picture", 100, Picture);
         Step("embedding", 60, () =>
         {
             var link = Live();
@@ -219,6 +224,17 @@ internal sealed class WayRun
         _main.Dispose();
     }
 
+    private string Picture()
+    {
+        var link = Live();
+        var agent = _events is null && Until(60_000, AgentAlive);
+        double share = 0;
+        var found = Until(30_000, () => (share = Green()) > 0.3);
+        Screen.Save(Screen.Take(0, 0, 1024, 768), Path.Combine(_results, $"{_way.Name}-picture.png"));
+        var facts = $"{share:P0} of the child's place has the color of the remote window; {(_events is not null ? "no helper on this target" : agent ? "the helper in the remote session answers" : "the helper in the remote session does NOT answer")}";
+        return found ? facts : throw new InvalidOperationException(facts);
+    }
+
     private bool Step(string item, int seconds, Func<string> check)
     {
         if (_stopped is not null)
@@ -228,7 +244,7 @@ internal sealed class WayRun
         }
         var good = Report.Item(_way.Name, item, seconds, check);
         // After the sign-in every step is tried, to show each thing that fails.
-        if (!good && item is "start" or "control" or "move-in" or "signin") _stopped = item;
+        if (!good && item is "start" or "control" or "move-in" or "signin" or "warning" or "answer" or "outcome") _stopped = item;
         return good;
     }
 
