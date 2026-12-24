@@ -50,7 +50,7 @@ internal sealed class RdpTab : Tab
             // behind another one or in a minimized window may get none, so this does not wait for long.
             for (var i = 0; i < 40 && LaidOut() is null; i++) await Task.Delay(50);
             if (turn != _turn) return;
-            var answer = await Credentials();
+            var answer = await Credentials(() => turn == _turn);
             // The tab was closed or connected again while the question was open.
             if (turn != _turn) return;
             if (answer is not { } sign)

@@ -22,7 +22,7 @@ internal sealed class MainWindow : Window
     private readonly Sidebar _sidebar;
     private readonly SearchWindow _search;
     private readonly List<Tab> _tabs = [];
-    private bool _closing, _frameClicked;
+    private bool _closing, _frameClicked, _picking;
     // The tab that the person has just opened and done nothing since.
     private Tab? _justOpened;
 
@@ -152,6 +152,10 @@ internal sealed class MainWindow : Window
     /// </summary>
     public bool MayAskForKeyboard(Tab tab) => _justOpened == tab && Current == tab && IsActive && !_search.IsVisible;
 
+    /// <summary>Whether this tab may open a question in a window of its own now.</summary>
+    public bool MayAsk(Tab tab) => QuestionRule.MayAsk(Current == tab, _search.IsOpen, _picking || OwnedWindows.Any(w => w != _search && w.IsVisible),
+        OperatingSystem.IsWindows() && Keyboard.HasPrompt());
+
     private Tab Make(Host host) => host.Protocol switch
     {
         Protocol.Ssh => new SshTab(this, host),
@@ -233,6 +237,8 @@ internal sealed class MainWindow : Window
             Background = current ? Look.Panel : Brushes.Transparent, BorderBrush = current ? Look.Of(place) : Brushes.Transparent, BorderThickness = new Thickness(0, 3, 0, 0),
             CornerRadius = new CornerRadius(5, 5, 0, 0), Height = 35, Padding = new Thickness(12, 0, 5, 0), Child = Look.Row(8, square, name, close),
         };
+        // A question waits until the person comes here.
+        if (tab.IsWaitingForAnswer) ((StackPanel)head.Child).Children.Insert(2, Look.Text("需要回答", Look.Danger, 11, FontWeight.SemiBold));
         ToolTip.SetTip(head, $"{Book.Now.PathOf(tab.Host)}\n{tab.Host.Address}　{tab.Detail}".Trim());
         head.PointerPressed += (_, e) =>
         {
@@ -402,10 +408,17 @@ internal sealed class MainWindow : Window
 
     public async Task ImportHosts()
     {
-        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        // The dialog of the system is not among the windows of the program, and no question may come on top of it.
+        IReadOnlyList<IStorageFile> files;
+        _picking = true;
+        try
         {
-            Title = "匯入主機", AllowMultiple = true, FileTypeFilter = [new FilePickerFileType("CSV 或 .rdp") { Patterns = ["*.csv", "*.txt", "*.rdp"] }],
-        });
+            files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "匯入主機", AllowMultiple = true, FileTypeFilter = [new FilePickerFileType("CSV 或 .rdp") { Patterns = ["*.csv", "*.txt", "*.rdp"] }],
+            });
+        }
+        finally { _picking = false; }
         if (files.Count == 0) return;
         var next = Book.Now;
         var (added, known, unreadable) = (0, 0, 0);

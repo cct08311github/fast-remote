@@ -78,7 +78,7 @@ internal sealed class Ask : SmallWindow
         var since = System.Diagnostics.Stopwatch.StartNew();
         var body = Look.Column(10, new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap }, Look.Paragraph(text, Look.Quiet));
         if (more is not null) body.Children.Add(more);
-        var good = Look.Button(yes, () => { if ((danger || careful) && since.ElapsedMilliseconds < 600) return; window._yes = true; window.Close(); }, danger ? "danger" : "primary");
+        var good = Look.Button(yes, () => { if ((danger || careful) && QuestionRule.IsTooSoon(since.ElapsedMilliseconds)) return; window._yes = true; window.Close(); }, danger ? "danger" : "primary");
         var no = Look.Button("取消", window.Close);
         window.Fill("FastRemote", 460, body, canRefuse ? [no, good] : [good]);
         window.Opened += (_, _) => { since.Restart(); (danger || careful ? no : good).Focus(); };
@@ -105,10 +105,12 @@ internal sealed class PasswordWindow : SmallWindow
     public static async Task<(string User, byte[] Password)?> Ask(Window owner, Host host, string? user, bool withPassword)
     {
         var window = new PasswordWindow();
+        var since = System.Diagnostics.Stopwatch.StartNew();
         var name = new TextBox { Text = user ?? "", MaxLength = 200 };
         var password = PasswordBox.Make();
         var good = Look.Button("連線", () =>
         {
+            if (QuestionRule.IsTooSoon(since.ElapsedMilliseconds)) return;
             if (name.Text?.Trim() is not { Length: > 0 } typed) { window.Say("請輸入帳號。"); return; }
             window._typed = (typed, PasswordBox.Utf8(password));
             password.Text = "";
@@ -118,7 +120,7 @@ internal sealed class PasswordWindow : SmallWindow
         var body = Look.Column(12, Look.Text($"登入 {host.Name}", size: 16, weight: FontWeight.SemiBold), Look.Text($"{host.Address}，連接埠 {host.RealPort}", Look.Quiet), Field("帳號", name));
         if (withPassword) body.Children.Add(Field("密碼", password, "只用在這次連線，不會儲存。"));
         window.Fill("登入", 400, body, Look.Button("取消", window.Close), good);
-        window.Opened += (_, _) => (user is null || !withPassword ? name : password).Focus();
+        window.Opened += (_, _) => { since.Restart(); (user is null || !withPassword ? name : password).Focus(); };
         await window.ShowDialog(owner);
         return window._typed;
     }
@@ -128,11 +130,12 @@ internal sealed class PasswordWindow : SmallWindow
         var window = new PasswordWindow();
         var box = PasswordBox.Make();
         string? typed = null;
-        var good = Look.Button("開啟", () => { typed = box.Text ?? ""; box.Text = ""; window.Close(); }, "primary");
+        var since = System.Diagnostics.Stopwatch.StartNew();
+        var good = Look.Button("開啟", () => { if (QuestionRule.IsTooSoon(since.ElapsedMilliseconds)) return; typed = box.Text ?? ""; box.Text = ""; window.Close(); }, "primary");
         good.IsDefault = true;
         window.Fill("金鑰檔", 400, Look.Column(12, Look.Text("金鑰檔需要密碼", size: 16, weight: FontWeight.SemiBold), Look.Text(host.Name, Look.Quiet), Field("金鑰檔的密碼", box, "只用在這次連線，不會儲存。")), Look.Button("取消", window.Close), good);
         if (again) window.Say("這個密碼打不開金鑰檔。");
-        window.Opened += (_, _) => box.Focus();
+        window.Opened += (_, _) => { since.Restart(); box.Focus(); };
         await window.ShowDialog(owner);
         return typed;
     }
@@ -154,8 +157,11 @@ internal sealed class AccountWindow : SmallWindow
         password.IsEnabled = keep.IsChecked == true;
         keep.IsCheckedChanged += (_, _) => password.IsEnabled = keep.IsChecked == true;
 
+        // With a reason it is a question of a tab, which can come up while the person types, and saving goes on to sign in.
+        var since = System.Diagnostics.Stopwatch.StartNew();
         var good = Look.Button("儲存", () =>
         {
+            if (reason is not null && QuestionRule.IsTooSoon(since.ElapsedMilliseconds)) return;
             if (user.Text?.Trim() is not { Length: > 0 } typedUser) { Say("請輸入帳號。"); return; }
             var typedDomain = domain.Text?.Trim() ?? "";
             if (typedUser.IndexOf('\\') is > 0 and var at && protocol == Protocol.Rdp) (typedDomain, typedUser) = (typedUser[..at], typedUser[(at + 1)..]);
@@ -191,7 +197,7 @@ internal sealed class AccountWindow : SmallWindow
         body.Children.Add(Field("密碼", password));
         body.Children.Add(keep);
         Fill("帳號", 440, body, Look.Button("取消", Close), good);
-        Opened += (_, _) => (account is null ? name : password).Focus();
+        Opened += (_, _) => { since.Restart(); (account is null ? name : password).Focus(); };
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]

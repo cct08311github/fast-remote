@@ -91,7 +91,8 @@ internal static unsafe partial class Keyboard
     private static nint SearchHandle() =>
         (Application.Current as FastRemoteApp)?.Window?.SearchBox is { IsOpen: true } box && box.TryGetPlatformHandle() is { } handle ? handle.Handle : 0;
 
-    private static bool HasPrompt()
+    /// <summary>Whether a prompt of Windows for a connection is waiting for the person.</summary>
+    public static bool HasPrompt()
     {
         Collect();
         var has = Visible.Count > 0 || _prompt != 0 && IsWindowVisible(_prompt) != 0 && ProcessOf(_prompt) == _promptOwner;

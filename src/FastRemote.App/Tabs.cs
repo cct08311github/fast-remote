@@ -18,6 +18,8 @@ internal abstract class Tab
     private bool _proving;
     // What an attempt with a saved password was started with, while it is under way.
     private (Host Host, Account Account)? _attempt;
+    // The person said not to wait for another tab. That holds for the whole attempt, also when it takes its turn again.
+    private bool _dontWait;
 
     /// <summary>No server can have seen the password. A tab says so when it ends before that point.</summary>
     public bool NothingSent { get; protected set; } = true;
@@ -36,6 +38,8 @@ internal abstract class Tab
     public string Detail { get; private set; } = "";
     /// <summary>Title and text of the last card, for the self-test.</summary>
     public string CardText { get; private set; } = "";
+    private const string Waiting = "需要您回答";
+    public bool IsWaitingForAnswer => State == TabState.Connecting && Detail == Waiting;
     public event Action? Changed;
 
     protected abstract Control Screen { get; }
@@ -48,7 +52,7 @@ internal abstract class Tab
         if (now.Protocol != Host.Protocol) { Window.Close(this); Window.Open(now, byPerson: false); return; }
         Host = now;
         NothingSent = true;
-        (_sent, _proving, _attempt) = (null, false, null);
+        (_sent, _proving, _attempt, _dontWait) = (null, false, null, false);
         ConnectNow();
     }
 
@@ -172,7 +176,7 @@ internal abstract class Tab
     /// The account to sign in with, and whether its saved password may be used. Null when the person said no. Asks when this
     /// address and this account have not been seen together, and when the password was refused before.
     /// </summary>
-    protected async Task<(Account? Account, bool SavedPassword)?> Credentials()
+    protected async Task<(Account? Account, bool SavedPassword)?> Credentials(Func<bool> isWanted)
     {
         // The host as it is now: it can have been changed since the attempt began. The caller says that it was deleted.
         if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } listed) return null;
@@ -184,10 +188,13 @@ internal abstract class Tab
         if (account?.Secret is null || Host.Protocol == Protocol.Rdp && account.User.Length == 0) return (account, false);
         if (account.Refused || Window.SignIns.IsRefused(account.Id))
         {
+            // After a wait everything is looked up again, and it may not need a question any more.
+            if (!Window.MayAsk(this)) return await WaitToAsk($"帳號「{account.Name}」需要新的密碼。", account, false, isWanted) ? await Credentials(isWanted) : null;
             if (!await Window.EditAccount(account, "主機上次拒絕了這組密碼。為了避免帳號被鎖，請輸入新的密碼。")) return null;
-            return await Credentials();
+            return isWanted() ? await Credentials(isWanted) : null;
         }
         if (Book.Now.MaySendPassword(Host)) return (account, true);
+        if (!Window.MayAsk(this)) return await WaitToAsk($"是否把帳號「{account.Name}」儲存的密碼送到這台主機。", account, false, isWanted) ? await Credentials(isWanted) : null;
 
         // What the person sees now is all that a yes is for, even when the list changes while the question is open.
         var shown = Book.Now.AllowanceFor(Host);
@@ -207,15 +214,53 @@ internal abstract class Tab
     }
 
     /// <summary>
+    /// For before every question in a window of its own, as <c>while (!Window.MayAsk(this))</c>, so that nothing comes between
+    /// the last look and the question. Waits with a card, and takes no keyboard. False when the question is not wanted any
+    /// more; then there is a card that says why, or the tab has something newer to do. Only while nothing has been sent.
+    /// </summary>
+    /// <param name="about">What the question is about, for the card.</param>
+    /// <param name="account">The account of the attempt, as it is now.</param>
+    /// <param name="saved">Whether the attempt is going to send the saved password of the account.</param>
+    /// <param name="isWanted">False when the attempt was cancelled or replaced, or the tab closed.</param>
+    protected async Task<bool> WaitToAsk(string about, Account? account, bool saved, Func<bool> isWanted)
+    {
+        // Other tabs must not wait for a question that nobody sees. The turn is asked for again before the password goes out.
+        Window.SignIns.Over(this, true);
+        NothingSent = true;
+        ShowCard(Waiting, $"{about}\n切換到這個分頁，並關閉搜尋和其他視窗後，就會出現問題。");
+        Set(TabState.Connecting, Waiting);
+        while (!Window.MayAsk(this))
+        {
+            await Task.Delay(100);
+            if (!isWanted()) return false;
+            if (saved && !MayStillSendHere(account!)) return false;
+            if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } now)
+            {
+                SayDeleted();
+                return false;
+            }
+            // What would be asked is about the host and the account as they were.
+            if (now.Protocol != Host.Protocol || now.Address != Host.Address || now.RealPort != Host.RealPort || now.KeyFile != Host.KeyFile || !ReferenceEquals(Book.Now.AccountOf(now), account))
+            {
+                Connect();
+                return false;
+            }
+            Host = now;
+        }
+        Set(TabState.Connecting, "連線中");
+        return true;
+    }
+
+    /// <summary>
     /// Waits while another tab finds out whether the saved password is right. False when this tab should not go on; then
     /// there is a card that says why, or the tab has something newer to do.
     /// </summary>
     protected async Task<bool> MayTry(Account account, Func<bool> isWanted)
     {
         var skip = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        while (!skip.Task.IsCompleted && Window.SignIns.Before(account.Id, this) is { } other)
+        while (!_dontWait && Window.SignIns.Before(account.Id, this) is { } other)
         {
-            ShowCard("等另一台先登入", $"「{Window.SignIns.NameOfFirst(account.Id)}」正在用同一組帳號登入。確認密碼正確後，這台會自動接著連線，避免密碼過期時連續失敗而鎖住帳號。", Look.Button("不等了，直接連線", () => skip.TrySetResult()));
+            ShowCard("等另一台先登入", $"「{Window.SignIns.NameOfFirst(account.Id)}」正在用同一組帳號登入。確認密碼正確後，這台會自動接著連線，避免密碼過期時連續失敗而鎖住帳號。", Look.Button("不等了，直接連線", () => { _dontWait = true; skip.TrySetResult(); }));
             Set(TabState.Connecting, "等待中");
             var isSure = await Task.WhenAny(other, skip.Task) != other || await other;
             if (!isWanted()) return false;

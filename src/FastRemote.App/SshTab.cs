@@ -102,7 +102,8 @@ internal sealed class SshTab : Tab
             Set(TabState.Ended, "身分不明確");
             return;
         }
-        var answer = await Credentials();
+        bool IsWanted() => !stop.IsCancellationRequested;
+        var answer = await Credentials(IsWanted);
         stop.ThrowIfCancellationRequested();
         if (answer is not { } sign)
         {
@@ -111,7 +112,7 @@ internal sealed class SshTab : Tab
             return;
         }
         var (account, saved) = sign;
-        if (saved && !await MayTry(account!, () => !stop.IsCancellationRequested)) return;
+        if (saved && !await MayTry(account!, IsWanted)) return;
         string? passphrase = null;
         byte[]? password = null;
         try
@@ -120,16 +121,20 @@ internal sealed class SshTab : Tab
             if (saved && OperatingSystem.IsWindows()) password = Secrets.Open(account!.Secret!, account.Id.ToString());
             else if (Host.KeyFile is null || user is null)
             {
+                while (!Window.MayAsk(this))
+                    if (!await WaitToAsk("登入這台主機需要帳號或密碼。", account, false, IsWanted)) return;
                 if (await PasswordWindow.Ask(Window, Host, user, withPassword: Host.KeyFile is null) is not { } typed) { stop.ThrowIfCancellationRequested(); NotConnected("沒有送出任何帳號或密碼。"); return; }
                 (user, password) = (typed.User, typed.Password);
             }
             stop.ThrowIfCancellationRequested();
-            ShowCard("連線中", $"{Host.Address}，連接埠 {Host.RealPort}", Look.Button("取消", () => { _stop?.Cancel(); NotConnected("已取消。"); }));
-            Set(TabState.Connecting, "連線中");
             _trial = Trial.Begin("SSH");
 
             while (true)
             {
+                // The turn was given up if a question had to wait. Without one this goes straight on.
+                if (saved && !await MayTry(account!, IsWanted)) return;
+                ShowCard("連線中", $"{Host.Address}，連接埠 {Host.RealPort}", Look.Button("取消", () => { _stop?.Cancel(); NotConnected("已取消。"); }));
+                Set(TabState.Connecting, "連線中");
                 int columns, rows;
                 using (_view.Enter()) (columns, rows) = (_view.Text.Columns, _view.Text.Rows);
                 // Each time round, directly before the password is handed over.
@@ -153,7 +158,9 @@ internal sealed class SshTab : Tab
                 catch (SshFailure failure) when (failure.Problem == SshProblem.ServerNotAccepted && shown is not null)
                 {
                     stop.ThrowIfCancellationRequested();
-                    var state = await AcceptServer(shown);
+                    var state = await AcceptServer(shown, account, saved, IsWanted);
+                    stop.ThrowIfCancellationRequested();
+                    if (state is null) return;
                     // Another identity was accepted for this address while the question was open.
                     if (state == ServerState.Changed) throw new SshFailure(SshProblem.ServerChanged, "Another key is known for this address.");
                     if (state == ServerState.New) { NotConnected("沒有接受這台主機的身分，也沒有送出密碼。"); return; }
@@ -162,6 +169,8 @@ internal sealed class SshTab : Tab
                 catch (SshFailure failure) when (failure.Problem == SshProblem.KeyFileLocked)
                 {
                     stop.ThrowIfCancellationRequested();
+                    while (!Window.MayAsk(this))
+                        if (!await WaitToAsk("金鑰檔需要密碼。", account, saved, IsWanted)) return;
                     if (await PasswordWindow.Passphrase(Window, Host, again: passphrase is not null) is not { } typed) { NotConnected("金鑰檔沒有開啟。"); return; }
                     passphrase = typed;
                     stop.ThrowIfCancellationRequested();
@@ -176,13 +185,17 @@ internal sealed class SshTab : Tab
         finally { if (password is not null) System.Security.Cryptography.CryptographicOperations.ZeroMemory(password); }
     }
 
-    /// <summary>New when the server is not accepted.</summary>
-    private async Task<ServerState> AcceptServer(HostKey key)
+    /// <summary>New when the server is not accepted, null when the question is not wanted any more.</summary>
+    private async Task<ServerState?> AcceptServer(HostKey key, Account? account, bool saved, Func<bool> isWanted)
     {
+        var server = new KnownServer(key.Host, key.Port, key.Kind, key.Fingerprint);
+        while (!Window.MayAsk(this))
+            if (!await WaitToAsk("第一次連到這台主機，要請您核對主機的身分。", account, saved, isWanted)) return null;
+        // Another tab can have accepted this address while this one waited.
+        if (Book.Now.StateOf(server) is var known and not ServerState.New) return known;
         var good = await Ask.Show(Window, "第一次連到這台主機", $"請和主機管理員核對指紋，確認沒有連到假的主機。之後指紋不同就會停止連線。", "指紋正確，連線", careful: true,
             more: Look.Column(6, Look.Text($"{key.Host}，連接埠 {key.Port}", Look.Quiet), Fingerprint(key)));
         if (!good) return ServerState.New;
-        var server = new KnownServer(key.Host, key.Port, key.Kind, key.Fingerprint);
         // Against the list as it is now: another tab can have accepted this address while the question was open.
         await Window.Change(() => Book.Change(i => i.WithServer(server)));
         // One that could not be saved is not accepted: nothing is sent, and the question does not come round again and again.
@@ -219,6 +232,8 @@ internal sealed class SshTab : Tab
 
     private async void Forget()
     {
+        // Only from the card that the person sees.
+        if (Window.Current != this) return;
         if (!await Ask.Show(Window, "忘記這台主機原本的身分？", $"只有在管理員確認 {Host.Address} 已重灌或更換金鑰時才這樣做。下次連線會請您核對新的指紋。", "已向管理員確認", danger: true)) return;
         await Window.Change(() =>
         {
@@ -310,6 +325,8 @@ internal sealed class SshTab : Tab
     private Task<bool> MayPaste(string text, bool bracketed)
     {
         var production = Book.Now.PlaceOf(Host) == Place.Production;
+        // The clipboard is read a moment after the key, and the person can have gone to another tab since.
+        if (Window.Current != this) return Task.FromResult(false);
         if (bracketed && !production) return Task.FromResult(true);
         var lines = Paste.Lines(text);
         var preview = new SelectableTextBlock { Text = string.Join('\n', Paste.Prepare(text, false).Split('\r').Take(8)), FontFamily = Look.Fixed, MaxHeight = 170 };

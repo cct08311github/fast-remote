@@ -42,6 +42,63 @@ internal static class SelfTest
         public void Is(TabState state) => Set(state);
         public void IsRefusedWith(Account tried) => Refuse(tried);
         public bool May(Account account) => MayStillSend(account);
+        public async Task<bool> Asks(Account account, Func<bool> isWanted)
+        {
+            while (!Window.MayAsk(this))
+                if (!await WaitToAsk("測試。", account, false, isWanted)) return false;
+            return true;
+        }
+    }
+
+    /// <summary>A question in a window of its own only comes for the tab in front, when nothing else is open.</summary>
+    private static async Task Questions(MainWindow window, Action<bool, string> require)
+    {
+        var (before, front) = (window.Book.Now, window.Current!);
+        var account = new Account { Id = Guid.NewGuid(), Name = "詢問", User = "ops", Protocol = Protocol.Ssh, Secret = [1] };
+        var hosts = Enumerable.Range(0, 2).Select(i => new Host { Id = Guid.NewGuid(), Name = $"詢問 {i}", Address = "192.0.2.1", Protocol = Protocol.Ssh, Account = account.Id }).ToArray();
+        window.Book.Change(n => n with { Accounts = [.. n.Accounts, account], Hosts = [.. n.Hosts, .. hosts] });
+        window.Book.Change(n => n with { Hosts = [.. n.Hosts.Select(h => h.Account == account.Id ? h with { Allowed = n.AllowanceFor(h) } : h)] });
+        var tabs = hosts.Select(h => new Probe(window, window.Book.Now.Hosts.Single(n => n.Id == h.Id))).ToArray();
+        foreach (var tab in tabs) window.Add(tab);
+        window.Select(front);
+        static async Task<bool> Ends(Task<bool> wait) => await Task.WhenAny(wait, Task.Delay(2000)) == wait;
+
+        // It holds the first turn, as with the question about a new server.
+        require(await tabs[0].Try(account), "The first tab may not sign in.");
+        var other = tabs[1].Try(account);
+        var asks = tabs[0].Asks(account, () => true);
+        require(!asks.IsCompleted && tabs[0].IsWaitingForAnswer && tabs[0].CardText.StartsWith("需要您回答", StringComparison.Ordinal) && window.Current == front, "A tab behind does not wait with its question.");
+        require(await Ends(other) && other.Result, "The other tabs wait for a question that nobody sees.");
+        window.Select(tabs[0]);
+        require(await Ends(asks) && asks.Result, "The question does not come when its tab is chosen.");
+
+        var dialog = new TrialWindow();
+        dialog.Show(window);
+        asks = tabs[0].Asks(account, () => true);
+        await Task.Delay(250);
+        require(!asks.IsCompleted, "A question comes on top of another window.");
+        dialog.Close();
+        require(await Ends(asks) && asks.Result, "The question does not come when the other window is closed.");
+        window.Find();
+        require(!window.MayAsk(tabs[0]), "A question may come while the person searches.");
+        window.SearchBox.Hide();
+
+        window.Select(front);
+        var wanted = true;
+        asks = tabs[0].Asks(account, () => wanted);
+        wanted = false;
+        require(await Ends(asks) && !asks.Result, "A cancelled attempt goes on waiting.");
+        asks = tabs[0].Asks(account, () => true);
+        window.Book.Remove(tabs[0].Host);
+        require(await Ends(asks) && !asks.Result && tabs[0].State == TabState.Ended, "A deleted host goes on waiting.");
+        asks = tabs[1].Asks(account, () => true);
+        var connects = tabs[1].Connects;
+        window.Book.Put(tabs[1].Host with { Address = "192.0.2.2" });
+        // Signed in attempts are cancelled by the change itself, others start again.
+        require(await Ends(asks) && !asks.Result && (tabs[1].State == TabState.Ended || tabs[1].Connects > connects), "A changed host is asked about as it was.");
+
+        foreach (var tab in tabs) window.Close(tab);
+        window.Book.Change(_ => before);
     }
 
     /// <summary>Which tab may send a saved password, and which results count for it.</summary>
@@ -237,6 +294,7 @@ internal static class SelfTest
             }
             for (var i = 0; i < 20; i++) { window.Select(window.Tabs[i % 2]); await Settle(20); }
             await FirstTurns(window, Require);
+            await Questions(window, Require);
             if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FASTREMOTE_TEST_HOST") is { Length: > 0 } host) await LiveTest.Run(window, host, problems, desktop);
             File.WriteAllText(Path.Combine(folder, "selftest.txt"), $"searchable after {Trial.SearchableAfter:0} ms\n20000 lines in {flood} ms\nlongest wait in ms during a flood:{worst}\nsearch {Trial.Middle(Trial.Searches)}\nswitch {Trial.Middle(Trial.Switches)}\nrefused protections: {string.Join(", ", Trial.RefusedProtections)}\n{(problems.Count == 0 ? "passed" : "FAILED\n" + string.Join('\n', problems))}\n");
         }
