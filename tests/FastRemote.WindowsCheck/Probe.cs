@@ -62,10 +62,14 @@ internal static unsafe partial class Probe
         // Under the person's own folder, whose access list lets the person in also without administrator rights.
         var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), $"FastRemoteCheck-{Guid.NewGuid():N}");
         Directory.CreateDirectory(folder);
-        // The real main program, started so that it has the rights of a person who is no administrator. It labels itself.
-        using var main = ConnectionProcess.Start(program, ["--selftest-silent", Path.Combine(results, "probed")], level: ConnectionLevel.Medium);
+        // The real main program. Nothing but itself puts a label on it, which is read while it is still suspended.
+        using var main = new MainProgram(program, "--selftest-silent", Path.Combine(results, "probed"));
         try
         {
+            var before = main.Label();
+            fact($"label of the main program before it runs: \"{before}\"");
+            Require(!LabelRule.Protects(before, false, true), "The main program is protected before it runs, so a refusal would not be its own doing.");
+            main.Run();
             Require(Labels.ProtectFolder(folder), "The folder cannot be protected.");
             var store = new Store(folder, new WindowsProtection());
             void Save(string name)
@@ -91,6 +95,9 @@ internal static unsafe partial class Probe
 
             // Gives the main program the time to start and set its label.
             Thread.Sleep(5000);
+            var after = main.Label();
+            fact($"label that the main program has set itself: \"{after}\"");
+            Require(LabelRule.Protects(after, false, true), "The main program did not protect its process.");
             string[] targets =
             [
                 .. files.SelectMany(f => new[] { $"read|{f}", $"write|{f}" }),
@@ -110,11 +117,10 @@ internal static unsafe partial class Probe
         }
         finally
         {
-            main.Kill();
+            main.Dispose();
             try { Directory.Delete(folder, true); }
             catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { }
         }
-
     }
 
     private static string[] Ask(ConnectionLevel level, string[] targets)
