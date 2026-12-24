@@ -14,8 +14,9 @@ namespace FastRemote.WindowsCheck;
 /// window (src/FastRemote.App/LowSignInTest.cs); from here come the mouse and the keys, and what can be seen from outside:
 /// the server's log and its keys, the integrity and the label of the connection process, and the screen.
 ///
-/// First the unchanged product, with a relay that does the X.224 negotiation. Exit 3: it cannot sign in that way, and the
-/// product has to be published again with tests/FastRemote.WindowsCheck/LowSignIn.targets and given here with --changed.
+/// First the unchanged product, with a relay that does the X.224 negotiation. Exit 3, only for the one limit of the server
+/// that LowSignInVerdict recognises: the product has to be published again with tests/FastRemote.WindowsCheck/
+/// LowSignIn.targets and given here with --changed. Every other failure is 1.
 /// </summary>
 internal static unsafe partial class LowSignIn
 {
@@ -35,6 +36,11 @@ internal static unsafe partial class LowSignIn
             return 2;
         }
         Console.OutputEncoding = Encoding.UTF8;
+        if (LowSignInVerdict.Test() is { Count: > 0 } wrong)
+        {
+            Console.WriteLine($"The table of answers is wrong:\n  {string.Join("\n  ", wrong)}");
+            return 1;
+        }
         var target = IPEndPoint.Parse(Setting("FASTREMOTE_NLA_SERVER"));
         var events = Setting("FASTREMOTE_NLA_EVENTS");
         var serverLog = Setting("FASTREMOTE_NLA_LOG");
@@ -67,6 +73,7 @@ internal static unsafe partial class LowSignIn
         using var process = Process.GetProcessById(app.Id);
         _ = process.SafeHandle;
         using var tooLong = new Timer(_ => { try { process.Kill(true); } catch (Exception) { } }, null, 480_000, Timeout.Infinite);
+        var logBefore = Shared(serverLog).Length;
         app.Run();
         using var lines = new StreamReader(app.Output, Encoding.UTF8);
         var clock = Stopwatch.StartNew();
@@ -159,19 +166,19 @@ internal static unsafe partial class LowSignIn
             }
         }
 
-        if (!isChanged && exit == 3 && relay.Connections > 0 && Passed("question"))
+        if (!isChanged && exit == 3)
         {
+            string Log() => Shared(serverLog) is var all ? all[Math.Min(logBefore, all.Length)..] : "";
+            var isKnown = Passed("question") && Until(5000, () => LowSignInVerdict.IsNotNegotiated(Log(), relay.ServerClosedAfterNegotiating));
             var reason = string.Join("; ", said.GetValueOrDefault("signin", []).Select(s => s.Facts));
-            var errors = Shared(serverLog).Split('\n').Where(l => l.Contains("[ERROR]", StringComparison.Ordinal)).TakeLast(8).ToArray();
+            var errors = Log().Split('\n').Where(l => l.Contains("[ERROR]", StringComparison.Ordinal)).TakeLast(8).ToArray();
             foreach (var error in errors) Console.WriteLine($"    server: {error.Trim()}");
-            var line = relay.SawTls && Count(serverLog, refusal) == 0
-                // libfreerdp/core/gcc.c, gcc_read_client_core_data, of the server's version. That this is what happened here
-                // is read from the source, not from the server, whose lines follow.
-                ? $"UNCHANGED PRODUCT | not possible with this server: closed after the negotiation that the relay did; FreeRDP closes a client whose serverSelectedProtocol is not the negotiated protocol, and this client did not negotiate. Seen: {reason}"
-                : $"UNCHANGED PRODUCT | did not sign in, not known to be for the negotiation (the program {(relay.SawTls ? "began with TLS" : "did not begin with TLS")}, {Count(serverLog, refusal)} refusals in the server's log): {reason}";
+            var line = isKnown
+                ? $"UNCHANGED PRODUCT | not possible with this server: it refuses a client whose serverSelectedProtocol is not the negotiated protocol, and this client did not negotiate. Seen: {reason}"
+                : $"UNCHANGED PRODUCT did not sign in, reason not known: {reason}";
             Console.WriteLine(line);
             File.WriteAllText($"{results}/unchanged.txt", line + "\n" + string.Concat(errors.Select(e => e.Trim() + "\n")));
-            return 3;
+            if (isKnown) return 3;
         }
 
         Set("nothing-left", exit == 0 && Until(5000, () => Process.GetProcessesByName(Path.GetFileNameWithoutExtension(program)).Length == 0),

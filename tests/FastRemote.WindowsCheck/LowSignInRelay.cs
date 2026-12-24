@@ -15,8 +15,11 @@ internal sealed class LowSignInRelay
     private int _connections;
 
     public int Port { get; }
-    /// <summary>Whether a client began with TLS, so that the relay did the negotiation for it.</summary>
-    public bool SawTls { get; private set; }
+    /// <summary>
+    /// Whether a client began with TLS, the server selected CredSSP for the relay's negotiation, and the server closed that
+    /// connection first.
+    /// </summary>
+    public bool ServerClosedAfterNegotiating { get; private set; }
     public int Connections => Volatile.Read(ref _connections);
 
     public LowSignInRelay(IPEndPoint server, bool negotiates)
@@ -46,9 +49,9 @@ internal sealed class LowSignInRelay
             void Say(string text) => Console.WriteLine($"  relay {number}: {text}");
             var startsWithTls = first[0] == 0x16;
             Say($"the program starts with {(startsWithTls ? "TLS" : first[0] == 3 ? "an X.224 request of its own" : $"byte {first[0]}")}");
-            SawTls |= startsWithTls;
             await to.ConnectAsync(server);
-            if (negotiates && startsWithTls)
+            var negotiated = negotiates && startsWithTls;
+            if (negotiated)
             {
                 // TPKT, X.224 connection request, and RDP_NEG_REQ with PROTOCOL_HYBRID, which is CredSSP.
                 await to.GetStream().WriteAsync(new byte[] { 3, 0, 0, 19, 14, 0xE0, 0, 0, 0, 0, 0, 1, 0, 8, 0, 2, 0, 0, 0 });
@@ -62,7 +65,13 @@ internal sealed class LowSignInRelay
                 Say("the server selects CredSSP; from here every byte is passed on as it is");
             }
             await to.GetStream().WriteAsync(first.AsMemory(0, read));
-            await Task.WhenAny(from.GetStream().CopyToAsync(to.GetStream()), to.GetStream().CopyToAsync(from.GetStream()));
+            var fromServer = to.GetStream().CopyToAsync(from.GetStream());
+            var ended = await Task.WhenAny(from.GetStream().CopyToAsync(to.GetStream()), fromServer);
+            if (ended == fromServer)
+            {
+                Say("the server closed the connection");
+                ServerClosedAfterNegotiating |= negotiated;
+            }
             await Task.Delay(300);
         }
         catch (Exception problem) when (problem is IOException or SocketException or ObjectDisposedException) { Console.WriteLine($"  relay: {problem.Message}"); }

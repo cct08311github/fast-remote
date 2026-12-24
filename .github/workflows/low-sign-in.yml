@@ -50,21 +50,34 @@ jobs:
         shell: pwsh
         timeout-minutes: 18
         run: |
+          # The sentence of the last step says which program passed.
+          function Say($sentence) { "LOW_SIGN_IN_RESULT=$sentence" >> $env:GITHUB_ENV }
           artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote/FastRemote.exe artifacts/results/unchanged --low-sign-in
-          # 3: the unchanged product cannot sign in to this server. Then the product that differs in one value.
-          if ($LASTEXITCODE -ne 3) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -eq 0) { Say 'PASSED: the unchanged product.'; exit 0 }
+          # 3, and nothing else: this server's known refusal of a client that did not negotiate. Then the product that differs
+          # in one value.
+          if ($LASTEXITCODE -ne 3) { Say 'NOT PASSED: the unchanged product failed, see the table and the lines of this step.'; exit 1 }
+          $why = 'because this server refuses a client that did not negotiate the protocol, so the unchanged product cannot sign in to it'
           dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote-changed --artifacts-path artifacts/build-changed `
             "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/FastRemote.WindowsCheck/LowSignIn.targets" -p:LowSignInChanged=true
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE) { Say 'NOT PASSED: the product with one value changed did not build.'; exit 1 }
           artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote-changed/FastRemote.exe artifacts/results/changed --low-sign-in --changed
-          exit $LASTEXITCODE
+          if ($LASTEXITCODE) { Say "NOT PASSED: the product with one value changed (PutNegotiateSecurity true) failed; it was run $why."; exit 1 }
+          Say "PASSED: not the unchanged product, but the product with one value changed (PutNegotiateSecurity true), $why."
       - name: The end of the server's log
         if: failure()
         shell: pwsh
-        run: Get-Content C:\target\server.log -ErrorAction Ignore | Where-Object { $_ -notmatch '^\s+[/+-]' } | Select-Object -Last 60
+        run: Get-Content C:\target\server.log -ErrorAction Ignore | Where-Object { $_ -notmatch '^\s+[/+-]|\[TRACE\]' } | Select-Object -Last 60
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: low-sign-in-results
           path: artifacts/results
           retention-days: 14
+      - name: Which program passed
+        if: always()
+        shell: pwsh
+        run: |
+          $sentence = $env:LOW_SIGN_IN_RESULT ? $env:LOW_SIGN_IN_RESULT : 'NOT PASSED: the check did not get as far as a result.'
+          $sentence >> $env:GITHUB_STEP_SUMMARY
+          $sentence

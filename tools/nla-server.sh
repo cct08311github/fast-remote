@@ -26,9 +26,10 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=target.test -addext 
 cp "$folder/shadow.crt" /mnt/c/target/target.cer
 # The screen changes all the time between two greens, both of which the check counts as the colour of the remote side:
 # the server sends only what has changed. The graphics pipeline is off, which is what the control was seen to draw.
+# The check tells one refusal of the server only by its trace: tests/FastRemote.WindowsCheck/LowSignInVerdict.cs.
 cat > /root/serve.sh <<SERVE
 export DISPLAY=:10
-export WLOG_FILTER=com.freerdp.client.shadow:DEBUG,com.freerdp.server.shadow:DEBUG,com.freerdp.channels.rdpgfx.server:DEBUG,com.freerdp.channels.drdynvc.server:DEBUG,com.freerdp.core.capabilities:INFO
+export WLOG_FILTER=com.freerdp.client.shadow:DEBUG,com.freerdp.server.shadow:DEBUG,com.freerdp.channels.rdpgfx.server:DEBUG,com.freerdp.channels.drdynvc.server:DEBUG,com.freerdp.core:TRACE
 Xvfb :10 -screen 0 900x650x24 > /mnt/c/target/xvfb.log 2>&1 &
 sleep 3
 xsetroot -solid '#00a060'
