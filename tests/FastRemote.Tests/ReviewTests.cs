@@ -156,6 +156,162 @@ public sealed class ReviewTests : IDisposable
     }
 
     [Fact]
+    public void AReadOnlyLockFileStopsNeitherReadingNorSaving()
+    {
+        Make().Save(With(new Inventory(), "first"));
+        File.SetAttributes(At("hosts.lock"), FileAttributes.ReadOnly);
+        try
+        {
+            var store = Make();
+            var list = store.Load().Inventory;
+            Assert.Equal(["first"], list.Hosts.Select(h => h.Name));
+            store.Save(With(list, "second"));
+            Assert.Equal(["first", "second"], Names());
+        }
+        finally { File.SetAttributes(At("hosts.lock"), FileAttributes.Normal); }
+    }
+
+    [Fact]
+    public void WithALockThatCannotBeOpenedTheListIsShownAndNothingIsWritten()
+    {
+        Make().Save(With(new Inventory(), "first"));
+        File.Delete(At("hosts.lock"));
+        Directory.CreateDirectory(At("hosts.lock"));
+        Refused();
+    }
+
+    [Fact]
+    public void InAFolderWhereNoFileCanBeMadeTheListIsShownAndNothingIsWritten()
+    {
+        // Windows has no such mark for a folder.
+        if (OperatingSystem.IsWindows()) return;
+        Make().Save(With(new Inventory(), "first"));
+        File.Delete(At("hosts.lock"));
+        File.SetUnixFileMode(_folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try { Refused(); }
+        finally { File.SetUnixFileMode(_folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+    }
+
+    /// <summary>The list can be read, and a save says why it does not happen.</summary>
+    private void Refused()
+    {
+        var before = File.ReadAllBytes(At("hosts.json"));
+        var store = Make();
+        var (list, trust) = store.Load();
+        Assert.Equal(Trust.Intact, trust);
+        Assert.Equal(["first"], list.Hosts.Select(h => h.Name));
+        var refused = Assert.Throws<UnauthorizedAccessException>(() => store.Save(With(list, "second")));
+        Assert.Contains("hosts.lock", refused.Message);
+        Assert.Contains("沒有寫入任何資料", refused.Message);
+        Assert.Equal(before, File.ReadAllBytes(At("hosts.json")));
+        Assert.Empty(Directory.GetFiles(_folder, "*.new"));
+    }
+
+    [Fact]
+    public void ABusyLockAtTheStartStillShowsAListThatThisProgramSigned()
+    {
+        Make().Save(With(new Inventory(), "first"));
+        var fresh = At("hosts.json.0123456789abcdef0123456789abcdef.new");
+        File.WriteAllText(fresh, "being written by the one that has the lock");
+        using var held = new FileStream(At("hosts.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var store = Make();
+        store.Wait = _ => { };
+        var (list, trust) = store.Load();
+        Assert.Equal(Trust.Intact, trust);
+        Assert.Equal(["first"], list.Hosts.Select(h => h.Name));
+        Assert.True(File.Exists(fresh));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("damaged")]
+    [InlineData("changed")]
+    public void ABusyLockAtTheStartAsksForANewStartWhenTheFileIsNotOurs(string? main)
+    {
+        Make().Save(With(new Inventory(), "first"));
+        if (main is null) File.Delete(At("hosts.json"));
+        // A whole list that is not as this program signed it.
+        else if (main == "changed") File.WriteAllText(At("hosts.json"), File.ReadAllText(At("hosts.json")).Replace("first", "other"));
+        else File.WriteAllText(At("hosts.json"), main);
+        using var held = new FileStream(At("hosts.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var store = Make();
+        store.Wait = _ => { };
+        var refused = Assert.Throws<IOException>(() => store.Load());
+        Assert.Equal(Store.BusyAtStart, refused.Message);
+        Assert.Contains("重新啟動 FastRemote", refused.Message);
+    }
+
+    [Theory]
+    [InlineData("written elsewhere")]
+    [InlineData("the move fails")]
+    public void ASaveThatFailsLeavesNoFreshFile(string how)
+    {
+        Make().Save(With(new Inventory(), "first"));
+        var store = Make();
+        var list = store.Load().Inventory;
+        store.BeforeStep = step =>
+        {
+            if (step != "replace hosts.json") return;
+            if (how == "written elsewhere") File.WriteAllText(At("hosts.json"), "written by another");
+            else throw new IOException("the move");
+        };
+        Assert.Throws<IOException>(() => store.Save(With(list, "mine")));
+        Assert.Empty(Directory.GetFiles(_folder, "*.new"));
+    }
+
+    [Fact]
+    public void WhenTheFreshFileCannotBeRemovedTheFirstErrorIsStillTheOneThatCounts()
+    {
+        Make().Save(With(new Inventory(), "first"));
+        var store = Make();
+        var list = store.Load().Inventory;
+        var tried = false;
+        store.BeforeStep = step =>
+        {
+            if (step == "replace hosts.json") throw new IOException("the move");
+            if (!step.StartsWith("delete ", StringComparison.Ordinal)) return;
+            tried = true;
+            throw new IOException("the removal");
+        };
+        Assert.Equal("the move", Assert.Throws<IOException>(() => store.Save(With(list, "mine"))).Message);
+        Assert.True(tried);
+    }
+
+    [Fact]
+    public void AfterMovesThatFailSomeoneIsToldToLookAgain()
+    {
+        var moves = new Moves();
+        var (told, runs, order) = (0, 0, new List<string>());
+        void Move(Func<bool> _)
+        {
+            if (++runs > 100) return;
+            moves.Then(() => order.Add("action"));
+            moves.Run(Move);
+            throw new InvalidOperationException();
+        }
+        Assert.Throws<InvalidOperationException>(() => moves.Run(Move, () => { told++; order.Add("told"); }));
+        Assert.Equal(1, told);
+        // Before what waited, so that nothing of it counts on a move that did not happen.
+        Assert.Equal("told", order[0]);
+        Assert.Throws<InvalidOperationException>(() => moves.Run(_ => throw new InvalidOperationException(), () => told++));
+        Assert.Equal(2, told);
+    }
+
+    [Fact]
+    public void NobodyIsToldToLookAgainWhenTheNewestMoveWasMade()
+    {
+        var moves = new Moves();
+        var told = 0;
+        Assert.True(moves.Run(_ => { }, () => told++));
+        Assert.Throws<InvalidOperationException>(() => moves.Run(_ =>
+        {
+            moves.Run(_ => { });
+            throw new InvalidOperationException();
+        }, () => told++));
+        Assert.Equal(0, told);
+    }
+
+    [Fact]
     public void NoTextAdvisesAnAccountWithoutASavedPassword()
     {
         var (_, text, _) = RdpReasons.Explain(99999, 0, false, saved: true);

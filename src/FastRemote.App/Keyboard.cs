@@ -259,6 +259,13 @@ internal static unsafe partial class Keyboard
                 Note("a connection kept the keyboard although its window is closed to input");
                 // The looks that follow go on trying.
                 Expect();
+            },
+            // A move that failed may have left the keyboard with a connection that is not in front. The next look moves it
+            // again, and until then no connection is given it.
+            () =>
+            {
+                _isStuck = true;
+                Expect();
             });
     }
 

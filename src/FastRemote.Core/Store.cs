@@ -31,9 +31,11 @@ public enum Trust
 public sealed partial class Store(string folder, IProtection protection)
 {
     public const string KeyCannotBeOpened = "Windows 目前無法解開金鑰檔，已儲存的密碼暫時停用，清單也暫時不能修改；原有資料都保留著。請重新登入 Windows 後再開啟 FastRemote。如果仍然不行，請把資料夾裡的 file.key 改名後再開啟，之後需要重新輸入密碼。";
+    public const string BusyAtStart = "另一個 FastRemote 正在讀寫主機清單，這次沒有讀到清單，也不會儲存任何變更。請重新啟動 FastRemote。";
     private const string KeyPurpose = "FastRemote file key";
     private const string WrittenElsewhere = "清單已被另一個 FastRemote 視窗更新，這次的變更沒有儲存。請重新啟動 FastRemote 後再改一次。";
     private const string Busy = "另一個 FastRemote 正在讀寫主機清單，這次沒有寫入任何資料。請稍後再試一次。";
+    private const string NoLock = "無法使用主機清單資料夾裡的 hosts.lock，這次沒有寫入任何資料。請確認它是一般檔案，而且目前的使用者可以讀取它、也可以在資料夾裡建立檔案。";
     // Two seconds in all.
     private const int LockTries = 80, LockWait = 25;
     private const int LargestFile = 32 * 1024 * 1024;
@@ -60,10 +62,14 @@ public sealed partial class Store(string folder, IProtection protection)
 
     public (Inventory Inventory, Trust Trust) Load()
     {
-        using var alone = Directory.Exists(folder) ? Lock() : null;
+        var isBusy = false;
+        using var alone = Directory.Exists(folder) ? LockToRead(out isBusy) : null;
         if (alone is not null) RemoveFresh();
         var main = BytesOf(FilePath);
         _last = Print(main);
+        // Whoever has the lock puts a new file in its place in one step, so one that this program signed is whole. Anything
+        // else needs the lock: the file may be about to be written for the first time.
+        if (isBusy) return main is not null && Read(main) is (var own, Trust.Intact) ? (own, Trust.Intact) : throw new IOException(BusyAtStart);
         if (main is null && !File.Exists(BackupPath)) return (new Inventory(), Trust.Intact);
         // A power cut can leave a broken file behind. The backup is at most one change older. A file that only cannot be read
         // just now, because another program holds it, is an error instead: with the older backup in use, the next change
@@ -199,6 +205,21 @@ public sealed partial class Store(string folder, IProtection protection)
     }
 
     /// <summary>
+    /// The lock for reading, or none. Without the rights for it the list can still be shown, and saving says what is wrong.
+    /// </summary>
+    private FileStream? LockToRead(out bool isBusy)
+    {
+        isBusy = false;
+        try { return Lock(); }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (IOException problem) when (problem.Message == Busy)
+        {
+            isBusy = true;
+            return null;
+        }
+    }
+
+    /// <summary>
     /// One reader or writer at a time, also from another Windows session of the same user. The lock is a file that is held
     /// open, so it has no name that others can take, and it goes with the process.
     /// </summary>
@@ -206,7 +227,9 @@ public sealed partial class Store(string folder, IProtection protection)
     {
         for (var i = 0; ; i++)
         {
-            try { return new FileStream(Path.Combine(folder, "hosts.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            // Only for reading, so that a file that is marked read-only still serves.
+            try { return new FileStream(Path.Combine(folder, "hosts.lock"), FileMode.OpenOrCreate, FileAccess.Read, FileShare.None); }
+            catch (UnauthorizedAccessException problem) { throw new UnauthorizedAccessException(NoLock, problem); }
             catch (IOException problem) when (IsHeld(problem))
             {
                 if (i == LockTries) throw new IOException(Busy, problem);
@@ -314,12 +337,21 @@ public sealed partial class Store(string folder, IProtection protection)
     {
         var fresh = $"{path}.{Guid.NewGuid():N}.new";
         Step("write", path + ".new");
-        using (var file = new FileStream(fresh, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        try
         {
-            file.Write(bytes);
-            file.Flush(true);
+            using (var file = new FileStream(fresh, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                file.Write(bytes);
+                file.Flush(true);
+            }
+            MoveIntoPlace(fresh, path, true, lastLook);
         }
-        MoveIntoPlace(fresh, path, true, lastLook);
+        catch (Exception)
+        {
+            // It can have a newly typed password in it. What made the write fail is what goes on to the caller.
+            Possible(() => { if (File.Exists(fresh)) Delete(fresh); });
+            throw;
+        }
     }
 
     private void MoveIntoPlace(string from, string to, bool overwrite, Action? lastLook = null) => Patiently(() =>

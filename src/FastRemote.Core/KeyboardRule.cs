@@ -137,7 +137,12 @@ public sealed class Moves
     /// Runs this move, which is told whether a newer one waits. False when a move is running: then this one is carried out
     /// after it, and not yet when this returns.
     /// </summary>
-    public bool Run(Action<Func<bool>> move)
+    /// <param name="move">The move.</param>
+    /// <param name="lastFailed">
+    /// Called when the last move that was made failed, or the ones after it were given up: nobody has seen to the keyboard
+    /// then. It comes before what waits for the moves.
+    /// </param>
+    public bool Run(Action<Func<bool>> move, Action? lastFailed = null)
     {
         _next = move;
         if (_isRunning) return false;
@@ -164,6 +169,7 @@ public sealed class Moves
             }
         }
         finally { _isRunning = false; }
+        if (inARow > 0) lastFailed?.Invoke();
         while (!_isRunning && _after.TryDequeue(out var then)) then();
         failed?.Throw();
         return true;

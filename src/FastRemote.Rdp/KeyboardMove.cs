@@ -23,7 +23,8 @@ public static unsafe partial class KeyboardMove
     /// <param name="done">
     /// How the move ended and whether taking back once was not enough. Only for a move that no newer one has overtaken.
     /// </param>
-    public static bool Do(nint main, nint open, Action<Func<bool>> closeOthers, Action openTheOne, Func<nint> to, Action<string>? record, Action<Moved, bool> done) => Latest.Run(isOvertaken =>
+    /// <param name="failed">A move failed and none was made after it, see <see cref="Moves.Run"/>.</param>
+    public static bool Do(nint main, nint open, Action<Func<bool>> closeOthers, Action openTheOne, Func<nint> to, Action<string>? record, Action<Moved, bool> done, Action? failed = null) => Latest.Run(isOvertaken =>
     {
         var retried = false;
         // The keyboard is inside the main window but not in the window itself, and not in the place that stays open.
@@ -57,7 +58,7 @@ public static unsafe partial class KeyboardMove
         }
         var moved = HandOver.Do(isOvertaken, () => closeOthers(isOvertaken), TakeBack, IsInClosed, openTheOne);
         if (moved != Moved.Overtaken) done(moved, retried);
-    });
+    }, failed);
 
     /// <summary>For what needs the move to be carried out, like asking a connection to take the keyboard.</summary>
     public static void After(Action action) => Latest.Then(action);

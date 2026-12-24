@@ -30,6 +30,7 @@ internal sealed class HostBook
             // Without a store nothing is written, as when the list cannot be read.
             return trust == Trust.Locked ? new HostBook(list) { Problem = Store.KeyCannotBeOpened + "資料夾：" + Folder } : new HostBook(list, store);
         }
+        catch (IOException problem) when (problem.Message == Store.BusyAtStart) { return new HostBook(new Inventory()) { Problem = problem.Message }; }
         catch (Exception problem) when (problem is InvalidDataException or IOException or UnauthorizedAccessException)
         {
             return new HostBook(new Inventory()) { Problem = "主機清單無法讀取，這次的變更不會儲存。清單檔在：" + Folder };
