@@ -18,6 +18,7 @@ internal sealed unsafe partial class MainWindow : IDisposable
     public nint Handle { get; private set; }
     public uint ThreadId { get; private set; }
     public int KeysSeen;
+    public volatile string LastTake = "";
 
     public MainWindow(int width, int height)
     {
@@ -83,7 +84,11 @@ internal sealed unsafe partial class MainWindow : IDisposable
             // The same order as in the program: first take the keyboard back, then change who may have it.
             case 0x8001 or 0x8003:
                 SetFocus(window);
+                var taken = Focus();
                 foreach (var place in _current!._places) EnableWindow(place, message == 0x8003 && place == w ? 1 : 0);
+                var closed = Focus();
+                // For a wrong turn: whether a connection got the keyboard before its window was closed to input, or after.
+                _current.LastTake = $"right after SetFocus it was with process {taken.Process} {(taken.Window == window ? "(this window)" : ClassOf(taken.Window))}, right after closing the windows with {closed.Process} {(closed.Window == window ? "(this window)" : ClassOf(closed.Window))}";
                 return 0;
             case 0x8002: return _current!.MakePlace(window, (int)w, (int)(w >> 32), (int)l, (int)(l >> 32));
             case 0x100: Interlocked.Increment(ref _current!.KeysSeen); return 0;

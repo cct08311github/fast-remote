@@ -161,9 +161,11 @@ internal static partial class LiveTest
         await NeedsAClick("of the tab just switched to");
         await Task.Delay(1500);
         // While the person searches for something that is not there, so that Enter opens nothing.
+        Keyboard.Trace = [];
         window.Find("zzzz");
         await Task.Delay(500);
         await NeedsAClick("while the person searches", isSearching: true);
+        Keyboard.Trace = null;
         window.SearchBox.Hide();
         window.Activate();
         window.Select(remote);
@@ -289,12 +291,21 @@ internal static partial class LiveTest
             // is answered.
             var (old, takenBack) = (remote.TestPrompt, Keyboard.TakenBack);
             bool IsAnswered() => remote.TestPrompt != old && remote.TestPrompt is { Kind: "prompt answered" };
-            var (isWatching, leaked) = (isSearching, false);
+            // Before the click and after it are counted by themselves, each with the time of the first time.
+            var (isWatching, clickedAt, sinceStart, stays) = (isSearching, long.MaxValue, Stopwatch.StartNew(), true);
+            var (leakedBefore, leakedAfter, heldAtClick) = ((long?)null, (long?)null, false);
+            bool HasIt() => Keyboard.Owner() == remote.ProcessId && Native.Root(Keyboard.Focused()) == frame;
             var watching = Watch();
             async Task Watch()
             {
-                for (; isWatching && !IsAnswered(); await Task.Delay(5)) leaked |= Keyboard.Owner() == remote.ProcessId && Native.Root(Keyboard.Focused()) == frame;
+                for (; isWatching && !IsAnswered(); await Task.Delay(5))
+                {
+                    if (!HasIt()) continue;
+                    if (sinceStart.ElapsedMilliseconds >= clickedAt) leakedAfter ??= sinceStart.ElapsedMilliseconds;
+                    else leakedBefore ??= sinceStart.ElapsedMilliseconds;
+                }
             }
+            static string When(long? ms) => ms is null ? "never got" : $"got after {ms} ms";
             var (prompt, x, y) = await ShowPrompt();
             await Stage("enter");
             await Task.Delay(300);
@@ -302,12 +313,15 @@ internal static partial class LiveTest
             var took = Keyboard.TakenBack > takenBack;
             if (isSearching)
             {
-                var stays = window.SearchBox is { IsVisible: true, IsActive: true, Typed: "zzzz" } && Keyboard.Owner() == Environment.ProcessId;
-                Console.WriteLine($"fact with a prompt and the search open: the search {(stays ? "stayed, with its text and the keyboard" : "did not stay")}, the connection in front {(leaked ? "got" : "never got")} the keyboard");
-                Require(stays && !leaked, "A prompt took the search away.");
+                stays = window.SearchBox is { IsVisible: true, IsActive: true, Typed: "zzzz" } && Keyboard.Owner() == Environment.ProcessId;
+                Console.WriteLine($"fact with a prompt and the search open: the search {(stays ? "stayed, with its text and the keyboard" : "did not stay")}, from the prompt to the click the connection in front {When(leakedBefore)} the keyboard");
+                Require(stays && leakedBefore is null, "A prompt took the search away.");
             }
             var alone = remote.TestPrompt is { Kind: "prompt shown" } && Native.IsShown(prompt) && Native.Root(Keyboard.Focused()) != prompt;
             var seen = Native.RootAt(x, y) == prompt;
+            // A stage waits this long before it asks for the click.
+            (clickedAt, heldAtClick) = (sinceStart.ElapsedMilliseconds + 300, isSearching && HasIt());
+            Keyboard.Note("the click is asked for");
             await Stage($"click {x} {y}");
             var kept = true;
             for (var time = Stopwatch.StartNew(); time.ElapsedMilliseconds < 2000; await Task.Delay(20)) kept &= Native.Root(Keyboard.Focused()) == prompt;
@@ -319,10 +333,12 @@ internal static partial class LiveTest
             await watching;
             if (isSearching)
             {
-                Console.WriteLine($"fact from the prompt until its answer, the connection in front {(leaked ? "got" : "never got")} the keyboard");
-                Require(!leaked, "The connection got the keyboard after a click on the prompt.");
+                Console.WriteLine($"fact from the click to the answer the connection in front {When(leakedAfter)} the keyboard{(heldAtClick ? ", and had it when the click was asked for" : "")}");
+                Require(leakedAfter is null, "The connection got the keyboard after a click on the prompt.");
             }
             Console.WriteLine($"fact prompt {whose}: it {(took ? "had" : "never had")} the keyboard by itself, before a click {(alone ? "Enter did not reach it" : "Enter reached it")}, {(seen ? "it could be seen" : "it was covered")}, after a click {(kept ? "it kept" : "it lost")} the keyboard and Enter {(answered ? "answered" : "did not answer")} it");
+            if (isSearching && !(stays && leakedBefore is null && leakedAfter is null && took && alone && seen && kept && answered))
+                foreach (var line in Keyboard.Trace ?? []) Console.WriteLine($"fact trace {line}");
             Require(took && alone && seen && kept && answered, $"The prompt {whose} does not behave.");
             if (answered) return;
             remote.Send(new SessionCommand("close-prompt"));

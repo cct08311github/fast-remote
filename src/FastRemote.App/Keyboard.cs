@@ -35,10 +35,59 @@ internal static unsafe partial class Keyboard
     /// <summary>How often a connection had the keyboard that should not have had it. For the page with the results.</summary>
     public static int TakenBack { get; private set; }
 
+    private static long _traceStart;
+    private static List<string>? _trace;
+    private static string _noted = "";
+    private static int _repeats;
+
+    /// <summary>
+    /// For the self-test: what happened to the keyboard, with the time in ms. Without anything that was typed and without the
+    /// names of hosts. Null, which is how the program runs, records nothing.
+    /// </summary>
+    public static List<string>? Trace
+    {
+        get => _trace;
+        set => (_trace, _traceStart, _noted, _repeats) = (value, Environment.TickCount64, "", 0);
+    }
+
+    public static void Note(string what)
+    {
+        if (_trace is not { } trace) return;
+        var main = (Application.Current as FastRemoteApp)?.Window;
+        string Whose(nint window)
+        {
+            var process = ProcessOf(window);
+            if (window == 0) return "0";
+            if (process == Environment.ProcessId) return "this program";
+            var tab = main?.Tabs.ToList().FindIndex(t => t is RdpTab rdp && rdp.ProcessId == process) ?? -1;
+            return tab >= 0 ? $"the connection of tab {tab}" : Watchdog.Has(process) ? "a connection without a tab" : "another program";
+        }
+        string Named(nint window) => window == 0 ? "0" : $"{ClassOf(window)} of {Whose(window)}";
+        Visible.Clear();
+        if (Watchdog.HasAny) EnumWindows(&Collect, 0);
+        var box = main?.SearchBox;
+        var line = $"{what}; in front {Named(GetForegroundWindow())}; focus {Named(Focused())}; search {(box is not { IsVisible: true } ? "closed" : box.IsActive ? "active" : "not active")}; main window {(main?.IsActive == true ? "active" : "not active")}; known prompt {Named(_prompt)}{(_prompt != 0 && Clicks.Answering == _prompt ? " (clicked)" : "")}; visible prompts [{string.Join(", ", Visible.Select(Named))}]";
+        // The same again, like an escalation at every look, is counted and not written out.
+        if (line == _noted && trace.Count > 0)
+        {
+            trace[^1] = $"{trace[^1].Split(" (and ")[0]} (and {++_repeats} times more until +{Environment.TickCount64 - _traceStart} ms)";
+            return;
+        }
+        (_noted, _repeats) = (line, 0);
+        if (trace.Count < 400) trace.Add($"+{Environment.TickCount64 - _traceStart} ms {line}");
+    }
+
+    private static string ClassOf(nint window)
+    {
+        var name = stackalloc char[100];
+        return new string(name, 0, GetClassNameW(window, name, 100));
+    }
+
     /// <summary>The keyboard is for a window of this program.</summary>
     public static void Here(TopLevel window)
     {
         if (window.TryGetPlatformHandle() is not { } handle) return;
+        Note($"Here, {window.GetType().Name}");
         (_window, _connection) = (handle.Handle, null);
         SetFocus(_window);
         Watch();
@@ -47,6 +96,7 @@ internal static unsafe partial class Keyboard
     /// <summary>The keyboard is for the connection in the current tab.</summary>
     public static void There(RdpProcess connection)
     {
+        Note("There");
         _connection = connection;
         connection.Send("focus");
         Watch();
@@ -126,8 +176,13 @@ internal static unsafe partial class Keyboard
         if (Clicks.TakeClick(now) is not 0 and var clicked)
         {
             (_prompt, _promptOwner, _refused) = (clicked, ProcessOf(clicked), 0);
+            Note("a prompt was clicked");
             // What the person typed in the search stays in it for the next time.
-            if (main?.SearchBox is { IsVisible: true } search) search.Hide();
+            if (main?.SearchBox is { IsVisible: true } search)
+            {
+                Note("Hide of the search, called for the clicked prompt");
+                search.Hide();
+            }
             // The keyboard may have been taken back since the click. And Windows does not give it by itself to a window
             // that is in front already.
             if (GetAncestor(Focused(), TopOfParents) != clicked)
@@ -149,6 +204,7 @@ internal static unsafe partial class Keyboard
             var step = PromptRule.Next(Clicks.Answering == root, _refused == root);
             if (step == PromptStep.Leave) { _refused = 0; return; }
             TakenBack++;
+            Note(step == PromptStep.TakeBack ? "taking back from a prompt" : "escalating against a prompt");
             if (step == PromptStep.TakeBack) GiveBack(shell);
             else
             {
@@ -174,7 +230,13 @@ internal static unsafe partial class Keyboard
         // A click into the remote screen that the person sees gives it the keyboard, and that is right.
         // Without a click only while the main window is in front: with a search or a question open, the typing is meant for that.
         var isShown = main?.Current is RdpTab tab && tab.ProcessId == owner;
-        if (isShown && (down || !isFresh && main!.IsActive)) { _connection = null; return; }
+        if (isShown && (down || !isFresh && main!.IsActive))
+        {
+            Note($"the picture keeps the keyboard, {(down ? "a button is down" : "the main window is active")}");
+            _connection = null;
+            return;
+        }
+        Note("taking back from a connection");
         TakenBack++;
         GiveBack(shell);
     }
@@ -196,6 +258,7 @@ internal static unsafe partial class Keyboard
 
     private static void PromptGone(MainWindow? main, nint shell)
     {
+        Note("the known prompt is gone");
         Clicks.Closed(_prompt);
         (_prompt, _refused) = (0, 0);
         // Never away from another program.
@@ -234,6 +297,7 @@ internal static unsafe partial class Keyboard
     }
 
     [LibraryImport("user32")] private static partial nint SetFocus(nint window);
+    [LibraryImport("user32")] private static partial int GetClassNameW(nint window, char* name, int size);
     [LibraryImport("user32")] private static partial int EnumWindows(delegate* unmanaged[Stdcall]<nint, nint, int> each, nint value);
     [LibraryImport("user32")] private static partial int GetGUIThreadInfo(uint thread, GuiInfo* info);
     [LibraryImport("user32")] private static partial uint GetWindowThreadProcessId(nint window, uint* process);

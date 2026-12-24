@@ -32,7 +32,12 @@ internal sealed class MainWindow : Window
         using (var icon = Avalonia.Platform.AssetLoader.Open(new Uri("avares://FastRemote/Assets/fastremote.ico"))) Icon = new WindowIcon(icon);
         _search = new SearchWindow(this);
         // However the search goes away. The keyboard is given on later, when this window says that it is active.
-        _search.PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty && !_search.IsVisible) AllowKeyboard(); };
+        _search.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != IsVisibleProperty) return;
+            if (OperatingSystem.IsWindows()) Keyboard.Note($"the search is {(_search.IsVisible ? "shown" : "hidden")}");
+            if (!_search.IsVisible) AllowKeyboard();
+        };
         _sidebar = new Sidebar(this);
         _empty = Look.Column(6, Look.Text("選一台主機開始", size: 17, weight: FontWeight.SemiBold), Look.Paragraph("按 Ctrl+K 輸入名稱、位址或群組的一部分，再按 Enter。", Look.Quiet));
         (_empty.HorizontalAlignment, _empty.VerticalAlignment) = (HorizontalAlignment.Center, VerticalAlignment.Center);
@@ -58,8 +63,15 @@ internal sealed class MainWindow : Window
         Activated += (_, _) =>
         {
             _frameClicked = false;
-            Dispatcher.UIThread.Post(() => { if (!_frameClicked && IsActive && Current is { State: TabState.Connected } tab) tab.TakeKeyboard(); }, DispatcherPriority.Background);
+            if (OperatingSystem.IsWindows()) Keyboard.Note("the main window was activated");
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_frameClicked || !IsActive || Current is not { State: TabState.Connected } tab) return;
+                if (OperatingSystem.IsWindows()) Keyboard.Note("TakeKeyboard, called for the activation of the main window");
+                tab.TakeKeyboard();
+            }, DispatcherPriority.Background);
         };
+        Deactivated += (_, _) => { if (OperatingSystem.IsWindows()) Keyboard.Note("the main window was deactivated"); };
         Opened += (_, _) => Dispatcher.UIThread.Post(() => Trial.SearchableAfter ??= Trial.SinceStart, DispatcherPriority.Background);
 
         static void Place(Control control, int row, int column, int rows = 1, int columns = 1)
@@ -114,7 +126,11 @@ internal sealed class MainWindow : Window
         // Away from the last connection in any case, so that nothing typed now still goes there.
         TakeKeyboardBack();
         AllowKeyboard();
-        if (tab.State == TabState.Connected) tab.TakeKeyboard();
+        if (tab.State == TabState.Connected)
+        {
+            if (OperatingSystem.IsWindows()) Keyboard.Note("TakeKeyboard, called for a chosen tab");
+            tab.TakeKeyboard();
+        }
         if (isSwitch) Dispatcher.UIThread.Post(() => Trial.Note(Trial.Switches, clock.Elapsed.TotalMilliseconds), DispatcherPriority.Background);
     }
 
@@ -238,6 +254,8 @@ internal sealed class MainWindow : Window
     public void AllowKeyboard()
     {
         foreach (var tab in _tabs) tab.MayHaveKeyboard(tab == Current && !_search.IsVisible);
+        if (OperatingSystem.IsWindows() && Keyboard.Trace is not null)
+            Keyboard.Note($"AllowKeyboard: {string.Join(", ", _tabs.Select((tab, i) => $"tab {i} {(tab == Current && !_search.IsVisible ? "open" : "closed")}"))}");
     }
 
     public void TakeKeyboardBack()

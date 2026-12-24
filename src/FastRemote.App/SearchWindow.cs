@@ -38,10 +38,17 @@ internal sealed class SearchWindow : Window
         _list.Tapped += (_, _) => Go();
         // Decided a moment later, when Windows knows which window is in front now. A prompt that nobody has clicked does not
         // close the search: the keyboard comes back to it, and what is typed must not go on to a connection.
-        Deactivated += (_, _) => Dispatcher.UIThread.Post(() =>
+        Deactivated += (_, _) =>
         {
-            if (!IsActive && !(OperatingSystem.IsWindows() && Keyboard.IsPromptInFront())) Hide();
-        });
+            if (OperatingSystem.IsWindows()) Keyboard.Note("the search was deactivated");
+            Dispatcher.UIThread.Post(() =>
+            {
+                var stays = IsActive || OperatingSystem.IsWindows() && Keyboard.IsPromptInFront();
+                if (OperatingSystem.IsWindows()) Keyboard.Note($"the posted decision {(stays ? "keeps" : "hides")} the search");
+                if (!stays) Hide();
+            });
+        };
+        Activated += (_, _) => { if (OperatingSystem.IsWindows()) Keyboard.Note("the search was activated"); };
         Closing += (_, e) => { if (e.CloseReason is not (WindowCloseReason.OwnerWindowClosing or WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown)) { e.Cancel = true; Hide(); } };
     }
 
@@ -94,7 +101,11 @@ internal sealed class SearchWindow : Window
         e.Handled = true;
         switch (e.Key)
         {
-            case Key.Escape: Hide(); _main.Activate(); break;
+            case Key.Escape:
+                if (OperatingSystem.IsWindows()) Keyboard.Note("Hide of the search, called for Escape");
+                Hide();
+                _main.Activate();
+                break;
             case Key.Enter: Go(); break;
             case Key.Down: Move(1); break;
             case Key.Up: Move(-1); break;
@@ -114,6 +125,7 @@ internal sealed class SearchWindow : Window
     private void Go()
     {
         if (_list.SelectedItem is not Host host) return;
+        if (OperatingSystem.IsWindows()) Keyboard.Note("Hide of the search, called for a chosen host");
         Hide();
         _main.Activate();
         _main.Open(host);

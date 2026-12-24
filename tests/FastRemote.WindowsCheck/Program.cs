@@ -200,7 +200,7 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
         var now = MainWindow.Focus();
         var places = $"the window of the left one {(MainWindow.IsOpen(leftPlace) ? "enabled" : "disabled")}, of the right one {(MainWindow.IsOpen(rightPlace) ? "enabled" : "disabled")}";
         var later = Until(4000, has);
-        Fact($"turn {turn}: {who} did not have the keyboard after a second, {(later ? $"but after {clock.ElapsedMilliseconds} ms" : "and never got it")}; it was with process {now.Process} (left {left.Process.Id}, right {right.Process.Id}, main {Environment.ProcessId}), window {MainWindow.ClassOf(now.Window)}, in front {MainWindow.Front()}, {places}");
+        Fact($"turn {turn}: {who} did not have the keyboard after a second, {(later ? $"but after {clock.ElapsedMilliseconds} ms" : "and never got it")}; it was with process {now.Process} (left {left.Process.Id}, right {right.Process.Id}, main {Environment.ProcessId}), window {MainWindow.ClassOf(now.Window)}, in front {MainWindow.Front()}, {places}; at the last change, {main.LastTake}");
     }
     for (var i = 0; i < 100; i++)
     {

@@ -21,7 +21,12 @@ internal sealed class RdpTab : Tab
         Content.Children.Insert(0, _view);
         _view.Made += () => { _view.AllowInput(_mayType); Start(); };
         _view.Sized += Place;
-        _view.GotKeyboard += () => { if (Window.Current == this) TakeKeyboard(); };
+        _view.GotKeyboard += () =>
+        {
+            if (Window.Current != this) return;
+            Keyboard.Note("TakeKeyboard, called for the focus on the place of the picture");
+            TakeKeyboard();
+        };
     }
 
     protected override Control Screen => _view;
@@ -122,7 +127,11 @@ internal sealed class RdpTab : Tab
                 _trial!.SignedIn = _trial.Clock.ElapsedMilliseconds;
                 Set(TabState.Connected, "已連線");
                 // Not while a search or a question is in front. The main window gives the keyboard on when it comes back.
-                if (Window.Current == this && Window.IsActive) TakeKeyboard();
+                if (Window.Current == this && Window.IsActive)
+                {
+                    Keyboard.Note("TakeKeyboard, called for a finished sign-in");
+                    TakeKeyboard();
+                }
                 break;
             case "dialog shown":
                 IsAsking = true;
