@@ -69,6 +69,7 @@ internal static unsafe class Probe
             child.WaitForExit(5000);
             return "started";
         });
+        if (given.TryGetValue("window", out var window)) Console.WriteLine($"UIPI\t{Windowing.FromChild(nint.Parse(window))}");
         Console.WriteLine("DONE");
         return 0;
     }

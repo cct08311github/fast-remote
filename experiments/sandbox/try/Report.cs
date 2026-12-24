@@ -12,6 +12,7 @@ internal static class Report
     [
         ("start", "process starts"),
         ("control", "mstscax is created and the process reports ready"),
+        ("move-in", "the parent moves a window that the process made for itself in"),
         ("signin", "NLA sign-in, password over the pipe"),
         ("picture", "picture is really drawn"),
         ("embedding", "window inside the main window, from both sides"),
@@ -38,7 +39,8 @@ internal static class Report
         ("dpapi-handed", "open with DPAPI a protected password handed to the process"),
     ];
 
-    public static readonly (string Id, string Title)[] Facts = [("token", "token, read back"), ("start-time", "time until ready, measured in the cloud")];
+    public static readonly (string Id, string Title)[] Facts = [("token", "token, read back"), ("uipi", "calls from the child's side to the parent's window"),
+        ("labels", "mandatory labels after the program's Store saved again"), ("labels-nofs", "a label on a file system without labels (FAT32)"), ("start-time", "time until ready, measured in the cloud")];
 
     public static void Result(string way, string item, string status, string facts) =>
         Console.WriteLine($"RESULT\t{way}\t{item}\t{status}\t{Clean(facts)}");

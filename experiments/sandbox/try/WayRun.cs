@@ -45,11 +45,16 @@ internal sealed class WayRun
         // Above what else is on the screen, and in front, as a program that a person uses.
         SetWindowPos(_main.Handle, -1, 0, 0, 0, 0, 0x1 | 0x2);
         Activate();
+        if (_way.Labels)
+        {
+            var error = Labels.SetOwnProcess(Labels.ForProcess);
+            Report.Fact($"label {Labels.ForProcess} on the parent's process: {(error == 0 ? "set" : "error " + error)}");
+        }
 
         Step("start", 30, () =>
         {
             if (!_main.Give(_holder)) throw new InvalidOperationException("the parent could not open its place for the child");
-            _link = Start(_holder);
+            _link = Start(_way.MoveIn ? 0 : _holder);
             var link = _link;
             if (Until(15_000, () => { lock (link.Errors) return link.Errors.Contains("main reached"); })) return "the program of the process runs";
             throw new InvalidOperationException($"the program did not come to run, {State(link)}");
@@ -64,14 +69,33 @@ internal sealed class WayRun
             throw new InvalidOperationException($"{facts}; with a window of its own instead: {(own.TryReady() ? "READY" : "not ready, " + State(own))}");
         });
         if (_stopped is null) Report.Result(name, "token", "READ", Tokens.Describe(_link!.Process.Handle));
+        Step("move-in", 30, () =>
+        {
+            var link = Live();
+            if (!_way.MoveIn) return "not needed: the process made its window inside the parent's";
+            var (inside, facts) = Windowing.Adopt(link.Window, _holder, _main.Handle);
+            Report.Fact(facts);
+            Activate();
+            return inside ? facts : throw new InvalidOperationException(facts);
+        });
         var signedIn = Step("signin", 60, () =>
         {
             var link = Live();
             link.Send(new SessionCommand("connect") { Settings = Settings() });
             var end = link.TryWait(45, "signed in", "disconnected", "problem", "fatal", "dialog shown");
+            if (end?.Kind == "dialog shown")
+            {
+                Thread.Sleep(2000);
+                var dialogs = Windowing.Dialogs((uint)link.Process.Id);
+                Report.Fact($"the dialog at sign-in: {dialogs}");
+                Screen.Save(Screen.Take(0, 0, 1024, 768), Path.Combine(_results, $"{_way.Name}-dialog.png"));
+                var after = link.TryWait(6, "problem", "fatal", "disconnected", "sign-in error", "dialog closed");
+                throw new InvalidOperationException($"a dialog was shown: {dialogs}; then: {(after is null ? "nothing within 6 s" : $"{after.Kind} {after.Code}/{after.Extended} {after.Text}")}; {State(link)}");
+            }
             return end?.Kind == "signed in" ? $"signed in after {link.Clock.ElapsedMilliseconds} ms from the start"
                 : throw new InvalidOperationException($"ended with \"{end?.Kind ?? "nothing in time"}\" {end?.Code}/{end?.Extended} {end?.Text}; {State(link)}");
         });
+        var goOn = _way.MoveIn && signedIn;
         var picture = Step("picture", 100, () =>
         {
             var link = Live();
@@ -91,6 +115,15 @@ internal sealed class WayRun
             if (!other.TryReady()) throw new InvalidOperationException($"a second process did not become ready, {State(other)}");
             var place = _main.AddHolder(0, 0, 901, 650);
             _main.Give(place);
+            if (_way.MoveIn)
+            {
+                var (inside, facts) = Windowing.Adopt(other.Window, place, _main.Handle);
+                other.Send("ping");
+                var answers = other.TryWait(5, "pong") is not null;
+                SetParent(other.Window, 0);
+                _main.Give(_holder);
+                return inside && answers ? $"the parent moved a second window in; {facts}" : throw new InvalidOperationException($"child answers {answers}; {facts}");
+            }
             var was = SetParent(other.Window, place);
             var error = Marshal.GetLastPInvokeError();
             var moved = GetAncestor(other.Window, 1) == place;
@@ -150,20 +183,27 @@ internal sealed class WayRun
                 : throw new InvalidOperationException($"the clipboard of this computer has \"{seen}\"");
         });
         _link?.Send("disconnect");
+        // The next way signs in to the same session again, over the loopback: it gets a moment to settle.
         _link?.TryWait(10, "disconnected");
         _link?.Dispose();
         _link = null;
 
-        if (signedIn && picture && embedded)
+        // For the way with labels the probes say something even without a sign-in: they are about the made-up data.
+        if (signedIn && (goOn || picture && embedded) || _way.Labels) Gains(name);
+        else
+            foreach (var (item, _) in Report.Probes.Append(("uipi", "")))
+                Report.Result(name, item, "NOT TESTED", $"not tried: the way stopped at {_stopped}");
+        if (!_way.Labels)
+            foreach (var item in new[] { "labels", "labels-nofs" }) Report.Result(name, item, "NOT TESTED", "not part of this way");
+        if (signedIn)
         {
-            Gains(name);
             Report.Item(name, "start-time", 60, () =>
             {
                 List<double> times = [];
                 for (var i = 0; i < 6; i++)
                 {
                     var clock = Stopwatch.StartNew();
-                    using var link = Start(_holder);
+                    using var link = Start(_way.MoveIn ? 0 : _holder);
                     if (!link.TryReady()) throw new InvalidOperationException("no ready");
                     if (i > 0) times.Add(clock.Elapsed.TotalMilliseconds);
                 }
@@ -171,9 +211,7 @@ internal sealed class WayRun
                 return $"measured on a GitHub-hosted machine: median {sorted[2]:F0} ms, from {sorted[0]:F0} to {sorted[^1]:F0} (5 starts after one not counted; with the making of the token or container)";
             });
         }
-        else
-            foreach (var (item, _) in Report.Probes.Append(("start-time", "")))
-                Report.Result(name, item, "NOT TESTED", $"not tried: the way stopped at {_stopped}");
+        else Report.Result(name, "start-time", "NOT TESTED", $"not tried: the way stopped at {_stopped}");
         _main.Dispose();
     }
 
@@ -185,13 +223,14 @@ internal sealed class WayRun
             return false;
         }
         var good = Report.Item(_way.Name, item, seconds, check);
-        if (!good) _stopped = item;
+        // A way whose window was moved in goes through all the steps after the sign-in, to show each thing that fails.
+        if (!good && !(_way.MoveIn && item is not ("start" or "control" or "move-in" or "signin"))) _stopped = item;
         return good;
     }
 
     // The password goes first on the pipe, for this one process.
     private Link Start(nint parent) => new(Started.As(_way, _connection, ["--for-tests"]), parent,
-        password: Encoding.Unicode.GetBytes(Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? ""));
+        password: Encoding.Unicode.GetBytes(Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? ""), hidden: _way.MoveIn);
 
     private static string State(Link link)
     {
@@ -220,7 +259,14 @@ internal sealed class WayRun
         if (!_main.Give(_holder)) throw new InvalidOperationException("the parent's window did not carry out the change");
         link.Send("focus");
         if (!Until(3000, () => MainWindow.Focus().Process == link.Process.Id))
-            throw new InvalidOperationException($"the child did not get the keyboard, process {MainWindow.Focus().Process} has it");
+            throw new InvalidOperationException($"the child did not get the keyboard, process {MainWindow.Focus().Process} has it; {LastFocus(link)}");
+    }
+
+    // What the child itself says of its SetFocus: whether it has it, the error code and the text.
+    private static string LastFocus(Link link)
+    {
+        while (link.TryWait(0.3, "focus") is not null) { }
+        return link.Seen.LastOrDefault(e => e.Kind == "focus") is { } last ? $"the child reports: has it {last.Code}, error {last.Extended}, {last.Text}" : "the child reports nothing";
     }
 
     private string Offer(Link link)
@@ -247,7 +293,7 @@ internal sealed class WayRun
             _main.TakeFocus();
             if (Until(1000, () => MainWindow.Focus().Window == _main.Handle)) main++;
         }
-        var facts = $"{turns * 2} hand-overs of 200: the child had it {child} of {turns}, the parent {main} of {turns}, a third process {other}; taken back more than once {_main.Retried}; front {MainWindow.Front()}";
+        var facts = $"{turns * 2} hand-overs of 200: the child had it {child} of {turns}, the parent {main} of {turns}, a third process {other}; taken back more than once {_main.Retried}; front {MainWindow.Front()}; {LastFocus(link)}";
         return turns == 100 && child == 100 && main == 100 ? facts : throw new InvalidOperationException(facts);
     }
 
@@ -312,12 +358,14 @@ internal sealed class WayRun
             var account = new Account { Id = Guid.NewGuid(), Name = "made-up", User = "made-up-user", Secret = Secrets.Protect(password, "") };
             account = account with { Secret = Secrets.Protect(password, account.Id.ToString()) };
             new Store(store, new WindowsProtection()).Save(new Inventory { Accounts = [account] });
+            if (_way.Labels) Report.Item(name, "labels", 60, () => LabelStore(store, account, document + ".copy"));
+            if (_way.Labels) NoLabels(name);
             written = WriteCredential(target, $"made-up secret {name}", out var credentialError);
             if (!written) Report.Fact($"CredWriteW for the test entry failed, error {credentialError}: cred-read says nothing");
             string[] arguments = ["--probe", $"way={name}", $"parent={Environment.ProcessId}", $"address={marker}", $"marker={markerText}",
                 $"document={document}", $"store={store}", $"password={password}", $"secret={Convert.ToBase64String(account.Secret!)}", $"account={account.Id}",
                 $"credential={target}", $"profile={Folder(Environment.SpecialFolder.UserProfile)}", $"startup={Folder(Environment.SpecialFolder.Startup)}",
-                $"local={local}"];
+                $"local={local}", $"window={_main.Handle}"];
             using var probe = Started.As(_way, Environment.ProcessPath!, arguments);
             var lines = new List<string>();
             var reading = Task.Run(() =>
@@ -334,6 +382,7 @@ internal sealed class WayRun
                 {
                     if (line is ["PROBE", var item, var status, var facts]) seen[item] = (status, facts);
                     if (line is ["SELF", var described]) self = described;
+                    if (line is ["UIPI", var calls]) Report.Result(name, "uipi", "READ", calls);
                 }
                 if (!lines.Contains("DONE"))
                     Report.Fact($"the probe did not finish: {(probe.HasExited ? "ended with " + probe.ExitCode : "still running")}; {(errors.Wait(1000) ? errors.Result : "")}");
@@ -354,6 +403,58 @@ internal sealed class WayRun
             try { remove(); }
             catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { }
         }
+    }
+
+    /// <summary>Labels the made-up folder and its files, then does what the program does with them, and reads the labels back.</summary>
+    private static string LabelStore(string store, Account account, string copy)
+    {
+        var program = new Store(store, new WindowsProtection());
+        program.Load();
+        // A second save, so that there is a backup to label.
+        program.Save(new Inventory { Accounts = [account] });
+        string Path_(string file) => Path.Combine(store, file);
+        var list = Path_("hosts.json");
+        var backup = Path_("hosts.backup.json");
+        string[] set =
+        [
+            $"folder {Labels.Set(store, Labels.ForFolder)}", $"list {Labels.Set(list, Labels.ForFile)}",
+            $"backup {Labels.Set(backup, Labels.ForFile)}", $"file.key {Labels.Set(Path_("file.key"), Labels.ForFile)}",
+        ];
+        List<string> facts = [$"set, error codes: {string.Join(", ", set)}"];
+        void Look(string when) => facts.Add($"{when}: " + string.Join(", ", new[] { store }.Concat(Directory.GetFiles(store).Where(f => !f.EndsWith(".lock", StringComparison.Ordinal)).Order())
+            .Select(f => $"{(f == store ? "folder" : Path.GetFileName(f))} {Labels.Read(f)}")));
+        Look("at first");
+        program.Save(new Inventory { Accounts = [account with { Name = "made-up, changed" }] });
+        Look("after a save (fresh file, rename, backup made)");
+        File.Copy(backup, copy, true);
+        File.Delete(list);
+        File.Copy(copy, list);
+        File.Delete(copy);
+        Look("after a copy from outside was put back by hand");
+        File.WriteAllText(list, "made-up damage");
+        var (kept, _) = program.Load();
+        program.Save(kept);
+        Look("after the program put its backup back");
+        var (inventory, trust) = program.Load();
+        var bytes = Directory.GetFiles(store).Where(f => !f.EndsWith(".lock", StringComparison.Ordinal)).Sum(f => File.ReadAllBytes(f).Length);
+        facts.Add($"the same user at medium: Load gives {trust} with {inventory.Accounts.Count} account(s), {bytes} bytes of all files read");
+        return string.Join("; ", facts);
+    }
+
+    private static void NoLabels(string name)
+    {
+        var path = Environment.GetEnvironmentVariable("SANDBOX_NOLABEL");
+        if (string.IsNullOrEmpty(path))
+        {
+            Report.Result(name, "labels-nofs", "NOT TESTED", "no FAT32 disk was made");
+            return;
+        }
+        Report.Item(name, "labels-nofs", 30, () =>
+        {
+            File.WriteAllText(path, "made-up");
+            var error = Labels.Set(path, Labels.ForFile);
+            return $"SetNamedSecurityInfo on {new DriveInfo(path).DriveFormat} returned {error}; read back: {Labels.Read(path)}";
+        });
     }
 
     private static unsafe bool WriteCredential(string target, string secret, out int error)

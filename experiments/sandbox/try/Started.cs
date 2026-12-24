@@ -9,6 +9,10 @@ namespace SandboxTry;
 internal sealed record Way(string Name, string What)
 {
     public bool Low { get; init; }
+    /// <summary>The parent puts mandatory labels on its process and on the made-up folder of the program.</summary>
+    public bool Labels { get; init; }
+    /// <summary>The process cannot make a child of the parent's window, so the parent moves its window in.</summary>
+    public bool MoveIn => Low || Container is not null;
     /// <summary>
     /// Restricting SIDs: "user", "logon" or a SID. Null for a token that is not restricted. Anything else than null also
     /// sets the groups to refusing only and removes the privileges.
@@ -32,12 +36,20 @@ internal sealed record Way(string Name, string What)
         new($"{name}-low", $"{what}, low integrity") { Restricting = sids, Low = true },
     ];
 
+    // One more restricting SID at a time, never the user's own: that would open the user's files again.
+    private static Way More(string name, string what, params string[] sids) =>
+        new($"restricted-{name}", $"as restricted, medium integrity, plus {what}") { Restricting = [.. Base, .. sids] };
+
     public static readonly Way[] All =
     [
-        new("low", "low integrity (control)") { Low = true },
+        new("none", "control: the parent's own token, the same list of handles"),
+        new("low", "low integrity") { Low = true },
+        new("low-labels", "low integrity, and labels that refuse reading upwards on the made-up data and the parent") { Low = true, Labels = true },
         .. Restricted("restricted", "restricted token: restricted-code, Everyone, Users, logon; groups for refusing only; no privileges", Base),
-        .. Restricted("loose1", "looser: as restricted, plus the user's own SID", [.. Base, "user"]),
-        .. Restricted("loose2", "looser: no restricting SIDs; groups for refusing only; no privileges", []),
+        More("auth", "Authenticated Users", "S-1-5-11"),
+        More("interactive", "INTERACTIVE", "S-1-5-4"),
+        More("local", "LOCAL", "S-1-2-0"),
+        More("three", "all three of these", "S-1-5-11", "S-1-5-4", "S-1-2-0"),
         new("appcontainer", "AppContainer: internetClient, privateNetworkClientServer; loopback exemption; server at 127.0.0.2") { Container = Exempt, Capabilities = Network },
         new("appcontainer-own", "the same without exemption, server at the computer's own address") { Container = Plain, Capabilities = Network, OwnAddress = true },
     ];

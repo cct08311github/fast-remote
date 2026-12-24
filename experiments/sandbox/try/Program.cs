@@ -97,10 +97,11 @@ static int All(string set, string connection, string results)
         Console.WriteLine(Containers.Run("ipconfig", "/flushdns"));
     }
 
+    var disk = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath!)!, "nolabel.vhd");
     var table = new Dictionary<(string, string), (string Status, string Facts)>();
     var ends = new Dictionary<string, string>();
     var clock = Stopwatch.StartNew();
-    const int allSeconds = 11 * 60;
+    const int allSeconds = 14 * 60;
 
     string Child(string[] arguments, int seconds)
     {
@@ -138,6 +139,11 @@ static int All(string set, string connection, string results)
         return how;
     }
 
+    bool SignedIn(string name)
+    {
+        lock (table) return table.TryGetValue((name, "signin"), out var found) && found.Status == "WORKS";
+    }
+
     // The step at which a way ended, or null when all its steps passed.
     string? Failed(string name)
     {
@@ -161,7 +167,7 @@ static int All(string set, string connection, string results)
                 if (hostsBefore is null) { ends[way.Name] = "not run: the computer's own address could not be used"; return; }
                 PointName(true);
             }
-            ends[way.Name] = Child(["--way", way.Name, connection, results], 240);
+            ends[way.Name] = Child(["--way", way.Name, connection, results], 330);
         }
         catch (Exception problem) { ends[way.Name] = $"not started: {problem.Message} {(problem as System.ComponentModel.Win32Exception)?.NativeErrorCode}"; }
         finally { if (way.OwnAddress) PointName(false); }
@@ -170,21 +176,26 @@ static int All(string set, string connection, string results)
 
     try
     {
-        foreach (var way in ways.ToArray()) Measure(way);
-        // A restricted token that fails: two looser ones, at medium integrity if that failed too, so that integrity is
-        // not mistaken for the SIDs.
-        if (set == "restricted" && (Failed("restricted-medium") is not null || Failed("restricted-low") is not null))
+        // A label on a file system that has none: a small disk of the throwaway machine, only for the set that needs it.
+        if (onGitHub && ways.Any(w => w.Labels)) Environment.SetEnvironmentVariable("SANDBOX_NOLABEL", FatDisk(disk, true));
+        foreach (var way in ways.ToArray())
         {
-            var level = Failed("restricted-medium") is not null ? "medium" : "low";
-            foreach (var way in new[] { Way.Named($"loose1-{level}"), Way.Named($"loose2-{level}") })
+            if (way != ways[0]) Thread.Sleep(10_000);
+            Measure(way);
+        }
+        // A restricted token that cannot sign in: one more SID at a time, until one signs in.
+        if (set == "restricted" && !SignedIn("restricted-medium"))
+            foreach (var way in new[] { "auth", "interactive", "local", "three" }.Select(n => Way.Named($"restricted-{n}")))
             {
                 ways.Add(way);
+                Thread.Sleep(10_000);
                 Measure(way);
+                if (SignedIn(way.Name)) break;
             }
-        }
     }
     finally
     {
+        if (Environment.GetEnvironmentVariable("SANDBOX_NOLABEL") is not null) FatDisk(disk, false);
         foreach (var (profile, sid) in containers)
         {
             if (profile == Way.Exempt && onGitHub) Console.WriteLine(Containers.Loopback(false, sid));
@@ -221,10 +232,22 @@ static int All(string set, string connection, string results)
 
 internal static partial class Program
 {
+    // Makes, or takes away, a FAT32 disk of 64 MB with diskpart. Returns a path on it, or null when there is none.
+    private static string? FatDisk(string disk, bool make)
+    {
+        var script = disk + ".txt";
+        File.WriteAllLines(script, make
+            ? [$"create vdisk file=\"{disk}\" maximum=64 type=fixed", "attach vdisk", "create partition primary", "format fs=fat32 unit=512 quick", "assign letter=V"]
+            : [$"select vdisk file=\"{disk}\"", "detach vdisk"]);
+        if (make && Directory.Exists(@"V:\")) return null;
+        Console.WriteLine(Containers.Run("diskpart", "/s", script));
+        return make && Directory.Exists(@"V:\") && new DriveInfo("V").DriveFormat == "FAT32" ? @"V:\sandbox-made-up.txt" : null;
+    }
+
     // Each set is one job of the workflow.
     private static readonly Dictionary<string, string[]> Sets = new()
     {
-        ["low"] = ["low"],
+        ["low"] = ["none", "low", "low-labels"],
         ["restricted"] = ["restricted-medium", "restricted-low"],
         ["container"] = ["appcontainer", "appcontainer-own"],
     };

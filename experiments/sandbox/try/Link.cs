@@ -17,7 +17,7 @@ internal sealed class Link : IDisposable
     /// <summary>What the process wrote to its error output.</summary>
     public List<string> Errors { get; } = [];
 
-    public Link(Started process, nint parent = 0, int width = 900, int height = 650, byte[]? password = null)
+    public Link(Started process, nint parent = 0, int width = 900, int height = 650, byte[]? password = null, bool hidden = false)
     {
         Process = process;
         // For --password-on-pipe: the length and the bytes, before the first command.
@@ -61,7 +61,7 @@ internal sealed class Link : IDisposable
             }
             catch (Exception problem) when (problem is IOException or ObjectDisposedException) { }
         }) { IsBackground = true }.Start();
-        Send(new SessionCommand("open") { Parent = parent, X = parent == 0 ? 40 : 0, Y = parent == 0 ? 40 : 0, Width = width, Height = height });
+        Send(new SessionCommand("open") { Parent = parent, X = parent != 0 ? 0 : hidden ? -4000 : 40, Y = parent == 0 ? 40 : 0, Width = width, Height = height });
     }
 
     public bool TryReady()
