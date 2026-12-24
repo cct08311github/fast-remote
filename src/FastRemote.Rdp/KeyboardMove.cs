@@ -11,18 +11,19 @@ public static unsafe partial class KeyboardMove
 {
     /// <summary>
     /// Closes the places to input, takes the keyboard out of them and then opens one, in the order of <see cref="HandOver"/>.
-    /// False when a connection kept the keyboard: then nothing is opened.
+    /// Messages that are handed over meanwhile can begin a newer move, and then this one does nothing more.
     /// </summary>
     /// <param name="main">The main window.</param>
     /// <param name="open">The place that stays open, or 0.</param>
-    /// <param name="closeOthers">Closes every other place to input.</param>
+    /// <param name="closeOthers">Closes every other place to input, and stops when told that the move is overtaken.</param>
     /// <param name="openTheOne">Opens that place.</param>
     /// <param name="to">Where the keyboard goes when it has to be taken back.</param>
     /// <param name="record">What happened at each step, for the traces of the self-test.</param>
     /// <param name="wasRetried">Whether taking back once was not enough.</param>
-    public static bool Do(nint main, nint open, Action closeOthers, Action openTheOne, Func<nint> to, Action<string>? record, out bool wasRetried)
+    public static Moved Do(nint main, nint open, Action<Func<bool>> closeOthers, Action openTheOne, Func<nint> to, Action<string>? record, out bool wasRetried)
     {
         var retried = false;
+        var isOvertaken = Latest.Begin();
         // The keyboard is inside the main window but not in the window itself, and not in the place that stays open.
         bool IsInClosed()
         {
@@ -40,6 +41,7 @@ public static unsafe partial class KeyboardMove
                 var message = stackalloc byte[64];
                 Thread.Sleep(2);
                 PeekMessageW(message, 0, 0, 0, leave | onlySent);
+                if (isOvertaken()) return;
             }
             // A window that is closed to input while it has the keyboard can leave the keyboard nowhere.
             uint process = 0;
@@ -51,10 +53,13 @@ public static unsafe partial class KeyboardMove
             var error = Marshal.GetLastPInvokeError();
             record?.Invoke($"taking back when closing, try {tries}: SetFocus returned {(was == 0 ? "0" : "the window before")}, error {error}");
         }
-        var worked = HandOver.Do(closeOthers, TakeBack, IsInClosed, openTheOne);
+        var moved = HandOver.Do(isOvertaken, () => closeOthers(isOvertaken), TakeBack, IsInClosed, openTheOne);
         wasRetried = retried;
-        return worked;
+        return moved;
     }
+
+    // One main window in a process, and only its thread moves the keyboard.
+    private static readonly Moves Latest = new();
 
     private static nint Focus()
     {

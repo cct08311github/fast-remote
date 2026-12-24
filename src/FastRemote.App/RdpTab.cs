@@ -143,6 +143,9 @@ internal sealed class RdpTab : Tab
                 Set(State, State == TabState.Connected ? "已連線" : "連線中");
                 break;
             case "prompt shown" or "prompt answered" or "prompt closed": TestPrompt = report; break;
+            case "focus":
+                if (OperatingSystem.IsWindows() && _process is { } asked) Keyboard.FocusReported(asked, report.Code != 0, report.Text);
+                break;
             case "shortcut": Window.Shortcut(report.Code, report.Extended != 0); break;
             case "disconnected":
                 EndProcess();

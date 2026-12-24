@@ -114,7 +114,7 @@ public static unsafe class SessionHost
                 break;
             case "show": Win32.ShowWindow(_window, 8); break;
             case "hide": Win32.ShowWindow(_window, 0); break;
-            case "focus": Win32.SetFocus(_control!.Window); break;
+            case "focus": TakeKeyboard(); break;
             case "ping": Report("pong"); break;
             case "disconnect" when _control!.State != 0: _control.Disconnect(); break;
             case "exit": Win32.DestroyWindow(_window); break;
@@ -131,6 +131,23 @@ public static unsafe class SessionHost
             case "prompt" when _forTests && _prompt == 0: ShowPrompt(); break;
             case "close-prompt" when _forTests && _prompt != 0: ClosePrompt("prompt closed"); break;
         }
+    }
+
+    /// <summary>
+    /// Takes the keyboard once, and says whether it has it. It does not try again by itself: only the main window knows
+    /// whether the keyboard is still meant to be here.
+    /// </summary>
+    private static void TakeKeyboard()
+    {
+        var was = Win32.SetFocus(_control!.Window);
+        // Tells a call that failed from one that was undone at once.
+        var error = Marshal.GetLastPInvokeError();
+        var info = new Win32.GuiInfo { Size = (uint)sizeof(Win32.GuiInfo) };
+        uint process = 0;
+        if (Win32.GetGUIThreadInfo(0, &info) != 0 && info.Focus != 0) Win32.GetWindowThreadProcessId(info.Focus, &process);
+        var holder = Win32.GetParent(_window);
+        Report("focus", process == Environment.ProcessId ? 1 : 0, error,
+            $"SetFocus returned {(was == 0 ? "0" : "the window before")}, holder {(holder == 0 || Win32.IsWindowEnabled(holder) != 0 ? "enabled" : "disabled")}");
     }
 
     private static void ShowPrompt()

@@ -99,15 +99,20 @@ internal sealed unsafe partial class MainWindow : IDisposable
     private void Move(nint window, nint open)
     {
         var after = $"right after closing the windows:";
-        var worked = KeyboardMove.Do(window, open, () =>
+        var moved = KeyboardMove.Do(window, open, isOvertaken =>
             {
-                foreach (var place in _places) if (place != open) EnableWindow(place, 0);
+                foreach (var place in _places)
+                {
+                    if (place != open) EnableWindow(place, 0);
+                    if (isOvertaken()) return;
+                }
                 after += $" the focus was with {Describe(window)}";
             },
             () => { if (open != 0) EnableWindow(open, 1); }, () => window, step => after += $", {step}, then the focus was with {Describe(window)}", out var wasRetried);
         if (wasRetried) Retried++;
         // For a wrong turn: what had the keyboard at each step of the last change.
-        LastTake = $"{after}{(worked ? "" : "; A CONNECTION KEPT IT")}";
+        // Not over what a newer change has written while this one handed over its messages.
+        if (moved != Moved.Overtaken) LastTake = $"{after}{(moved == Moved.Kept ? "; A CONNECTION KEPT IT" : "")}";
     }
 
     private static string Describe(nint window)

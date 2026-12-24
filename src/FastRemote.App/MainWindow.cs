@@ -77,10 +77,12 @@ internal sealed class MainWindow : Window
             {
                 Keyboard.Note("the main window was activated");
                 // At once, not later: a terminal in this window has the keys as soon as the window is active.
-                if (_search.IsVisible)
+                if (_search.IsOpen)
                 {
                     KeepToFrame();
-                    _search.Activate();
+                    // Not for a click in this window, which closes the search or is a press on the picture: the looks see
+                    // to it, and give the search the keyboard back if it was neither.
+                    if (!Keyboard.IsPointerOnMain()) _search.Activate();
                 }
                 else if (Keyboard.IsHeld) KeepToFrame();
             }

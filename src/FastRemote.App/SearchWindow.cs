@@ -47,6 +47,18 @@ internal sealed class SearchWindow : Window
         Closing += (_, e) => { if (e.CloseReason is not (WindowCloseReason.OwnerWindowClosing or WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown)) { e.Cancel = true; Hide(); } };
     }
 
+    // From the start of hiding. Windows activates the main window inside of it, while this one still says it is visible.
+    private bool _isGoing;
+
+    /// <summary>Whether the search is there to be typed into.</summary>
+    public bool IsOpen => IsVisible && !_isGoing;
+
+    public override void Hide()
+    {
+        _isGoing = true;
+        base.Hide();
+    }
+
     /// <summary>For the self-test.</summary>
     public string Typed => _text.Text ?? "";
 
@@ -57,6 +69,7 @@ internal sealed class SearchWindow : Window
         _text.CaretIndex = start.Length;
         Find();
         Position = corner;
+        _isGoing = false;
         if (!IsVisible) Show(_main);
         Activate();
         if (OperatingSystem.IsWindows())
@@ -98,6 +111,8 @@ internal sealed class SearchWindow : Window
     private void Keys(object? sender, KeyEventArgs e)
     {
         e.Handled = true;
+        // Keys that still arrive while it goes away are for nothing, above all not Enter.
+        if (!IsOpen) return;
         switch (e.Key)
         {
             case Key.Escape:
@@ -127,7 +142,7 @@ internal sealed class SearchWindow : Window
 
     private void Go()
     {
-        if (_list.SelectedItem is not Host host) return;
+        if (!IsOpen || _list.SelectedItem is not Host host) return;
         if (OperatingSystem.IsWindows()) Keyboard.Note("Hide of the search, called for a chosen host");
         Hide();
         _main.Activate();

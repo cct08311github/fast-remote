@@ -416,6 +416,13 @@ internal static partial class LiveTest
             await Until(1.5, IsClosed, "", required: false);
             await Task.Delay(400);
             var (closed, kept) = (IsClosed(), await KeyStaysHere());
+            // The search that is gone must not have the keys: Enter in it would open a host.
+            var (tabs, shown, inactive) = (window.Tabs.Count, window.Current, !window.SearchBox.IsActive);
+            await Stage("enter");
+            await Task.Delay(300);
+            var opened = window.Tabs.Count != tabs || window.Current != shown;
+            Console.WriteLine($"fact after a click elsewhere the search {(inactive ? "is not active" : "IS STILL ACTIVE")} and Enter {(opened ? "OPENED a host" : "opens no host")}");
+            Require(inactive && !opened, "The search that was closed still has the keys.");
             Report(typed && closed && kept, $"a click elsewhere in the window while searching: the key before arrived in the search {Yes(typed)}, the search closed {Yes(closed)}, the next key stayed with the main window {Yes(kept)}");
 
             await FromTheConnection();

@@ -157,15 +157,65 @@ public sealed class KeyboardTests
     }
 
     [Theory]
-    // Under the pointer the main window, else the place or a window in it, else something over it; in the area of the
-    // place; the place open.
-    [InlineData("main", false, false, false)] // The sidebar, a tab head or a button.
-    [InlineData("main", true, false, true)] // The place while it is closed to input.
-    [InlineData("main", true, true, false)]
-    [InlineData("place", true, true, true)]
-    [InlineData("over", true, false, false)]
-    public void OnlyAPressOnThePictureCountsAsOne(string under, bool isInArea, bool isOpen, bool counts) =>
-        Assert.Equal(counts, KeyboardRule.IsOnPicture(under == "main" ? Main : Program, Main, under == "place", isInArea, isOpen));
+    // Where the newer move begins: while the others are closed, while the keyboard is taken back, while the one is opened.
+    [InlineData("close", "close,newer")]
+    [InlineData("take", "close,take,newer")]
+    [InlineData("open", "close,take,open,newer")]
+    public void AMoveThatANewerOneOvertakesDoesNothingMore(string during, string steps)
+    {
+        var moves = new Moves();
+        var done = new List<string>();
+        var older = moves.Begin();
+        void Step(string step)
+        {
+            done.Add(step);
+            if (step != during) return;
+            var newer = moves.Begin();
+            done.Add("newer");
+            Assert.False(newer());
+        }
+        // The keyboard stays with a connection, so that it would be taken back again.
+        var moved = HandOver.Do(older, () => Step("close"), _ => Step("take"), () => during == "take", () => Step("open"));
+        Assert.Equal(Moved.Overtaken, moved);
+        Assert.Equal(steps, string.Join(",", done));
+    }
+
+    [Fact]
+    public void AConnectionIsOnlyAskedAgainWhileTheKeyboardIsStillForIt()
+    {
+        static bool May(int asked = 0, bool wanted = true, bool open = true, bool front = true, bool search = false, bool prompt = false, bool held = false, bool elsewhere = false) =>
+            KeyboardRule.MayAskAgain(asked, wanted, open, front, search, prompt, held, elsewhere);
+        Assert.True(May());
+        Assert.True(May(asked: 2));
+        Assert.False(May(asked: 3));
+        // The permission is withdrawn between two tries: no further one.
+        Assert.False(May(asked: 1, wanted: false));
+        Assert.False(May(asked: 1, open: false));
+        Assert.False(May(asked: 1, front: false));
+        Assert.False(May(asked: 1, search: true));
+        Assert.False(May(asked: 1, prompt: true));
+        Assert.False(May(asked: 1, held: true));
+        Assert.False(May(asked: 1, elsewhere: true));
+    }
+
+    [Theory]
+    // The pointer is on the place or a window in it, else on a window around the place (the one between it and the main
+    // window, or the main window), else on something over it; in the area of the place; the place open.
+    [InlineData(false, true, false, false, false)] // The sidebar, a tab head or a button.
+    [InlineData(false, true, true, false, true)] // The place while it is closed to input: the window between is named.
+    [InlineData(false, true, true, true, false)]
+    [InlineData(true, false, true, true, true)]
+    [InlineData(false, false, true, false, false)] // Something over the picture.
+    public void OnlyThePictureCountsAsThePicture(bool isInside, bool isAround, bool isInArea, bool isOpen, bool counts) =>
+        Assert.Equal(counts, KeyboardRule.IsOnPicture(isInside, isAround, isInArea, isOpen));
+
+    [Theory]
+    [InlineData(true, true, true, true)]
+    [InlineData(true, false, true, false)] // Pressed elsewhere and moved onto the picture.
+    [InlineData(true, true, false, false)] // The search or another program is in front.
+    [InlineData(false, true, true, false)]
+    public void APressAsksForTheConnectionOnlyWhenThatIsCertain(bool isOn, bool wasOn, bool isMainInFront, bool asks) =>
+        Assert.Equal(asks, KeyboardRule.IsPressForPicture(isOn, wasOn, isMainInFront));
 
     [Theory]
     [InlineData(false, false, true, KeyboardGoes.ToConnection)]
@@ -208,7 +258,7 @@ public sealed class KeyboardTests
     public void TheOthersAreClosedBeforeTheKeyboardIsTakenBack(int grabs, bool worked, string order)
     {
         List<string> done = [];
-        Assert.Equal(worked, HandOver.Do(() => done.Add("close"), _ => done.Add("take"), () => grabs-- > 0, () => done.Add("open")));
+        Assert.Equal(worked ? Moved.Opened : Moved.Kept, HandOver.Do(() => false, () => done.Add("close"), _ => done.Add("take"), () => grabs-- > 0, () => done.Add("open")));
         Assert.Equal(order, string.Join(' ', done));
     }
 }

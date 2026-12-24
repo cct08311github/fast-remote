@@ -15,6 +15,8 @@ internal sealed class Session : IDisposable
     public List<SessionEvent> Seen { get; } = [];
     public Stopwatch Clock { get; } = Stopwatch.StartNew();
     public nint Window { get; private set; }
+    /// <summary>How often it said that it did not get the keyboard.</summary>
+    public int NotGot;
 
     public Session(string program, string name, nint parent = 0, int x = 0, int y = 0, int width = 800, int height = 600)
     {
@@ -33,6 +35,7 @@ internal sealed class Session : IDisposable
                 if (ProtocolJson.ReadEvent(line) is { } report)
                 {
                     Console.WriteLine($"    {_name} +{Clock.ElapsedMilliseconds,6} ms: {report.Kind} {report.Code} {report.Extended} {report.Text}");
+                    if (report is { Kind: "focus", Code: 0 }) Interlocked.Increment(ref NotGot);
                     _events.Add(report);
                 }
             _events.CompleteAdding();

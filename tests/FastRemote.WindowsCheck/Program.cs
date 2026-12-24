@@ -188,16 +188,18 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
     Thread.Sleep(3000);
     Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/inside.png");
 
-    var wrong = 0;
+    int wrongHad = 0, nobodyHad = 0;
     var turn = 0;
     void Expect(string who, Func<bool> has)
     {
         turn++;
         var clock = Stopwatch.StartNew();
         if (Until(1000, has)) return;
-        wrong++;
         // Late is one thing. In the hands of another window for good is another.
         var now = MainWindow.Focus();
+        // A connection that has it in another's turn is the fault that matters. The other is that the one meant never got it.
+        if (now.Process == right.Process.Id || now.Process == left.Process.Id && who != "the connection") wrongHad++;
+        else nobodyHad++;
         var places = $"the window of the left one {(MainWindow.IsOpen(leftPlace) ? "enabled" : "disabled")}, of the right one {(MainWindow.IsOpen(rightPlace) ? "enabled" : "disabled")}";
         var later = Until(4000, has);
         Fact($"turn {turn}: {who} did not have the keyboard after a second, {(later ? $"but after {clock.ElapsedMilliseconds} ms" : "and never got it")}; it was with process {now.Process} (left {left.Process.Id}, right {right.Process.Id}, main {Environment.ProcessId}), window {MainWindow.ClassOf(now.Window)}, in front {MainWindow.Front()}, {places}; at the last change, {main.LastTake}");
@@ -210,7 +212,10 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
         main.TakeFocus();
         Expect("the main window", () => MainWindow.Focus().Window == main.Handle);
     }
-    Fact($"focus went the wrong way {wrong} of 200 times");
+    Fact($"a wrong connection had the keyboard {wrongHad} of 200 times");
+    Fact($"nobody had the keyboard who should, {nobodyHad} of 200 times");
+    // Nothing here asks a connection a second time, so this is not hidden.
+    Fact($"a connection said that it did not get the keyboard {left.NotGot + right.NotGot} times");
     // So that trying again does not hide how often it is needed.
     Fact($"the keyboard had to be taken back more than once at {main.Retried} changes of 200 turns");
 
@@ -241,7 +246,8 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
     Thread.Sleep(6000);
     Fact($"the main window stood still for {main.LongestStop()} ms while a connection hung for 8000 ms, without a watchdog");
     // The control can take it late. Nothing takes it back here, so this is what the closed windows prevent by themselves.
-    Require(wrong == 0, "The focus did not follow.");
+    Require(wrongHad == 0, "A wrong connection had the keyboard.");
+    Require(nobodyHad == 0, "The focus did not follow.");
     Require(resized, "The new size did not reach the remote desktop.");
 });
 

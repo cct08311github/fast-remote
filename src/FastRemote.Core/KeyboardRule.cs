@@ -80,11 +80,29 @@ public sealed class KeyboardRule
     public void SearchOpened() => _other = 0;
 
     /// <summary>
-    /// Whether a press on a window is a press on the picture of the connection in front, and not merely one somewhere in the
-    /// main window. A place that is closed to input is not named as the window under the pointer: the main window is.
+    /// Whether the pointer on a window is on the picture of the connection in front, and not merely somewhere in the main
+    /// window. A place that is closed to input is not named as the window under the pointer: the window around it is, which
+    /// can be one between it and the main window, or the main window.
     /// </summary>
-    public static bool IsOnPicture(nint under, nint main, bool isPlaceOrInside, bool isInPlacesArea, bool isPlaceOpen) =>
-        isPlaceOrInside || !isPlaceOpen && isInPlacesArea && under == main;
+    public static bool IsOnPicture(bool isPlaceOrInside, bool isAround, bool isInPlacesArea, bool isPlaceOpen) =>
+        isPlaceOrInside || !isPlaceOpen && isInPlacesArea && isAround;
+
+    /// <summary>
+    /// Whether a press asks for the connection whose picture it looks to be on. The pointer is read at the look and not at
+    /// the press, so it has to have been there at the look before as well, and the main window has to be in front: a press
+    /// in the search or in another program leaves those there. In doubt it does not.
+    /// </summary>
+    public static bool IsPressForPicture(bool isOnPicture, bool wasOnPicture, bool isMainInFront) => isOnPicture && wasOnPicture && isMainInFront;
+
+    /// <summary>How often a connection that did not get the keyboard is asked again to take it.</summary>
+    public const int FocusTries = 3;
+
+    /// <summary>
+    /// Whether to ask a connection again that says it did not get the keyboard. It never tries by itself, and it is only
+    /// asked while everything still says that the keyboard is for it.
+    /// </summary>
+    public static bool MayAskAgain(int asked, bool isStillWanted, bool isOpen, bool isMainInFront, bool isSearchOpen, bool hasPrompt, bool isHeld, bool isClickedElsewhere) =>
+        asked < FocusTries && isStillWanted && isOpen && isMainInFront && !isSearchOpen && !hasPrompt && !isHeld && !isClickedElsewhere;
 
     /// <summary>Where the keyboard goes after a prompt is gone. With another one open, not to a connection.</summary>
     public static KeyboardGoes AfterAnswer(bool hasOtherPrompt, bool isHeld, bool hadConnection) =>
@@ -100,6 +118,25 @@ public sealed class KeyboardRule
 
 public enum KeyboardGoes { ToSearch, ToConnection, ToWindow }
 
+/// <summary>How a move of the keyboard ended.</summary>
+public enum Moved { Opened, Kept, Overtaken }
+
+/// <summary>
+/// Counts the moves of the keyboard. A move can begin while another one waits or calls Windows, which then hands over
+/// messages: the older one must do nothing more.
+/// </summary>
+public sealed class Moves
+{
+    private int _latest;
+
+    /// <summary>Begins a move. The answer tells whether a newer one has begun since.</summary>
+    public Func<bool> Begin()
+    {
+        var mine = ++_latest;
+        return () => mine != _latest;
+    }
+}
+
 /// <summary>The order in which the keyboard moves from one window of a connection to another.</summary>
 public static class HandOver
 {
@@ -108,18 +145,21 @@ public static class HandOver
     /// <summary>
     /// First the windows that must not have the keyboard are closed to input, which does not take it from them. Then it is
     /// taken back, and read back, because a connection can have taken it just before. Only then is the one window that may
-    /// have it opened. False when a connection kept the keyboard: then nothing is opened.
+    /// have it opened. When a connection kept the keyboard, nothing is opened. A move that a newer one has overtaken ends at
+    /// once.
     /// </summary>
-    public static bool Do(Action closeOthers, Action<int> takeBack, Func<bool> isStillWithOne, Action openTheOne)
+    public static Moved Do(Func<bool> isOvertaken, Action closeOthers, Action<int> takeBack, Func<bool> isStillWithOne, Action openTheOne)
     {
         closeOthers();
+        if (isOvertaken()) return Moved.Overtaken;
         takeBack(1);
-        for (var tries = 1; isStillWithOne(); tries++)
+        for (var tries = 1; !isOvertaken() && isStillWithOne(); tries++)
         {
-            if (tries == Tries) return false;
+            if (tries == Tries) return Moved.Kept;
             takeBack(tries + 1);
         }
+        if (isOvertaken()) return Moved.Overtaken;
         openTheOne();
-        return true;
+        return isOvertaken() ? Moved.Overtaken : Moved.Opened;
     }
 }
