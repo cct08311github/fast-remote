@@ -67,6 +67,43 @@ jobs:
           path: artifacts/results
           retention-days: 14
 
+  # Typing Chinese with an input method. A job of its own, so that the others do not get slower.
+  ime:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore FastRemote.slnx --locked-mode
+      - name: Build the program
+        run: dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote
+      - name: Build the checks
+        run: dotnet build tests/FastRemote.WindowsCheck -c Release -o artifacts/check
+      - name: Make the Bopomofo input method usable
+        # Windows PowerShell, because the commands for languages belong to it.
+        shell: powershell
+        run: ./tools/prepare-ime.ps1
+      - name: Type Chinese into the program
+        shell: pwsh
+        run: artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote/FastRemote.exe artifacts/results --ime
+      - name: Show the pictures in the log
+        if: always()
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          . ./tools/show-picture.ps1
+          Get-ChildItem artifacts/results/*.png | ForEach-Object { $p = [Drawing.Image]::FromFile($_.FullName); Show-Picture $_.BaseName $p; $p.Dispose() }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: ime-results
+          path: artifacts/results
+          retention-days: 14
+
   ssh:
     runs-on: ubuntu-latest
     timeout-minutes: 10

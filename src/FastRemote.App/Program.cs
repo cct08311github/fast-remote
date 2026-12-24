@@ -15,16 +15,21 @@ internal static partial class Program
     private static int Main(string[] arguments)
     {
         Trial.MarkStart();
-        var refused = OperatingSystem.IsWindows() ? ProcessHardening.Apply() : [];
-        if (arguments is ["--rdp-session", ..])
+        var isConnection = arguments is ["--rdp-session", ..];
+        var refused = OperatingSystem.IsWindows() ? ProcessHardening.Apply(isConnection) : [];
+        if (isConnection)
             return SessionHost.Run(Console.OpenStandardInput(), Console.OpenStandardOutput(), arguments.Contains("--for-tests"));
         Trial.RefusedProtections = refused;
 
-        // The self-test shows made-up hosts, and neither reads nor writes the person's own.
-        var selfTest = arguments is ["--selftest", var folder, ..] ? Directory.CreateDirectory(folder).FullName : null;
+        // Only for the test of the input methods, to compare: it can add this protection, never remove one.
+        if (OperatingSystem.IsWindows() && arguments is ["--selftest-ime", _, "--block-legacy-ime"]) ProcessHardening.BlockExtensionPoints();
+
+        // The self-tests show made-up hosts, and neither read nor write the person's own.
+        var selfTest = arguments is ["--selftest" or "--selftest-ime", var folder, ..] ? Directory.CreateDirectory(folder).FullName : null;
+        var forInput = arguments is ["--selftest-ime", ..];
         using var first = selfTest is null ? FirstInstance.Become() : null;
         if (selfTest is null && first is null) return 0;
-        return AppBuilder.Configure(() => new FastRemoteApp(selfTest, first))
+        return AppBuilder.Configure(() => new FastRemoteApp(selfTest, forInput, first))
             .UsePlatformDetect()
             .With(WindowsDrawing())
             .StartWithClassicDesktopLifetime([], ShutdownMode.OnMainWindowClose);
@@ -69,7 +74,7 @@ internal sealed class FirstInstance : IDisposable
     }
 }
 
-internal sealed class FastRemoteApp(string? selfTest, FirstInstance? first) : Application
+internal sealed class FastRemoteApp(string? selfTest, bool forInput, FirstInstance? first) : Application
 {
     private bool _telling;
     public MainWindow? Window { get; private set; }
@@ -104,7 +109,9 @@ internal sealed class FastRemoteApp(string? selfTest, FirstInstance? first) : Ap
                 _ = Tell(window, "發生沒有預期的錯誤", $"剛才的動作沒有完成，其他連線不受影響。錯誤類型：{e.Exception.GetType().Name}");
             };
             desktop.MainWindow = Window = window;
-            if (selfTest is not null) SelfTest.Run(window, selfTest, desktop);
+            if (selfTest is not null && !forInput) SelfTest.Run(window, selfTest, desktop);
+            else if (selfTest is not null && OperatingSystem.IsWindows()) ImeTest.Run(window, selfTest, desktop);
+            else if (selfTest is not null) window.Opened += (_, _) => desktop.Shutdown(1);
         }
         base.OnFrameworkInitializationCompleted();
     }

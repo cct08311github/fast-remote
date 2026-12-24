@@ -8,6 +8,8 @@ using FastRemote.WindowsCheck;
 // The sign-in for the tests is made by tools/prepare-loopback.ps1 and comes in as environment variables.
 var program = Path.GetFullPath(args[0]);
 var results = Directory.CreateDirectory(args[1]).FullName;
+// Typing with an input method is a check of its own, see Ime.cs.
+if (args is [_, _, "--ime"]) return Ime.Run(program, results);
 var host = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_HOST") ?? "127.0.0.2";
 var user = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_USER") ?? "";
 var password = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? "";
