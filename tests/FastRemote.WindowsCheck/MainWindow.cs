@@ -13,6 +13,8 @@ internal sealed unsafe partial class MainWindow : IDisposable
     private readonly ManualResetEventSlim _open = new();
     private long _lastBeat;
     private long _longestStop;
+    // Only used on the thread of the window.
+    private readonly List<nint> _places = [];
     public nint Handle { get; private set; }
     public uint ThreadId { get; private set; }
     public int KeysSeen;
@@ -33,7 +35,16 @@ internal sealed unsafe partial class MainWindow : IDisposable
         return Math.Max(running, Interlocked.Exchange(ref _longestStop, 0));
     }
 
+    /// <summary>Takes the keyboard back, and closes the windows of all connections to input.</summary>
     public void TakeFocus() => PostMessageW(Handle, 0x8001, 0, 0);
+
+    /// <summary>A window for one connection inside this one, like the program makes for each tab. It starts closed to input.</summary>
+    public nint AddHolder(int x, int y, int width, int height) => SendMessageW(Handle, 0x8002, (nint)((uint)x | (long)y << 32), (nint)((uint)width | (long)height << 32));
+
+    /// <summary>Opens one of those windows to input and closes the others. Done when this returns.</summary>
+    public void Give(nint place) => SendMessageW(Handle, 0x8003, place, 0);
+
+    public static bool IsOpen(nint place) => IsWindowEnabled(place) != 0;
 
     private void Run(int width, int height)
     {
@@ -69,11 +80,26 @@ internal sealed unsafe partial class MainWindow : IDisposable
     {
         switch (message)
         {
-            case 0x8001: SetFocus(window); return 0;
+            // The same order as in the program: first take the keyboard back, then change who may have it.
+            case 0x8001 or 0x8003:
+                SetFocus(window);
+                foreach (var place in _current!._places) EnableWindow(place, message == 0x8003 && place == w ? 1 : 0);
+                return 0;
+            case 0x8002: return _current!.MakePlace(window, (int)w, (int)(w >> 32), (int)l, (int)(l >> 32));
             case 0x100: Interlocked.Increment(ref _current!.KeysSeen); return 0;
             case 0x2: PostQuitMessage(0); return 0;
         }
         return DefWindowProcW(window, message, w, l);
+    }
+
+    private nint MakePlace(nint parent, int x, int y, int width, int height)
+    {
+        const uint childVisibleDisabled = 0x40000000 | 0x10000000 | 0x08000000 | 0x02000000 | 0x04000000;
+        nint place;
+        fixed (char* kind = "STATIC")
+            place = CreateWindowExW(0, kind, kind, childVisibleDisabled, x, y, width, height, parent, 0, 0, 0);
+        _places.Add(place);
+        return place;
     }
 
     public void Dispose()
@@ -129,6 +155,46 @@ internal sealed unsafe partial class MainWindow : IDisposable
         foreach (var key in keys.Reverse()) { keybd_event(key, (byte)MapVirtualKeyW(key, 0), 2, 0); Thread.Sleep(40); }
     }
 
+    /// <summary>Clicks the left button at a place on the screen, as a mouse does.</summary>
+    public static void Click(int x, int y)
+    {
+        SetCursorPos(x, y);
+        Thread.Sleep(100);
+        const uint down = 0x2, up = 0x4;
+        Send(new Input { MouseFlags = down });
+        Thread.Sleep(100);
+        Send(new Input { MouseFlags = up });
+        Thread.Sleep(100);
+    }
+
+    /// <summary>Presses Enter like a keyboard does, for whichever window has the focus.</summary>
+    public static void PressEnter()
+    {
+        const uint keyboard = 1, up = 2;
+        const ushort enter = 0x0D;
+        var scan = (ushort)MapVirtualKeyW(enter, 0);
+        Send(new Input { Type = keyboard, Key = enter, Scan = scan });
+        Thread.Sleep(60);
+        Send(new Input { Type = keyboard, Key = enter, Scan = scan, KeyFlags = up });
+        Thread.Sleep(100);
+    }
+
+    private static void Send(Input input)
+    {
+        if (SendInput(1, &input, sizeof(Input)) != 1) Console.WriteLine("    Windows did not take the input.");
+    }
+
+    /// <summary>INPUT on a 64-bit Windows: the kind, and from byte 8 either MOUSEINPUT or KEYBDINPUT.</summary>
+    [StructLayout(LayoutKind.Explicit, Size = 40)]
+    private struct Input
+    {
+        [FieldOffset(0)] public uint Type;
+        [FieldOffset(8)] public ushort Key;
+        [FieldOffset(10)] public ushort Scan;
+        [FieldOffset(12)] public uint KeyFlags;
+        [FieldOffset(20)] public uint MouseFlags;
+    }
+
     private struct WindowClass
     {
         public uint Size, Style;
@@ -173,5 +239,10 @@ internal sealed unsafe partial class MainWindow : IDisposable
     [LibraryImport("user32")] private static partial int GetClassNameW(nint window, char* name, int size);
     [LibraryImport("user32")] private static partial void keybd_event(byte key, byte scan, uint flags, nint extra);
     [LibraryImport("user32")] private static partial uint MapVirtualKeyW(uint code, uint kind);
+    [LibraryImport("user32")] private static partial nint SendMessageW(nint window, uint message, nint w, nint l);
+    [LibraryImport("user32")] private static partial int EnableWindow(nint window, int enable);
+    [LibraryImport("user32")] private static partial int IsWindowEnabled(nint window);
+    [LibraryImport("user32")] private static partial int SetCursorPos(int x, int y);
+    [LibraryImport("user32")] private static partial uint SendInput(uint count, Input* inputs, int size);
     [LibraryImport("kernel32")] private static partial uint GetCurrentThreadId();
 }

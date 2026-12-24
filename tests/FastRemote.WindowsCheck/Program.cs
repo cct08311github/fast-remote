@@ -147,8 +147,10 @@ Check("A password of another account does not open", () =>
 Check("Two connections inside one window: focus, size, crash and hang", () =>
 {
     using var main = new MainWindow(960, 640);
-    using var left = new Session(program, "left", main.Handle, 0, 40, 460, 540);
-    using var right = new Session(program, "right", main.Handle, 470, 40, 460, 540);
+    // Each connection lives in a window of its own, as in the program, so that one that should not have the keyboard cannot take it.
+    var (leftPlace, rightPlace) = (main.AddHolder(0, 40, 460, 540), main.AddHolder(470, 40, 460, 540));
+    using var left = new Session(program, "left", leftPlace, 0, 0, 460, 540);
+    using var right = new Session(program, "right", rightPlace, 0, 0, 460, 540);
     left.Ready();
     right.Ready();
     SignIn(left);
@@ -165,21 +167,23 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
         wrong++;
         // Late is one thing. In the hands of another window for good is another.
         var now = MainWindow.Focus();
+        var places = $"the window of the left one {(MainWindow.IsOpen(leftPlace) ? "enabled" : "disabled")}, of the right one {(MainWindow.IsOpen(rightPlace) ? "enabled" : "disabled")}";
         var later = Until(4000, has);
-        Fact($"turn {turn}: {who} did not have the keyboard after a second, {(later ? $"but after {clock.ElapsedMilliseconds} ms" : "and never got it")}; it was with process {now.Process} (left {left.Process.Id}, right {right.Process.Id}, main {Environment.ProcessId}), window {MainWindow.ClassOf(now.Window)}, in front {MainWindow.Front()}");
+        Fact($"turn {turn}: {who} did not have the keyboard after a second, {(later ? $"but after {clock.ElapsedMilliseconds} ms" : "and never got it")}; it was with process {now.Process} (left {left.Process.Id}, right {right.Process.Id}, main {Environment.ProcessId}), window {MainWindow.ClassOf(now.Window)}, in front {MainWindow.Front()}, {places}");
     }
     for (var i = 0; i < 100; i++)
     {
+        main.Give(leftPlace);
         left.Send("focus");
         Expect("the connection", () => MainWindow.Focus().Process == left.Process.Id);
         main.TakeFocus();
         Expect("the main window", () => MainWindow.Focus().Window == main.Handle);
     }
-    Fact($"focus went the wrong way {wrong} of 200 times, without the guard of the program");
+    Fact($"focus went the wrong way {wrong} of 200 times");
 
     // A new size reaches the remote desktop without a new sign-in.
     var clock = Stopwatch.StartNew();
-    left.Send(new SessionCommand("move") { X = 0, Y = 40, Width = 440, Height = 500 });
+    left.Send(new SessionCommand("move") { X = 0, Y = 0, Width = 440, Height = 500 });
     var resized = left.TryWait(10, "resized", "problem", "disconnected");
     Fact($"new size: {resized?.Kind ?? "nothing"} after {clock.ElapsedMilliseconds} ms {resized?.Text}");
 
@@ -194,6 +198,7 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
     Require(!left.Process.HasExited, "The other connection went down too.");
 
     // A connection that has the keyboard and stops answering is the worst case.
+    main.Give(leftPlace);
     left.Send("focus");
     Thread.Sleep(500);
     main.LongestStop();
@@ -202,8 +207,8 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
     main.TakeFocus();
     Thread.Sleep(6000);
     Fact($"the main window stood still for {main.LongestStop()} ms while a connection hung for 8000 ms, without a watchdog");
-    // The control can take it late. The program takes it back, which the check of the whole program looks at.
-    Require(wrong <= 4, "The focus did not follow.");
+    // The control can take it late. Nothing takes it back here, so this is what the closed windows prevent by themselves.
+    Require(wrong == 0, "The focus did not follow.");
     Require(resized is { Kind: "resized" }, "The new size did not reach the remote desktop.");
 });
 
@@ -227,6 +232,8 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
             Console.WriteLine($"    the keyboard is with process {focus.Process} of {string.Join(", ", Process.GetProcessesByName("FastRemote").Select(p => p.Id))}, window {MainWindow.ClassOf(focus.Window)}");
             MainWindow.PressSearch();
         }
+        else if (line == "stage enter") MainWindow.PressEnter();
+        else if (line.Split(' ') is ["stage", "click", var x, var y]) MainWindow.Click(int.Parse(x), int.Parse(y));
         else Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/app-{line[6..]}.png");
         app.StandardInput.WriteLine();
     }

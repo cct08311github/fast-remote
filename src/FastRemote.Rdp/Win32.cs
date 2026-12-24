@@ -45,6 +45,9 @@ internal static unsafe partial class Win32
     [LibraryImport("user32")] public static partial nint CallNextHookEx(nint hook, int code, nint w, nint l);
     [LibraryImport("user32")] public static partial int EnumChildWindows(nint window, delegate* unmanaged[Stdcall]<nint, nint, int> each, nint data);
     [LibraryImport("user32")] public static partial uint GetWindowThreadProcessId(nint window, uint* process);
+    [LibraryImport("user32", EntryPoint = "IsDialogMessageW")] public static partial int IsDialogMessage(nint window, Message* message);
+    [LibraryImport("user32")] public static partial int SetForegroundWindow(nint window);
+    [LibraryImport("user32")] public static partial int ClientToScreen(nint window, int* point);
     [LibraryImport("kernel32")] public static partial uint GetCurrentThreadId();
     [LibraryImport("ole32")] public static partial int OleInitialize(nint reserved);
 }

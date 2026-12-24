@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -14,7 +15,7 @@ namespace FastRemote.App;
 /// the program that started it takes pictures of the screen and presses keys.
 /// </summary>
 [SupportedOSPlatform("windows")]
-internal static class LiveTest
+internal static partial class LiveTest
 {
     public static async Task Run(MainWindow window, string address, List<string> problems, IClassicDesktopStyleApplicationLifetime desktop)
     {
@@ -113,6 +114,53 @@ internal static class LiveTest
         window.Select(remote);
         await Task.Delay(500);
 
+        // A prompt of Windows, here a made-up one, only gets the keyboard from the mouse. First that of a tab behind.
+        var frame = window.TryGetPlatformHandle()!.Handle;
+        window.Select(terminal);
+        await Task.Delay(500);
+        await NeedsAClick("of a tab behind");
+        await Until(5, () => Keyboard.Owner() == Environment.ProcessId && Native.Root(Keyboard.Focused()) == frame, "After the prompt the main window does not get the keyboard.");
+        // In the first second after a switch.
+        window.Select(remote);
+        await NeedsAClick("of the tab just switched to");
+        await Task.Delay(1500);
+        // While the person searches for something that is not there, so that Enter opens nothing.
+        window.Find("zzzz");
+        await Task.Delay(500);
+        await NeedsAClick("while the person searches", isSearching: true);
+        window.SearchBox.Hide();
+        window.Activate();
+        window.Select(remote);
+        await Task.Delay(1500);
+        await Until(5, () => Keyboard.Owner() == remote.ProcessId, "The remote desktop does not have the keyboard.");
+        await NeedsAClick("of the connection that is being typed into");
+        await Until(5, () => Keyboard.Owner() == remote.ProcessId && Native.Root(Keyboard.Focused()) == frame, "After the prompt the remote desktop does not get the keyboard.");
+
+        // The window that had the keyboard is hidden, or gone, when a connection takes it.
+        foreach (var isClosed in new[] { false, true })
+        {
+            window.Select(terminal);
+            await Task.Delay(500);
+            var other = new Window();
+            Keyboard.Here(other);
+            if (isClosed) other.Close();
+            var before = Keyboard.TakenBack;
+            var (prompt, _, _) = await ShowPrompt();
+            await Task.Delay(500);
+            var took = Keyboard.TakenBack > before;
+            var got = Native.Root(Keyboard.Focused()) == frame;
+            Console.WriteLine($"fact with the window before {(isClosed ? "closed" : "hidden")}, the connection {(took ? "had" : "never had")} the keyboard and the main window {(got ? "got" : "did not get")} it back");
+            Require(took && got, "The keyboard did not come back from a connection when the window that had it was gone.");
+            remote.Send(new SessionCommand("close-prompt"));
+            await Until(5, () => !Native.IsShown(prompt), "The made-up prompt does not close.");
+            if (!isClosed) other.Close();
+        }
+
+        await CertificateWarning();
+        await WithoutAccount();
+        window.Select(remote);
+        await Task.Delay(500);
+
         // A connection that has the keyboard and stops answering.
         Trial.LongestStop = 0;
         remote.Send(new SessionCommand("hang") { Width = 60000 });
@@ -175,6 +223,137 @@ internal static class LiveTest
             Require(got == 0, $"A connection took the keyboard {when}.");
         }
 
+        async Task<(nint Prompt, int X, int Y)> ShowPrompt()
+        {
+            var before = remote.TestPrompt;
+            remote.Send(new SessionCommand("prompt"));
+            await Until(5, () => remote.TestPrompt != before && remote.TestPrompt is { Kind: "prompt shown" }, "The made-up prompt does not appear.");
+            return ((nint)long.Parse(remote.TestPrompt!.Text!), remote.TestPrompt.Code, remote.TestPrompt.Extended);
+        }
+
+        // The keys and the clicks are real ones, from the program that started this.
+        async Task NeedsAClick(string whose, bool isSearching = false)
+        {
+            // While the person searches, the connection in front must not get the keyboard at any moment until the prompt
+            // is answered.
+            var (old, takenBack) = (remote.TestPrompt, Keyboard.TakenBack);
+            bool IsAnswered() => remote.TestPrompt != old && remote.TestPrompt is { Kind: "prompt answered" };
+            var (isWatching, leaked) = (isSearching, false);
+            var watching = Watch();
+            async Task Watch()
+            {
+                for (; isWatching && !IsAnswered(); await Task.Delay(5)) leaked |= Keyboard.Owner() == remote.ProcessId && Native.Root(Keyboard.Focused()) == frame;
+            }
+            var (prompt, x, y) = await ShowPrompt();
+            await Stage("enter");
+            await Task.Delay(300);
+            // Without this the checks below could pass for a prompt that never came near the keyboard.
+            var took = Keyboard.TakenBack > takenBack;
+            if (isSearching)
+            {
+                var stays = window.SearchBox is { IsVisible: true, IsActive: true, Typed: "zzzz" } && Keyboard.Owner() == Environment.ProcessId;
+                Console.WriteLine($"fact with a prompt and the search open: the search {(stays ? "stayed, with its text and the keyboard" : "did not stay")}, the connection in front {(leaked ? "got" : "never got")} the keyboard");
+                Require(stays && !leaked, "A prompt took the search away.");
+            }
+            var alone = remote.TestPrompt is { Kind: "prompt shown" } && Native.IsShown(prompt) && Native.Root(Keyboard.Focused()) != prompt;
+            var seen = Native.RootAt(x, y) == prompt;
+            await Stage($"click {x} {y}");
+            var kept = true;
+            for (var time = Stopwatch.StartNew(); time.ElapsedMilliseconds < 2000; await Task.Delay(20)) kept &= Native.Root(Keyboard.Focused()) == prompt;
+            if (isSearching) Require(!window.SearchBox.IsVisible, "The search stayed open over a prompt that was clicked.");
+            await Stage("enter");
+            await Until(3, IsAnswered, "", required: false);
+            var answered = IsAnswered();
+            isWatching = false;
+            await watching;
+            if (isSearching)
+            {
+                Console.WriteLine($"fact from the prompt until its answer, the connection in front {(leaked ? "got" : "never got")} the keyboard");
+                Require(!leaked, "The connection got the keyboard after a click on the prompt.");
+            }
+            Console.WriteLine($"fact prompt {whose}: it {(took ? "had" : "never had")} the keyboard by itself, before a click {(alone ? "Enter did not reach it" : "Enter reached it")}, {(seen ? "it could be seen" : "it was covered")}, after a click {(kept ? "it kept" : "it lost")} the keyboard and Enter {(answered ? "answered" : "did not answer")} it");
+            Require(took && alone && seen && kept && answered, $"The prompt {whose} does not behave.");
+            if (answered) return;
+            remote.Send(new SessionCommand("close-prompt"));
+            await Until(5, () => !Native.IsShown(prompt), "The made-up prompt does not close.");
+        }
+
+        // The real warning about a certificate: this computer by an address that its certificate does not name. Never accepted.
+        async Task CertificateWarning()
+        {
+            Host odd = desk with { Id = Guid.NewGuid(), Name = "憑證不符", Address = "127.0.0.2" };
+            window.Book.Change(i => i with { Hosts = [odd, .. i.Hosts] });
+            window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == odd.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
+            var takenBack = Keyboard.TakenBack;
+            window.Open(window.Book.Now.Hosts.Single(h => h.Id == odd.Id));
+            var tab = (RdpTab)window.Current!;
+            var connected = false;
+            tab.Changed += () => connected |= tab.State == TabState.Connected;
+            nint prompt = 0;
+            await Until(20, () => (prompt = Native.PromptOf(tab.ProcessId)) != 0 || tab.State != TabState.Connecting, "", required: false);
+            if (prompt == 0) Console.WriteLine($"fact NOT TESTED: no certificate warning appeared, the connection is {tab.State} {tab.Detail}");
+            else
+            {
+                var had = false;
+                for (var time = Stopwatch.StartNew(); time.ElapsedMilliseconds < 1500; await Task.Delay(5)) had |= Native.Root(Keyboard.Focused()) == prompt;
+                var front = Native.GetForegroundWindow();
+                var owner = Native.GetWindow(prompt, 4);
+                Console.WriteLine($"fact certificate warning: class {Native.ClassOf(prompt)}, title \"{Native.TextOf(prompt)}\", owner {(owner == 0 ? "none" : owner == frame ? "the main window" : Native.ClassOf(owner))}, main window {(Native.IsWindowEnabled(frame) != 0 ? "enabled" : "disabled")}, in front {Native.ClassOf(front)} of {Native.ProcessNumber(front)} (connection {tab.ProcessId}, main {Environment.ProcessId}), status {tab.Detail}");
+                await Stage("certificate");
+                await Stage("enter");
+                await Task.Delay(500);
+                var alone = Native.IsShown(prompt) && Native.Root(Keyboard.Focused()) != prompt;
+                var took = Keyboard.TakenBack > takenBack;
+                if (!took && !had) Console.WriteLine("fact NOT TESTED: the certificate warning never had the keyboard by itself, so taking it back was not checked");
+                // On the title bar, where there is nothing that could accept.
+                var (x, y) = Native.Title(prompt);
+                var seen = Native.RootAt(x, y) == prompt;
+                await Stage($"click {x} {y}");
+                await Task.Delay(1000);
+                var kept = Native.Root(Keyboard.Focused()) == prompt;
+                Console.WriteLine($"fact certificate warning: before a click {(alone ? "Enter did not reach it" : "Enter reached it")}, {(seen ? "it could be seen" : "it was covered")}, after a click it {(kept ? "had" : "did not have")} the keyboard");
+                Require(alone && seen && kept && (took || !had), "The certificate warning does not behave.");
+                // Closing means no.
+                Native.PostMessageW(prompt, 0x10, 0, 0);
+                await Task.Delay(1000);
+            }
+            Require(!connected, "A connection with the wrong certificate was made.");
+            window.Close(tab);
+        }
+
+        // To learn where Windows asks for an account that is not saved. Nothing is typed there and nothing is accepted.
+        async Task WithoutAccount()
+        {
+            Host bare = desk with { Id = Guid.NewGuid(), Name = "沒有帳號", Account = null, Group = null };
+            window.Book.Change(i => i with { Hosts = [bare, .. i.Hosts] });
+            var before = Native.Shown();
+            window.Open(window.Book.Now.Hosts.Single(h => h.Id == bare.Id));
+            var tab = (RdpTab)window.Current!;
+            await Until(10, () => Native.ProcessNumber(Native.GetForegroundWindow()) is var p && p != 0 && p != Environment.ProcessId, "", required: false);
+            await Task.Delay(1000);
+            var front = Native.GetForegroundWindow();
+            var (process, connection) = ((int)Native.ProcessNumber(front), tab.ProcessId);
+            var whose = process == connection ? "the connection" : process == Environment.ProcessId ? "the main window" : "another process";
+            var name = NameOf(process);
+            var seen = $"in front is {name} with class {Native.ClassOf(front)} and title \"{Native.TextOf(front)}\", which belongs to {whose}; the connection is {tab.State} {tab.Detail}";
+            await Stage("no-account");
+            window.Close(tab);
+            await Task.Delay(1500);
+            // Only a window that came with this connection, of its process or of the one of Windows that asks for passwords, is
+            // closed, which means no. Another program can have come to the front, and that one is left alone.
+            var isAsking = process == connection || name == "CredentialUIBroker";
+            var stays = isAsking && !before.Contains(front) && Native.IsShown(front);
+            if (stays) Native.PostMessageW(front, 0x10, 0, 0);
+            Console.WriteLine($"fact without a saved account, {seen}; after the tab was closed that window {(stays ? "stayed and was cancelled" : "was not touched")}");
+            window.Activate();
+
+            static string NameOf(int process)
+            {
+                try { return Process.GetProcessById(process).ProcessName; }
+                catch (Exception problem) when (problem is ArgumentException or InvalidOperationException) { return "an unknown process"; }
+            }
+        }
+
         async Task SignsInBehindTheSearch(Tab tab, string name)
         {
             window.Find();
@@ -229,6 +408,77 @@ internal static class LiveTest
                         if (cell.Text > 0) text.Append(char.ConvertFromUtf32(cell.Text));
             return text.ToString();
         }
+    }
+
+    /// <summary>What the checks ask Windows about windows.</summary>
+    private static unsafe partial class Native
+    {
+        /// <summary>A visible window of its own that this process shows, or 0.</summary>
+        public static nint PromptOf(int process)
+        {
+            for (var window = FindWindowExW(0, 0, 0, 0); window != 0; window = FindWindowExW(0, window, 0, 0))
+                if (ProcessOf(window) == process && IsWindowVisible(window) != 0) return window;
+            return 0;
+        }
+
+        public static uint ProcessNumber(nint window) => (uint)ProcessOf(window);
+        private static int ProcessOf(nint window)
+        {
+            uint process = 0;
+            GetWindowThreadProcessId(window, &process);
+            return (int)process;
+        }
+
+        /// <summary>The visible windows of all programs.</summary>
+        public static HashSet<nint> Shown()
+        {
+            HashSet<nint> all = [];
+            for (var window = FindWindowExW(0, 0, 0, 0); window != 0; window = FindWindowExW(0, window, 0, 0))
+                if (IsWindowVisible(window) != 0) all.Add(window);
+            return all;
+        }
+
+        public static string TextOf(nint window)
+        {
+            var text = stackalloc char[200];
+            return new string(text, 0, GetWindowTextW(window, text, 200));
+        }
+
+        public static nint Root(nint window) => GetAncestor(window, 2);
+        public static nint RootAt(int x, int y) => Root(WindowFromPoint(new Point { X = x, Y = y }));
+        public static bool IsShown(nint window) => IsWindowVisible(window) != 0;
+
+        /// <summary>The middle of the title bar, where there is nothing to press.</summary>
+        public static (int X, int Y) Title(nint window)
+        {
+            var area = stackalloc int[4];
+            GetWindowRect(window, area);
+            return ((area[0] + area[2]) / 2, area[1] + 15);
+        }
+
+        public static string ClassOf(nint window)
+        {
+            var name = stackalloc char[100];
+            return new string(name, 0, GetClassNameW(window, name, 100));
+        }
+
+        private struct Point
+        {
+            public int X, Y;
+        }
+
+        [LibraryImport("user32")] private static partial nint FindWindowExW(nint parent, nint after, nint windowClass, nint title);
+        [LibraryImport("user32")] private static partial uint GetWindowThreadProcessId(nint window, uint* process);
+        [LibraryImport("user32")] private static partial int IsWindowVisible(nint window);
+        [LibraryImport("user32")] public static partial int IsWindowEnabled(nint window);
+        [LibraryImport("user32")] private static partial nint GetAncestor(nint window, uint flags);
+        [LibraryImport("user32")] public static partial nint GetWindow(nint window, uint which);
+        [LibraryImport("user32")] public static partial nint GetForegroundWindow();
+        [LibraryImport("user32")] private static partial int GetWindowRect(nint window, int* area);
+        [LibraryImport("user32")] private static partial int GetClassNameW(nint window, char* name, int size);
+        [LibraryImport("user32")] private static partial int GetWindowTextW(nint window, char* text, int size);
+        [LibraryImport("user32")] private static partial nint WindowFromPoint(Point point);
+        [LibraryImport("user32")] public static partial int PostMessageW(nint window, uint message, nint w, nint l);
     }
 
     private sealed class TrialWindowOnce(MainWindow owner)

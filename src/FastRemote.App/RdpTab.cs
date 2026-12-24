@@ -76,6 +76,7 @@ internal sealed class RdpTab : Tab
             mine = new RdpProcess(new SessionCommand("open") { Parent = _view.Window, Width = Math.Max(width, 200), Height = Math.Max(height, 200) },
                 report => { if (ReferenceEquals(mine, _process)) Happened(report); });
             _process = mine;
+            Keyboard.Expect();
             _trial!.ProcessId = mine.Id;
             mine.Send(new SessionCommand("connect") { Settings = settings });
             // The encrypted password is not needed here any more.
@@ -104,8 +105,16 @@ internal sealed class RdpTab : Tab
                 // Not while a search or a question is in front. The main window gives the keyboard on when it comes back.
                 if (Window.Current == this && Window.IsActive) TakeKeyboard();
                 break;
-            case "dialog shown": Set(State, "請看 Windows 的提示"); break;
-            case "dialog closed": Set(State, State == TabState.Connected ? "已連線" : "連線中"); break;
+            case "dialog shown":
+                IsAsking = true;
+                Keyboard.Expect();
+                Set(State, "請用滑鼠點一下 Windows 的提示");
+                break;
+            case "dialog closed":
+                IsAsking = false;
+                Set(State, State == TabState.Connected ? "已連線" : "連線中");
+                break;
+            case "prompt shown" or "prompt answered" or "prompt closed": TestPrompt = report; break;
             case "shortcut": Window.Shortcut(report.Code, report.Extended != 0); break;
             case "disconnected":
                 EndProcess();
@@ -141,14 +150,21 @@ internal sealed class RdpTab : Tab
 
     public int ProcessId => _process?.Id ?? 0;
 
+    /// <summary>Whether Windows is asking something for this connection.</summary>
+    public bool IsAsking { get; private set; }
+
+    /// <summary>For the self-test: what the made-up prompt of the connection said last.</summary>
+    public SessionEvent? TestPrompt { get; private set; }
+
     /// <summary>For the self-test.</summary>
     public void Send(SessionCommand command) => _process?.Send(command);
 
     private void EndProcess()
     {
         if (_process is null) return;
+        Keyboard.Forget(_process);
         _process.Dispose();
-        _process = null;
+        (_process, IsAsking) = (null, false);
         if (Window.Current == this && Window.IsActive) Window.TakeKeyboardBack();
     }
 

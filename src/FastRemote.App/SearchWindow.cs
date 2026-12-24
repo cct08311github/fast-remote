@@ -6,6 +6,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using FastRemote.Core;
 
 namespace FastRemote.App;
@@ -35,9 +36,17 @@ internal sealed class SearchWindow : Window
         _text.TextChanged += (_, _) => Find();
         AddHandler(KeyDownEvent, Keys, RoutingStrategies.Tunnel);
         _list.Tapped += (_, _) => Go();
-        Deactivated += (_, _) => Hide();
+        // Decided a moment later, when Windows knows which window is in front now. A prompt that nobody has clicked does not
+        // close the search: the keyboard comes back to it, and what is typed must not go on to a connection.
+        Deactivated += (_, _) => Dispatcher.UIThread.Post(() =>
+        {
+            if (!IsActive && !(OperatingSystem.IsWindows() && Keyboard.IsPromptInFront())) Hide();
+        });
         Closing += (_, e) => { if (e.CloseReason is not (WindowCloseReason.OwnerWindowClosing or WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown)) { e.Cancel = true; Hide(); } };
     }
+
+    /// <summary>For the self-test.</summary>
+    public string Typed => _text.Text ?? "";
 
     public void Open(string start)
     {

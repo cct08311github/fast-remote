@@ -20,7 +20,8 @@ public static unsafe class SessionHost
     private static readonly DateTime Started = Process.GetCurrentProcess().StartTime.ToUniversalTime();
     private static StreamWriter _reports = StreamWriter.Null;
     private static bool _forTests;
-    private static nint _window;
+    private static nint _window, _prompt;
+    private static bool _promptRegistered;
     private static RdpControl? _control;
     private static int _width, _height;
     private static bool _signedIn;
@@ -57,6 +58,8 @@ public static unsafe class SessionHost
         Win32.Message message;
         while (Win32.GetMessage(&message, 0, 0, 0) > 0)
         {
+            // Enter presses the button of the made-up prompt, as in a prompt of Windows.
+            if (_prompt != 0 && Win32.IsDialogMessage(_prompt, &message) != 0) continue;
             Win32.TranslateMessage(&message);
             Win32.DispatchMessage(&message);
         }
@@ -108,7 +111,49 @@ public static unsafe class SessionHost
             // To see what the main window does when a connection stops answering or crashes.
             case "hang" when _forTests: Thread.Sleep(command.Width); break;
             case "crash" when _forTests: *(int*)0x1234567890 = 1; break;
+            // To see who gets the keyboard when Windows asks something in a window of its own.
+            case "prompt" when _forTests && _prompt == 0: ShowPrompt(); break;
+            case "close-prompt" when _forTests && _prompt != 0: ClosePrompt("prompt closed"); break;
         }
+    }
+
+    private static void ShowPrompt()
+    {
+        const uint caption = 0x00C80000, visible = 0x10000000, button = 0x40000000 | 0x10000000 | 0x10000 | 0x1;
+        fixed (char* name = "FastRemote.Prompt", title = "FastRemote test", kind = "BUTTON", text = "OK")
+        {
+            if (!_promptRegistered)
+            {
+                var windowClass = new Win32.WindowClass { Size = (uint)sizeof(Win32.WindowClass), Procedure = &PromptProcedure, Name = name, Background = 6 };
+                _promptRegistered = Win32.RegisterClassEx(&windowClass) != 0;
+            }
+            _prompt = Win32.CreateWindowEx(0, name, title, caption | visible, 200, 200, 420, 220, 0, 0, 0, 0);
+            // The number 1 is what Enter means in a window with buttons.
+            var ok = Win32.CreateWindowEx(0, kind, text, button, 150, 110, 120, 32, _prompt, 1, 0, 0);
+            Win32.SetForegroundWindow(_prompt);
+            Win32.SetFocus(ok);
+        }
+        // A place in it where there is nothing, for a click.
+        var point = stackalloc int[2] { 30, 30 };
+        Win32.ClientToScreen(_prompt, point);
+        Report("prompt shown", point[0], point[1], ((long)_prompt).ToString());
+    }
+
+    private static void ClosePrompt(string kind)
+    {
+        var window = _prompt;
+        _prompt = 0;
+        Report(kind);
+        Win32.DestroyWindow(window);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
+    private static nint PromptProcedure(nint window, uint message, nint w, nint l)
+    {
+        const uint command = 0x111;
+        if (message != command || (w & 0xFFFF) != 1 || window != _prompt) return Win32.DefWindowProc(window, message, w, l);
+        ClosePrompt("prompt answered");
+        return 0;
     }
 
     /// <summary>The control reports by number. The numbers are the members of IMsTscAxEvents.</summary>
