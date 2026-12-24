@@ -13,7 +13,7 @@ mkdir -p /run/sshd "/home/$user/.ssh"
 for kind in ed25519 rsa ecdsa; do ssh-keygen -q -t "$kind" -N '' -f "$folder/user_$kind"; done
 ssh-keygen -q -t ed25519 -N 'a passphrase' -f "$folder/user_locked"
 cat "$folder"/user_*.pub > "/home/$user/.ssh/authorized_keys"
-chown -R "$user" "/home/$user/.ssh" && chmod 700 "/home/$user/.ssh"
+chown -R "$user" "/home/$user/.ssh" && chmod 700 "/home/$user/.ssh" && chmod 600 "/home/$user/.ssh/authorized_keys"
 ssh-keygen -q -t ed25519 -N '' -f "$folder/host_1"
 ssh-keygen -q -t ed25519 -N '' -f "$folder/host_2"
 ssh-keygen -lf "$folder/host_1.pub" | awk '{ sub("SHA256:", "", $2); print $2 }' > "$folder/fingerprint"
