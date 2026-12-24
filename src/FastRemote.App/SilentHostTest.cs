@@ -17,6 +17,8 @@ internal static class SilentHostTest
     {
         try
         {
+            // The texts are Chinese, and the other side reads UTF-8. Without this they arrive as question marks.
+            Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
             var tabs = new List<RdpTab>();
             while (await Task.Run(Console.ReadLine) is { Length: > 0 } line)
             {
@@ -28,6 +30,11 @@ internal static class SilentHostTest
                 window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == host.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
                 window.Open(window.Book.Now.Hosts.Single(h => h.Id == host.Id));
                 var tab = (RdpTab)window.Current!;
+                // Every report, so that an end that nobody expects can be explained. No report has a user name or password.
+                // None can have arrived yet: they are posted to this thread.
+                var number = tabs.Count;
+                tab.Reported = report => Console.WriteLine($"report {number} at {report.At} ms: {report.Kind} {report.Code}/{report.Extended}"
+                    + (report.Kind is "problem" or "disconnected" ? $" {report.Text?.ReplaceLineEndings(" ")}" : ""));
                 // The next one only after this one has its picture, which a tab behind does not get.
                 var made = Stopwatch.StartNew();
                 while (tab.ProcessId == 0 && tab.State != TabState.Ended && made.Elapsed.TotalSeconds < 20) await Task.Delay(50);
@@ -42,6 +49,7 @@ internal static class SilentHostTest
                     if (!told[i] && tabs[i].State != TabState.Connecting)
                     {
                         told[i] = true;
+                        Console.WriteLine($"card {i} {tabs[i].CardText.ReplaceLineEndings(" | ")}");
                         Console.WriteLine($"ended {i} {tabs[i].Detail}");
                     }
                 await Task.Delay(100);

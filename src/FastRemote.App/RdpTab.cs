@@ -220,8 +220,12 @@ internal sealed class RdpTab : Tab
         Set(TabState.Ended, ConnectLimit.Title);
     }
 
+    /// <summary>For the self-test: sees each report before the tab acts on it.</summary>
+    public Action<SessionEvent>? Reported { get; set; }
+
     private void Happened(SessionEvent report)
     {
+        Reported?.Invoke(report);
         _limit.Report(report.Kind);
         switch (report.Kind)
         {

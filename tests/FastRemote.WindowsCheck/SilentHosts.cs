@@ -19,6 +19,8 @@ internal static class SilentHosts
     /// <returns>What is wrong, or nothing. <paramref name="appeared"/> says that a window for a password came up.</returns>
     public static List<string> Run(string program, string results, Target[] targets, Action<string> fact, out bool appeared)
     {
+        // So that the Chinese texts are readable in the log.
+        Console.OutputEncoding = Encoding.UTF8;
         var folder = Directory.CreateDirectory($"{results}/silent").FullName;
         using var app = Process.Start(new ProcessStartInfo(program, ["--selftest-silent", folder])
         {

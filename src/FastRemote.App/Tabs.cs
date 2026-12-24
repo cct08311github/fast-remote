@@ -34,6 +34,8 @@ internal abstract class Tab
     public Panel Content { get; } = new() { Background = Look.Desk };
     public TabState State { get; private set; }
     public string Detail { get; private set; } = "";
+    /// <summary>Title and text of the last card, for the self-test.</summary>
+    public string CardText { get; private set; } = "";
     public event Action? Changed;
 
     protected abstract Control Screen { get; }
@@ -151,6 +153,7 @@ internal abstract class Tab
     /// <summary>The remote screen is a window of its own that covers everything, so it goes away while there is a card.</summary>
     protected void ShowCard(string title, string text, params Control[] buttons)
     {
+        CardText = $"{title}\n{text}";
         Screen.IsVisible = false;
         var row = Look.Row(8, buttons);
         row.Margin = new Thickness(0, 10, 0, 0);
