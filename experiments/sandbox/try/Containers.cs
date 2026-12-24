@@ -18,20 +18,9 @@ internal static unsafe class Containers
         return result == 0 ? sid : throw new Win32Exception(result, $"DeriveAppContainerSidFromAppContainerName {profile}: 0x{result:X8}");
     }
 
-    /// <summary>The well-known ones by their SID, "Capability SID Constants", the others by their name.</summary>
-    public static nint Capability(string name)
-    {
-        var number = name switch { "internetClient" => 1, "privateNetworkClientServer" => 3, "enterpriseAuthentication" => 8, _ => 0 };
-        if (number != 0) return Tokens.Sid($"S-1-15-3-{number}");
-        nint* groups, capabilities;
-        uint groupCount, capabilityCount;
-        Tokens.Win(DeriveCapabilitySidsFromName(name, &groups, &groupCount, &capabilities, &capabilityCount), "DeriveCapabilitySidsFromName " + name);
-        var sid = capabilities[0];
-        for (var i = 0; i < groupCount; i++) LocalFree(groups[i]);
-        LocalFree((nint)groups);
-        LocalFree((nint)capabilities);
-        return sid;
-    }
+    /// <summary>The well-known ones, "Capability SID Constants".</summary>
+    public static nint Capability(string name) =>
+        Tokens.Sid(name switch { "internetClient" => "S-1-15-3-1", "privateNetworkClientServer" => "S-1-15-3-3", _ => throw new ArgumentException(name) });
 
     /// <summary>Makes the profile, or takes the one that is there. Returns its SID as text.</summary>
     public static string Create(string profile)

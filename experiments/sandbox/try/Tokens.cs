@@ -170,7 +170,6 @@ internal static unsafe class Tokens
     {
         var token = Duplicate();
         if (way.Restricting is { } names) token = Restrict(token, names);
-        if (way.NoPrivileges) RemovePrivileges(token, "SeChangeNotifyPrivilege");
         if (way.Low) SetIntegrity(token, Low);
         return token;
     }

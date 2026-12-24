@@ -31,7 +31,7 @@ internal static unsafe partial class Native
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     public struct LuidAndAttributes { public long Luid; public uint Attributes; }
 
-    public const uint Suspended = 0x4, Detached = 0x8, ExtendedStartup = 0x00080000, BreakAway = 0x01000000;
+    public const uint Detached = 0x8, ExtendedStartup = 0x00080000;
 
     [LibraryImport("kernel32")] public static partial nint GetCurrentProcess();
     [LibraryImport("kernel32")] public static partial nint GetStdHandle(int which);
@@ -39,7 +39,6 @@ internal static unsafe partial class Native
     [LibraryImport("kernel32", SetLastError = true)] public static partial nint OpenProcess(uint access, int inherit, uint process);
     [LibraryImport("kernel32", SetLastError = true)] public static partial int CreatePipe(nint* read, nint* write, SecurityAttributes* security, uint size);
     [LibraryImport("kernel32", SetLastError = true)] public static partial int SetHandleInformation(nint handle, uint mask, uint flags);
-    [LibraryImport("kernel32", SetLastError = true)] public static partial uint ResumeThread(nint thread);
     [LibraryImport("kernel32", SetLastError = true)] public static partial int TerminateProcess(nint process, uint code);
     [LibraryImport("kernel32", SetLastError = true)] public static partial uint WaitForSingleObject(nint handle, uint milliseconds);
     [LibraryImport("kernel32", SetLastError = true)] public static partial int GetExitCodeProcess(nint process, uint* code);
@@ -47,13 +46,8 @@ internal static unsafe partial class Native
     [LibraryImport("kernel32", SetLastError = true)] public static partial int UpdateProcThreadAttribute(nint list, uint flags, nuint attribute, void* value, nuint size, nint previous, nint returned);
     [LibraryImport("kernel32")] public static partial void DeleteProcThreadAttributeList(nint list);
     [LibraryImport("kernel32", SetLastError = true)] public static partial int GetProcessMitigationPolicy(nint process, int policy, void* value, nuint size);
-    [LibraryImport("kernel32", SetLastError = true)] public static partial nint CreateJobObjectW(nint security, nint name);
-    [LibraryImport("kernel32", SetLastError = true)] public static partial int SetInformationJobObject(nint job, int kind, void* data, uint size);
-    [LibraryImport("kernel32", SetLastError = true)] public static partial int AssignProcessToJobObject(nint job, nint process);
     [LibraryImport("kernel32", SetLastError = true)] public static partial int IsProcessInJob(nint process, nint job, int* result);
     [LibraryImport("kernel32", SetLastError = true)] public static partial nint LocalFree(nint memory);
-    [LibraryImport("kernel32", EntryPoint = "GetModuleHandleW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)] public static partial nint GetModuleHandle(string name);
-    [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)] public static partial nint GetProcAddress(nint module, string name);
     [LibraryImport("kernel32", SetLastError = true)] public static partial nint GlobalAlloc(uint flags, nuint size);
     [LibraryImport("kernel32")] public static partial nint GlobalLock(nint memory);
     [LibraryImport("kernel32")] public static partial int GlobalUnlock(nint memory);
@@ -86,16 +80,12 @@ internal static unsafe partial class Native
     public static partial int CreateAppContainerProfile(string name, string displayName, string description, SidAndAttributes* capabilities, uint count, nint* sid);
     [LibraryImport("userenv", StringMarshalling = StringMarshalling.Utf16)] public static partial int DeriveAppContainerSidFromAppContainerName(string name, nint* sid);
     [LibraryImport("userenv", StringMarshalling = StringMarshalling.Utf16)] public static partial int DeleteAppContainerProfile(string name);
-    [LibraryImport("kernelbase", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
-    public static partial int DeriveCapabilitySidsFromName(string name, nint** groups, uint* groupCount, nint** capabilities, uint* capabilityCount);
 
     [LibraryImport("advapi32", SetLastError = true)] public static partial int CredWriteW(Credential* credential, uint flags);
     [LibraryImport("advapi32", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)] public static partial int CredReadW(string target, uint type, uint flags, Credential** credential);
-    [LibraryImport("advapi32", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)] public static partial int CredEnumerateW(string filter, uint flags, uint* count, Credential*** credentials);
     [LibraryImport("advapi32", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)] public static partial int CredDeleteW(string target, uint type, uint flags);
     [LibraryImport("advapi32")] public static partial void CredFree(void* memory);
 
-    [LibraryImport("user32", SetLastError = true)] public static partial int UserHandleGrantAccess(nint handle, nint job, int grant);
     [LibraryImport("user32", SetLastError = true)] public static partial nint SetParent(nint child, nint parent);
     [LibraryImport("user32")] public static partial nint GetAncestor(nint window, uint which);
     [LibraryImport("user32")] public static partial int IsWindowVisible(nint window);
@@ -105,23 +95,12 @@ internal static unsafe partial class Native
     [LibraryImport("user32")] public static partial int GetWindowTextW(nint window, char* text, int size);
     [LibraryImport("user32")] public static partial int GetWindowRect(nint window, int* area);
     [LibraryImport("user32")] public static partial nint WindowFromPoint(long point);
-    [LibraryImport("user32", SetLastError = true)] public static partial nint SendMessageTimeoutW(nint window, uint message, nint w, nint l, uint flags, uint milliseconds, nint* result);
-    [LibraryImport("user32", SetLastError = true)] public static partial int PostMessageW(nint window, uint message, nint w, nint l);
     [LibraryImport("user32", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)] public static partial uint RegisterWindowMessageW(string name);
-    [LibraryImport("user32", SetLastError = true)] public static partial nint SetWindowsHookExW(int kind, nint procedure, nint module, uint thread);
-    [LibraryImport("user32")] public static partial int UnhookWindowsHookEx(nint hook);
-    [LibraryImport("user32", SetLastError = true)] public static partial uint SendInput(uint count, byte* inputs, int size);
     [LibraryImport("user32", SetLastError = true)] public static partial int OpenClipboard(nint owner);
     [LibraryImport("user32", SetLastError = true)] public static partial int CloseClipboard();
     [LibraryImport("user32", SetLastError = true)] public static partial int EmptyClipboard();
     [LibraryImport("user32", SetLastError = true)] public static partial nint SetClipboardData(uint format, nint memory);
     [LibraryImport("user32", SetLastError = true)] public static partial nint GetClipboardData(uint format);
-    [LibraryImport("user32")] public static partial nint GetDC(nint window);
-    [LibraryImport("user32")] public static partial int ReleaseDC(nint window, nint dc);
-    [LibraryImport("gdi32", SetLastError = true)] public static partial nint CreateCompatibleDC(nint dc);
-    [LibraryImport("gdi32", SetLastError = true)] public static partial nint CreateCompatibleBitmap(nint dc, int width, int height);
-    [LibraryImport("gdi32")] public static partial nint SelectObject(nint dc, nint thing);
-    [LibraryImport("gdi32", SetLastError = true)] public static partial int BitBlt(nint to, int x, int y, int width, int height, nint from, int fromX, int fromY, uint how);
 
     public static string Text(nint window)
     {

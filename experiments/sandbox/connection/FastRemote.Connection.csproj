@@ -10,7 +10,8 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../../src/FastRemote.Rdp/FastRemote.Rdp.csproj" />
+    <!-- The sources of the connection part as they are, with Secrets.cs of this folder in the place of DPAPI. -->
+    <Compile Include="../../../src/FastRemote.Rdp/*.cs" />
     <ProjectReference Include="../../../src/FastRemote.Core/FastRemote.Core.csproj" />
     <Compile Include="../../../src/FastRemote.App/ProcessHardening.cs" />
   </ItemGroup>

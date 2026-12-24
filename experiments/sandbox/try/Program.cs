@@ -3,8 +3,8 @@ using System.Text;
 using FastRemote.Rdp;
 using SandboxTry;
 
-// Experiment for issue 10: can the connection process run with fewer rights? Arguments: the set of ways (plain,
-// restricted or container), FastRemote.exe, FastRemote.Connection.exe and a folder for the results. It needs
+// Experiment for issue 10: can the connection process run with fewer rights? Arguments: the set of ways (low,
+// restricted or container), FastRemote.Connection.exe and a folder for the results. It needs
 // tools/prepare-loopback.ps1 and install-agent.ps1.
 // Not by the console: a helper has none.
 Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
@@ -18,16 +18,13 @@ switch (args)
         return Today.Parent(program, results);
     case ["--probe", .. var pairs]:
         return Probe.Run(pairs.Select(p => p.Split('=', 2)).ToDictionary(p => p[0], p => p[1]));
-    case ["--way", var way, var program, var connection, var results]:
-        new WayRun(Way.Named(way), program, connection, results).Run();
+    case ["--way", var way, var connection, var results]:
+        new WayRun(Way.Named(way), connection, results).Run();
         return 0;
-    case ["--timing", var program, var connection]:
-        Timing.Run(program, connection);
-        return 0;
-    case [var set, var program, var connection, var results] when Sets.ContainsKey(set):
-        return All(set, Path.GetFullPath(program), Path.GetFullPath(connection), Directory.CreateDirectory(results).FullName);
+    case [var set, var connection, var results] when Sets.ContainsKey(set):
+        return All(set, Path.GetFullPath(connection), Directory.CreateDirectory(results).FullName);
     default:
-        Console.WriteLine("Usage: SandboxTry plain|restricted|container <FastRemote.exe> <FastRemote.Connection.exe> <results folder>");
+        Console.WriteLine("Usage: SandboxTry low|restricted|container <FastRemote.Connection.exe> <results folder>");
         return 2;
 }
 
@@ -42,26 +39,26 @@ static unsafe int SelfCheck()
         ("SECURITY_CAPABILITIES", sizeof(Native.SecurityCapabilities), 24), ("CREDENTIALW", sizeof(Native.Credential), 80),
     }.Where(s => s.Item2 != s.Item3).ToArray();
     foreach (var (name, got, expected) in wrong) Console.WriteLine($"{name}: {got} bytes instead of {expected}");
-    var ids = Report.Items.Concat(Report.Gains).Select(i => i.Id).ToArray();
+    var ids = Report.Steps.Concat(Report.Probes).Concat(Report.Facts).Select(i => i.Id).ToArray();
     var names = Way.All.Select(w => w.Name).ToArray();
     var good = wrong.Length == 0 && ids.Distinct().Count() == ids.Length && names.Distinct().Count() == names.Length
-        && names.Order().SequenceEqual(Sets.Values.SelectMany(s => s).Where(s => s != "timing").Distinct().Order());
-    Console.WriteLine(good ? $"selfcheck passed: 8 structures, {Report.Items.Length} items, {Report.Gains.Length} gains, {Way.All.Length} ways" : "selfcheck FAILED");
+        && Sets.Values.SelectMany(s => s).All(names.Contains);
+    Console.WriteLine(good ? $"selfcheck passed: 8 structures, {Report.Steps.Length} steps, {Report.Probes.Length} probes, {Way.All.Length} ways" : "selfcheck FAILED");
     return good ? 0 : 1;
 }
 
-static int All(string set, string program, string connection, string results)
+static int All(string set, string connection, string results)
 {
     if (SelfCheck() != 0) return 1;
     var user = Tokens.UserSid();
     // The parent with the rights of a normal user has to read the programs and to write the results.
-    string[] programs = [Path.GetDirectoryName(program)!, Path.GetDirectoryName(connection)!, Path.GetDirectoryName(Environment.ProcessPath!)!];
+    string[] programs = [Path.GetDirectoryName(connection)!, Path.GetDirectoryName(Environment.ProcessPath!)!];
     void Grant(string folder, string sid, string rights) => Console.WriteLine(Containers.Run("icacls", folder, "/grant", $"*{sid}:(OI)(CI){rights}", "/T", "/Q"));
     foreach (var folder in programs.Append(results)) Grant(folder, user, "M");
     Console.WriteLine($"Windows {Environment.OSVersion.Version}, mstscax {FileVersionInfo.GetVersionInfo(Path.Combine(Environment.SystemDirectory, "mstscax.dll")).FileVersion}");
     Console.WriteLine($"starter (as GitHub runs it): {Tokens.Describe(Native.GetCurrentProcess())}");
 
-    var ways = Sets[set].Where(n => n != "timing").Select(Way.Named).ToArray();
+    var ways = Sets[set].Select(Way.Named).ToList();
     var given = new List<string>();
     // Read and execute on the folders of the programs, for the ways that need it.
     if (ways.Any(w => w.Restricting is not null))
@@ -101,17 +98,16 @@ static int All(string set, string program, string connection, string results)
     }
 
     var table = new Dictionary<(string, string), (string Status, string Facts)>();
-    var timing = new List<string>();
     var ends = new Dictionary<string, string>();
     var clock = Stopwatch.StartNew();
-    const int allSeconds = 21 * 60;
+    const int allSeconds = 11 * 60;
 
     string Child(string[] arguments, int seconds)
     {
         var limit = (int)Math.Min(seconds, allSeconds - clock.Elapsed.TotalSeconds);
         if (limit < 40) return "not run, the time for the whole experiment was used up";
         var token = Tokens.NormalUser();
-        using var process = Started.WithToken(token, new Way("parent", "normal user"), Environment.ProcessPath!, arguments, []);
+        using var process = Started.WithToken(token, new Way("parent", "normal user"), Environment.ProcessPath!, arguments);
         Native.CloseHandle(token);
         var reading = Task.Run(() =>
         {
@@ -122,7 +118,6 @@ static int All(string set, string program, string connection, string results)
                 lock (table)
                 {
                     if (line.Split('\t') is ["RESULT", var way, var item, var status, var facts]) table[(way, item)] = (status, facts);
-                    if (line.StartsWith("TIMING\t", StringComparison.Ordinal)) timing.Add(line[7..]);
                 }
             }
         });
@@ -137,7 +132,7 @@ static int All(string set, string program, string connection, string results)
         reading.Wait(5000);
         errors.Wait(1000);
         // Only what this experiment started runs under these names on the test computer.
-        foreach (var left in new[] { "FastRemote", "FastRemote.Connection" }.SelectMany(Process.GetProcessesByName))
+        foreach (var left in Process.GetProcessesByName("FastRemote.Connection"))
         {
             try { left.Kill(); }
             catch (Exception problem) when (problem is InvalidOperationException or System.ComponentModel.Win32Exception) { }
@@ -145,21 +140,49 @@ static int All(string set, string program, string connection, string results)
         return how;
     }
 
-    // The variants come last, so that a lack of time costs them first.
+    // The step at which a way ended, or null when all its steps passed.
+    string? Failed(string name)
+    {
+        lock (table)
+        {
+            foreach (var (item, _) in Report.Steps)
+                if (!table.TryGetValue((name, item), out var found) || found.Status != "WORKS")
+                    return $"{item}: {(found.Status is null ? "no result, " + ends.GetValueOrDefault(name) : found.Facts)}";
+            return null;
+        }
+    }
+
+    void Measure(Way way)
+    {
+        Console.WriteLine($"==== {way.Name} at {clock.Elapsed.TotalSeconds:F0} s");
+        try
+        {
+            // Without the name pointing at the own address, a failure would look like a limit of the AppContainer.
+            if (way.OwnAddress)
+            {
+                if (hostsBefore is null) { ends[way.Name] = "not run: the computer's own address could not be used"; return; }
+                PointName(true);
+            }
+            ends[way.Name] = Child(["--way", way.Name, connection, results], 240);
+        }
+        catch (Exception problem) { ends[way.Name] = $"not started: {problem.Message} {(problem as System.ComponentModel.Win32Exception)?.NativeErrorCode}"; }
+        finally { if (way.OwnAddress) PointName(false); }
+        if (Failed(way.Name) is { } step) Console.WriteLine($"  {way.Name} STOPPED at {step}");
+    }
+
     try
     {
-        foreach (var name in Sets[set])
+        foreach (var way in ways.ToArray()) Measure(way);
+        // A restricted token that fails: two looser ones, at medium integrity if that failed too, so that integrity is
+        // not mistaken for the SIDs.
+        if (set == "restricted" && (Failed("restricted-medium") is not null || Failed("restricted-low") is not null))
         {
-            Console.WriteLine($"==== {name} at {clock.Elapsed.TotalSeconds:F0} s");
-            var way = name == "timing" ? null : Way.Named(name);
-            try
+            var level = Failed("restricted-medium") is not null ? "medium" : "low";
+            foreach (var way in new[] { Way.Named($"loose1-{level}"), Way.Named($"loose2-{level}") })
             {
-                if (way?.OwnAddress == true) PointName(true);
-                ends[name] = way is null ? Child(["--timing", program, connection], 150) : Child(["--way", name, program, connection, results], way.Short ? 150 : 320);
+                ways.Add(way);
+                Measure(way);
             }
-            catch (Exception problem) { ends[name] = $"not started: {problem.Message} {(problem as System.ComponentModel.Win32Exception)?.NativeErrorCode}"; }
-            finally { if (way?.OwnAddress == true) PointName(false); }
-            if (ends[name].Length > 0) Console.WriteLine($"  {ends[name]}");
         }
     }
     finally
@@ -172,41 +195,39 @@ static int All(string set, string program, string connection, string results)
     }
 
     var text = new StringBuilder($"\n==================== TABLE of the set {set} ====================\n{string.Join('\n', given)}\nway | item | status | facts\n");
-    lock (table)
+    var rows = Report.Steps.Concat(Report.Facts.Take(1)).Concat(Report.Probes).Concat(Report.Facts.Skip(1)).ToArray();
+    foreach (var way in ways)
     {
-        foreach (var way in ways)
-        {
-            text.AppendLine($"---- {way.Name}: {way.What} {ends.GetValueOrDefault(way.Name)}");
-            foreach (var (item, title) in Report.Items.Concat(Report.Gains))
+        text.AppendLine($"---- {way.Name}: {way.What} {ends.GetValueOrDefault(way.Name)}");
+        text.AppendLine(Failed(way.Name) is { } step ? $"STOPPED at {step}" : "all steps passed");
+        lock (table)
+            foreach (var (item, title) in rows)
             {
-                var (status, facts) = table.TryGetValue((way.Name, item), out var found) ? found : ("NOT TESTED", "no result: " + (ends.GetValueOrDefault(way.Name) is { Length: > 0 } why ? why : "the way did not come to this item"));
+                var (status, facts) = table.TryGetValue((way.Name, item), out var found) ? found : ("NOT TESTED", "no result: " + ends.GetValueOrDefault(way.Name));
                 text.AppendLine($"{way.Name} | {item} ({title}) | {status} | {facts}");
             }
-        }
-        if (ends.ContainsKey("timing")) text.AppendLine($"---- executable of its own {ends["timing"]}");
-        foreach (var line in timing) text.AppendLine(line);
-        if (table.TryGetValue(("own-exe", "signin"), out var own)) text.AppendLine($"own-exe | signin | {own.Status} | {own.Facts}");
-        text.AppendLine("\n---- overview");
-        text.AppendLine("item | " + string.Join(" | ", ways.Select(w => w.Name)));
-        foreach (var (item, _) in Report.Items.Concat(Report.Gains))
-            text.AppendLine($"{item} | " + string.Join(" | ", ways.Select(w => table.TryGetValue((w.Name, item), out var found) ? Short(found.Status) : "-")));
-        text.AppendLine("yes = WORKS, NO = DOES NOT WORK, open = ALLOWED, shut = REFUSED, - = NOT TESTED. Way a is the control: an item that fails there is measured wrongly.");
     }
+    text.AppendLine("\n---- overview");
+    text.AppendLine("item | " + string.Join(" | ", ways.Select(w => w.Name)));
+    lock (table)
+        foreach (var (item, _) in rows)
+            text.AppendLine($"{item} | " + string.Join(" | ", ways.Select(w => table.TryGetValue((w.Name, item), out var found) ? Short(found.Status) : "-")));
+    text.AppendLine("yes = WORKS, NO = DOES NOT WORK, open = ALLOWED, shut = REFUSED, - = NOT TESTED.");
     Console.WriteLine(text);
     File.WriteAllText(Path.Combine(results, "table.txt"), text.ToString());
     // Red only if nothing could be measured. What does not work is a result, not a failure of the experiment.
-    return table.ContainsKey(("a", "start")) ? 0 : 1;
+    return table.ContainsKey((Sets[set][0], "start")) ? 0 : 1;
 
     static string Short(string status) => status switch { "WORKS" => "yes", "DOES NOT WORK" => "NO", "ALLOWED" => "open", "REFUSED" => "shut", _ => "-" };
 }
 
 internal static partial class Program
 {
-    // Each set is one job of the workflow. Way a is in each, as the control and for the CertHash that others copy.
+    // Each set is one job of the workflow.
     private static readonly Dictionary<string, string[]> Sets = new()
     {
-        ["plain"] = ["a", "b", "c", "d", "timing"],
-        ["restricted"] = ["a", "e", "e-med", "e-user", "e-noeveryone", "e-nousers", "e-min", "e-rc"],
-        ["container"] = ["a", "f", "f-own", "f-none", "f-ent", "f-lpac"],
+        ["low"] = ["low"],
+        ["restricted"] = ["restricted-medium", "restricted-low"],
+        ["container"] = ["appcontainer", "appcontainer-own"],
     };
 }

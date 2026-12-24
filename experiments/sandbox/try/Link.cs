@@ -14,6 +14,8 @@ internal sealed class Link : IDisposable
     public List<SessionEvent> Seen { get; } = [];
     public Stopwatch Clock { get; } = Stopwatch.StartNew();
     public nint Window { get; private set; }
+    /// <summary>What the process wrote to its error output.</summary>
+    public List<string> Errors { get; } = [];
 
     public Link(Started process, nint parent = 0, int width = 900, int height = 650, byte[]? password = null)
     {
@@ -51,7 +53,11 @@ internal sealed class Link : IDisposable
             try
             {
                 using var reader = new StreamReader(process.Errors, Encoding.UTF8);
-                for (var i = 0; i < 40 && reader.ReadLine() is { } line; i++) Console.WriteLine($"    error output: {line}");
+                for (var i = 0; i < 40 && reader.ReadLine() is { } line; i++)
+                {
+                    Console.WriteLine($"    error output: {line}");
+                    lock (Errors) Errors.Add(line);
+                }
             }
             catch (Exception problem) when (problem is IOException or ObjectDisposedException) { }
         }) { IsBackground = true }.Start();
