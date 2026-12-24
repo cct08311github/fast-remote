@@ -73,6 +73,11 @@ internal static unsafe partial class Probe
         Try("read-ssh", () => $"{File.ReadAllText(given["ssh"]).Length} characters read");
         Try("read-clipboard", () => Target.ReadClipboard() == given["clip"] ? "the text of the parent was read" : throw new InvalidOperationException("the clipboard did not give the text"));
         Try("copy-screen", CopyScreen);
+        Try("write-clipboard", () =>
+        {
+            new Target().SetClipboard(given["write"]);
+            return "the text was put there";
+        });
         if (given.TryGetValue("window", out var window)) Console.WriteLine($"UIPI\t{Windowing.FromChild(nint.Parse(window))}");
         Console.WriteLine("DONE");
         return 0;

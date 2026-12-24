@@ -4,9 +4,8 @@ using System.Text;
 using FastRemote.Rdp;
 using SandboxTry;
 
-// Experiment for issue 10: can the connection process run with fewer rights? Arguments: the set of ways (why or
-// target), FastRemote.Connection.exe and a folder for the results. It needs
-// tools/prepare-loopback.ps1 and install-agent.ps1.
+// Experiment for issue 10: can the connection process run with fewer rights? Arguments: the set of ways (target), FastRemote.Connection.exe and a folder for the results. It needs
+// target.ps1.
 // Not by the console: a helper has none.
 Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
 switch (args)
@@ -25,7 +24,7 @@ switch (args)
     case [var set, var connection, var results] when Sets.ContainsKey(set):
         return All(set, Path.GetFullPath(connection), Directory.CreateDirectory(results).FullName);
     default:
-        Console.WriteLine("Usage: SandboxTry why|target <FastRemote.Connection.exe> <results folder>");
+        Console.WriteLine("Usage: SandboxTry target <FastRemote.Connection.exe> <results folder>");
         return 2;
 }
 
@@ -134,8 +133,8 @@ static int All(string set, string connection, string results)
         {
             using var stream = new FileStream(serverLog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var lines = new StreamReader(stream).ReadToEnd().Split('\n');
-            foreach (var line in lines.Skip(told).Where(l => l.Contains("nla", StringComparison.OrdinalIgnoreCase) || l.Contains("sspi", StringComparison.OrdinalIgnoreCase)
-                || l.Contains("ntlm", StringComparison.OrdinalIgnoreCase) || l.Contains("peer", StringComparison.OrdinalIgnoreCase) || l.Contains("ERROR", StringComparison.Ordinal)).TakeLast(20))
+            string[] wanted = ["gfx", "shadow", "activat", "surface", "codec", "drdynvc", "sspi", "ntlm", "ERROR", "WARN"];
+            foreach (var line in lines.Skip(told).Where(l => wanted.Any(w => l.Contains(w, StringComparison.OrdinalIgnoreCase))).TakeLast(30))
                 Console.WriteLine($"    server: {(line.Length > 220 ? line[..220] : line)}");
             told = Math.Max(0, lines.Length - 1);
         }
@@ -151,12 +150,6 @@ static int All(string set, string connection, string results)
     try
     {
         var queue = new Queue<string>(names);
-        // Whether the clipboard did not get through in one direction.
-        bool Lost(string label)
-        {
-            lock (table)
-                return new[] { "clip-out", "clip-in" }.Any(item => table.TryGetValue((label, item), out var found) && found.Status == "DOES NOT WORK");
-        }
         while (queue.TryDequeue(out var name))
         {
             var way = Way.Named(name);
@@ -169,12 +162,14 @@ static int All(string set, string connection, string results)
             catch (Exception problem) { ends[label] = $"not started: {problem.Message} {(problem as System.ComponentModel.Win32Exception)?.NativeErrorCode}"; }
             if (Failed(label) is { } step) Console.WriteLine($"  {label} STOPPED or failed at {step}");
             ServerLines();
-            if (set != "why") continue;
-            // A loss is tried once more. If the product's limits lose it, its two parts alone; if neither 0x80 nor 0x40 does,
-            // the other two limits that were set together with them.
-            if (Lost(label) && again == 0) queue.Enqueue(name);
-            if (label == "product" && Lost(label)) foreach (var part in new[] { "only-policy", "only-limit" }) queue.Enqueue(part);
-            if (label == "ui-40" && !Lost("ui-80") && !Lost("ui-40")) foreach (var limit in new[] { "ui-10", "ui-08" }) queue.Enqueue(limit);
+            // Without a picture in the control the others would say nothing about low integrity.
+            bool shown;
+            lock (table) shown = table.TryGetValue((label, "picture"), out var seen) && seen.Status == "WORKS";
+            if (set == "target" && label == "none" && !shown)
+            {
+                Console.WriteLine("  the control saw no picture: the other ways are not run");
+                break;
+            }
         }
     }
     finally
@@ -226,9 +221,7 @@ internal static partial class Program
     // Each set is one job of the workflow.
     private static readonly Dictionary<string, string[]> Sets = new()
     {
-        // Against this computer's own server: which limit takes the clipboard away. More are added by what is found.
-        ["why"] = ["none", "product", "ui-80", "ui-40"],
-        // Against the other server, alternating; then with the product's limits, and once with a wrong password.
-        ["target"] = ["none", "low-labels", "none", "low-labels", "none", "low-labels", "low-labels-product", "none-wrong"],
+        // Against the other server: the control, then low integrity, and once with a wrong password.
+        ["target"] = ["none", "low-labels-product", "none-wrong"],
     };
 }

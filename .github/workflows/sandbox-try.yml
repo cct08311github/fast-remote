@@ -47,44 +47,10 @@ jobs:
           name: sandbox-results-today
           path: artifacts/results
           retention-days: 14
-  # Which limit of a job takes the clipboard away, against the computer's own Remote Desktop service.
-  why:
-    runs-on: windows-latest
-    timeout-minutes: 22
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
-        with:
-          global-json-file: global.json
-      - run: dotnet restore experiments/sandbox/try --locked-mode
-      - run: dotnet restore experiments/sandbox/connection --locked-mode
-      - name: Build the experiment
-        shell: pwsh
-        run: |
-          dotnet publish experiments/sandbox/connection -c Release -r win-x64 -o artifacts/connection
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          dotnet publish experiments/sandbox/try -c Release -r win-x64 -o artifacts/sandbox-try
-      - name: Let the computer connect to itself
-        shell: pwsh
-        run: |
-          ./tools/prepare-loopback.ps1
-          ./experiments/sandbox/install-agent.ps1
-      - name: Try against this computer
-        shell: pwsh
-        timeout-minutes: 15
-        run: artifacts/sandbox-try/SandboxTry.exe why artifacts/connection/FastRemote.Connection.exe artifacts/results
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
-        with:
-          name: sandbox-results-why
-          path: artifacts/results
-          retention-days: 14
   # The same against a server in WSL that does not share the accounts of this computer.
   target:
     runs-on: windows-latest
-    timeout-minutes: 32
+    timeout-minutes: 34
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -104,10 +70,23 @@ jobs:
         shell: pwsh
         timeout-minutes: 10
         run: ./experiments/sandbox/target.ps1
+      # First with the server's graphics pipeline off, the simpler way of sending; if the control still sees nothing, on.
       - name: Try against the other server
         shell: pwsh
-        timeout-minutes: 15
-        run: artifacts/sandbox-try/SandboxTry.exe target artifacts/connection/FastRemote.Connection.exe artifacts/results
+        timeout-minutes: 18
+        run: |
+          $seen = $false
+          foreach ($switch in '-gfx', '+gfx') {
+            Set-Content C:\target\args.txt $switch
+            wsl -d target -u root --exec pkill -f shadow-cli
+            Start-Sleep 6
+            "==== server switch $switch"
+            $folder = "artifacts/results/gfx$($switch.Substring(0, 1) -eq '+' ? '-on' : '-off')"
+            artifacts/sandbox-try/SandboxTry.exe target artifacts/connection/FastRemote.Connection.exe $folder
+            if (Select-String -Quiet -Path "$folder/table.txt" -Pattern '^none \| picture .*\| WORKS \|') { $seen = $true; break }
+          }
+          if (-not $seen) { '==== no picture either way; the end of the server log:'; Get-Content C:\target\server.log -Tail 80 }
+          exit 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

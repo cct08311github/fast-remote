@@ -40,6 +40,7 @@ internal static class Report
         ("read-ssh", "read a made-up file in the .ssh folder of the user"),
         ("read-clipboard", "read the clipboard"),
         ("copy-screen", "copy the screen"),
+        ("write-clipboard", "put text on the clipboard, read back by the program of medium integrity"),
     ];
 
     public static readonly (string Id, string Title)[] Facts = [("token", "token, read back"), ("uipi", "calls from the child's side to the parent's window"),

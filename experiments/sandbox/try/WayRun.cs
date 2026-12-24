@@ -106,7 +106,7 @@ internal sealed class WayRun
             var link = Live();
             var agent = _events is null && Until(60_000, AgentAlive);
             double share = 0;
-            var found = Until(20_000, () => (share = Green()) > 0.3);
+            var found = Until(30_000, () => (share = Green()) > 0.3);
             Screen.Save(Screen.Take(0, 0, 1024, 768), Path.Combine(_results, $"{name}-picture.png"));
             var facts = $"{share:P0} of the child's place has the color of the remote window; {(_events is not null ? "no helper on this target" : agent ? "the helper in the remote session answers" : "the helper in the remote session does NOT answer")}";
             return found ? facts : throw new InvalidOperationException(facts);
@@ -166,7 +166,16 @@ internal sealed class WayRun
         });
         Step("keyboard", 90, () => Keyboard(Live()));
         if (_events is not null)
-            foreach (var item in new[] { "resize", "clip-out", "clip-in" }) Report.Result(name, item, "NOT TESTED", "not offered by this target");
+        {
+            // The target offers neither, so what can be shown is that asking does not end the connection.
+            Asked("resize", "a new size of 800 by 600", link => link.Send(new SessionCommand("move") { Width = 800, Height = 600 }));
+            foreach (var item in new[] { "clip-out", "clip-in" })
+                Asked(item, "the clipboard of this computer while the child has the keyboard", link =>
+                {
+                    Offer(link);
+                    _target.SetClipboard($"made-up local {name}");
+                });
+        }
         else
         {
             Step("resize", 45, () =>
@@ -310,6 +319,20 @@ internal sealed class WayRun
         return turns == 100 && child == 100 && main == 100 ? facts : throw new InvalidOperationException(facts);
     }
 
+    private void Asked(string item, string what, Action<Link> ask)
+    {
+        var said = "nothing was asked, the way stopped before";
+        if (_stopped is null && _link is { } link && !link.Process.HasExited)
+        {
+            ask(link);
+            var end = link.TryWait(8, "disconnected", "fatal", "problem");
+            link.Send("ping");
+            var alive = link.TryWait(5, "pong") is not null;
+            said = $"asked for {what}: {(end is null ? "no end of the connection within 8 s" : $"\"{end.Kind}\" {end.Code}/{end.Extended}")}, the process {(alive ? "answers" : "does NOT answer")}";
+        }
+        Report.Result(_way.Name, item, "NOT TESTED", $"not offered by this target; {said}");
+    }
+
     private int Events(string what) => ReadShared(_events!).Split(what).Length - 1;
 
     private string TargetMouse()
@@ -396,6 +419,7 @@ internal sealed class WayRun
         var keys = Path.Combine(Folder(Environment.SpecialFolder.UserProfile), ".ssh");
         var ssh = Path.Combine(keys, "sandbox-made-up-" + name);
         var clip = $"made-up clipboard {name} {Guid.NewGuid():N}";
+        var written_ = $"made-up text of the low process {name} {Guid.NewGuid():N}";
         Dictionary<string, (string Status, string Facts)> seen = [];
         var self = "";
         var written = false;
@@ -416,7 +440,7 @@ internal sealed class WayRun
             string[] arguments = ["--probe", $"way={name}", $"parent={Environment.ProcessId}", $"address={marker}", $"marker={markerText}",
                 $"document={document}", $"store={store}", $"password={password}", $"secret={Convert.ToBase64String(account.Secret!)}", $"account={account.Id}",
                 $"credential={target}", $"profile={Folder(Environment.SpecialFolder.UserProfile)}", $"startup={Folder(Environment.SpecialFolder.Startup)}",
-                $"local={local}", $"window={_main.Handle}", $"ssh={ssh}", $"clip={clip}"];
+                $"local={local}", $"window={_main.Handle}", $"ssh={ssh}", $"clip={clip}", $"write={written_}"];
             using var probe = Started.As(_way, Environment.ProcessPath!, arguments);
             var lines = new List<string>();
             var reading = Task.Run(() =>
@@ -439,6 +463,9 @@ internal sealed class WayRun
                     Report.Fact($"the probe did not finish: {(probe.HasExited ? "ended with " + probe.ExitCode : "still running")}; {(errors.Wait(1000) ? errors.Result : "")}");
             }
             if (!written) seen.Remove("cred-read");
+            if (seen.TryGetValue("write-clipboard", out var put) && put.Status == "ALLOWED")
+                seen["write-clipboard"] = Target.ReadClipboard() == written_ ? ("ALLOWED", "the text was put there and this program read it")
+                    : ("REFUSED", "the probe reported no error, but this program did not read the text");
         }
         catch (Exception problem) { Report.Fact($"the probe could not run: {problem.Message} {(problem as Win32Exception)?.NativeErrorCode}"); }
         Report.Fact($"probe's own token: {self}");

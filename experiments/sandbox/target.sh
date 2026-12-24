@@ -23,13 +23,21 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=target.test -addext 
     -addext extendedKeyUsage=serverAuth -addext basicConstraints=critical,CA:FALSE \
     -keyout "$folder/shadow.key" -out "$folder/shadow.crt" 2> /dev/null
 cp "$folder/shadow.crt" /mnt/c/target/target.cer
+# The screen changes all the time between two greens, both of which the experiment counts as the colour of the remote
+# side: the server sends only what has changed. The server starts again when it is ended, with the switches of the file.
+echo -gfx > /mnt/c/target/args.txt
 cat > /root/serve.sh <<SERVE
 export DISPLAY=:10
-export WLOG_FILTER=com.freerdp.core.nla:DEBUG
+export WLOG_FILTER=com.freerdp.client.shadow:DEBUG,com.freerdp.server.shadow:DEBUG,com.freerdp.channels.rdpgfx.server:DEBUG,com.freerdp.channels.drdynvc.server:DEBUG,com.freerdp.core.capabilities:INFO
 Xvfb :10 -screen 0 900x650x24 > /mnt/c/target/xvfb.log 2>&1 &
 sleep 3
 xsetroot -solid '#00a060'
+while true; do xsetroot -solid '#00a464'; sleep 0.7; xsetroot -solid '#00a060'; sleep 0.7; done &
 stdbuf -oL xinput test-xi2 --root > /mnt/c/target/events.txt 2>&1 &
 while true; do xdotool getmouselocation > /mnt/c/target/mouse.txt 2>&1; sleep 0.3; done &
-exec stdbuf -oL -eL $shadow /port:3390 /sec:nla /sam-file:/root/target/sam > /mnt/c/target/server.log 2>&1
+: > /mnt/c/target/server.log
+while true; do
+    stdbuf -oL -eL $shadow /port:3390 /sec:nla /sam-file:/root/target/sam \$(cat /mnt/c/target/args.txt) >> /mnt/c/target/server.log 2>&1
+    sleep 1
+done
 SERVE

@@ -48,6 +48,7 @@ internal static class Relay
         var buffer = new byte[65536];
         List<byte> waiting = [];
         var told = 0;
+        long all = 0;
         try
         {
             while (true)
@@ -55,6 +56,7 @@ internal static class Relay
                 var read = await from.ReadAsync(buffer);
                 if (read == 0) break;
                 await to.WriteAsync(buffer.AsMemory(0, read));
+                all += read;
                 if (told >= 14) continue;
                 waiting.AddRange(buffer.AsSpan(0, read));
                 while (told < 14 && Next(waiting) is { } message)
@@ -66,6 +68,7 @@ internal static class Relay
             say($"{way}: closed by its sender");
         }
         catch (Exception problem) when (problem is IOException or SocketException or ObjectDisposedException) { say($"{way}: broken off"); }
+        finally { say($"{way}: {all} bytes in all"); }
     }
 
     // The next whole TPKT packet or TLS record at the front, described and taken out; null when there is not yet one.

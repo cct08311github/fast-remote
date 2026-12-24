@@ -15,8 +15,6 @@ internal sealed record Way(string Name, string What)
     public bool Policy { get; init; }
     /// <summary>A job that takes one process and ends it with the parent's handle.</summary>
     public bool OneProcess { get; init; }
-    /// <summary>Limits of a job on the user interface, or 0.</summary>
-    public uint Ui { get; init; }
     /// <summary>Signs in with a wrong password, to show that the target checks it.</summary>
     public bool WrongPassword { get; init; }
     /// <summary>The process cannot make a child of the parent's window, so the parent moves its window in.</summary>
@@ -25,17 +23,7 @@ internal sealed record Way(string Name, string What)
     public static readonly Way[] All =
     [
         new("none", "control: the parent's own token, the same list of handles"),
-        new("low", "low integrity") { Low = true },
-        new("low-labels", "low integrity, and labels that refuse reading upwards on the made-up data and the parent") { Low = true, Labels = true },
-        // What the product does now, then each part of it, and limits on the user interface one at a time.
-        new("product", "as the product: child process policy, a job for one process that ends with the handle, no UI limits") { Policy = true, OneProcess = true },
-        new("only-policy", "only the child process policy") { Policy = true },
-        new("only-limit", "only the job for one process") { OneProcess = true },
-        new("ui-80", "only a job with the UI limit on ending Windows (0x80)") { Ui = 0x80 },
-        new("ui-40", "only a job with the UI limit on desktops (0x40)") { Ui = 0x40 },
-        new("ui-10", "only a job with the UI limit on display settings (0x10)") { Ui = 0x10 },
-        new("ui-08", "only a job with the UI limit on system parameters (0x8)") { Ui = 0x8 },
-        new("low-labels-product", "low-labels with the product's limits") { Low = true, Labels = true, Policy = true, OneProcess = true },
+        new("low-labels-product", "low integrity, labels that refuse reading upwards, and the product's limits") { Low = true, Labels = true, Policy = true, OneProcess = true },
         new("none-wrong", "control with a wrong password: must not sign in") { WrongPassword = true },
     ];
 
@@ -69,7 +57,7 @@ internal sealed unsafe class Started : IDisposable
         Pipes(ours, theirs);
 
         var count = way.Policy ? 2 : 1;
-        var job = way.OneProcess || way.Ui != 0;
+        var job = way.OneProcess;
         nuint size = 0;
         InitializeProcThreadAttributeList(0, count, 0, &size);
         var list = (nint)NativeMemory.Alloc(size);
@@ -94,7 +82,7 @@ internal sealed unsafe class Started : IDisposable
             (result._process, result.Id) = (made.Process, (int)made.ProcessId);
             if (job)
             {
-                result._job = Job(way, made.Process);
+                result._job = Job(made.Process);
                 Tokens.Win(ResumeThread(made.Thread) == uint.MaxValue ? 0 : 1, "ResumeThread");
             }
             CloseHandle(made.Thread);
@@ -109,20 +97,16 @@ internal sealed unsafe class Started : IDisposable
         return result;
     }
 
-    private static nint Job(Way way, nint process)
+    // One process, ends when the parent's handle closes, as the product sets it.
+    private static nint Job(nint process)
     {
         var job = CreateJobObjectW(0, 0);
         Tokens.Win(job == 0 ? 0 : 1, "CreateJobObjectW");
-        if (way.OneProcess)
-        {
-            // JOB_OBJECT_LIMIT_ACTIVE_PROCESS and JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, as the product sets them.
-            var limits = new JobLimits { Flags = 0x8 | 0x2000, ActiveProcesses = 1 };
-            Tokens.Win(SetInformationJobObject(job, 9, &limits, (uint)sizeof(JobLimits)), "SetInformationJobObject limits");
-        }
-        var ui = way.Ui;
-        if (ui != 0) Tokens.Win(SetInformationJobObject(job, 4, &ui, sizeof(uint)), "SetInformationJobObject user interface");
+        // JOB_OBJECT_LIMIT_ACTIVE_PROCESS and JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        var limits = new JobLimits { Flags = 0x8 | 0x2000, ActiveProcesses = 1 };
+        Tokens.Win(SetInformationJobObject(job, 9, &limits, (uint)sizeof(JobLimits)), "SetInformationJobObject limits");
         Tokens.Win(AssignProcessToJobObject(job, process), "AssignProcessToJobObject");
-        Console.WriteLine($"    = job: assigned, one process {way.OneProcess}, user interface limits 0x{ui:X}");
+        Console.WriteLine("    = job: assigned, one process, ends with the handle");
         return job;
     }
 
