@@ -106,6 +106,8 @@ Check("A wrong password is sent once and reported", () =>
     var since = DateTime.Now;
     session.Send(new SessionCommand("connect") { Settings = Settings("Wrong-" + Guid.NewGuid()) });
     var end = session.Wait(40, "disconnected", "signed in");
+    // Windows writes its log a little later.
+    Thread.Sleep(4000);
     var attempts = FailedSignIns(since);
     Fact($"a wrong password ended with \"{end.Kind}\" {end.Code}/{end.Extended} \"{end.Text}\", {attempts} failed sign-ins in the Windows log");
     Require(attempts == 1, $"{attempts} attempts instead of 1.");

@@ -35,8 +35,12 @@ foreach ($i in 1..30) {
 }
 "Listening on 3389: $listening"
 
-# The same as "Don't ask me again" on the certificate of this one address.
+# Trust the certificate that this machine made for itself, as a company does for its servers. Without this the program
+# shows the warning of Windows, which is right but needs a person.
 $print = (Get-CimInstance -Namespace root/cimv2/TerminalServices -ClassName Win32_TSGeneralSetting).SSLCertificateSHA1Hash
-"Certificate: $print"
-$known = New-Item 'HKCU:\Software\Microsoft\Terminal Server Client\Servers\127.0.0.2' -Force
-Set-ItemProperty $known.PSPath CertHash ([Convert]::FromHexString($print)) -Type Binary
+$certificate = Get-Item "Cert:\LocalMachine\Remote Desktop\$print"
+$trusted = [Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
+$trusted.Open('ReadWrite')
+$trusted.Add([Security.Cryptography.X509Certificates.X509Certificate2]::new($certificate.RawData))
+$trusted.Close()
+"Trusted: $($certificate.Subject)"
