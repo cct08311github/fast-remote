@@ -22,7 +22,8 @@ internal sealed partial class RdpProcess : IDisposable
     private volatile bool _closed;
     // Where the window goes, and whether it is there. Nothing but "open" is written before that.
     private readonly SessionCommand _open;
-    private readonly TaskCompletionSource _in = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<bool> _in = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private bool _moved;
 
     /// <summary>Lets the self-test make a connection hang or crash.</summary>
     public static bool ForTests { get; set; }
@@ -67,10 +68,10 @@ internal sealed partial class RdpProcess : IDisposable
             await foreach (var command in _commands.Reader.ReadAllAsync().ConfigureAwait(false))
             {
                 // So the control connects inside the main window, and the password is opened only then.
-                if (!isFirst) await _in.Task.ConfigureAwait(false);
+                var isIn = isFirst || await _in.Task.ConfigureAwait(false);
                 isFirst = false;
-                // A tab that is closed by now needs its password nowhere.
-                if (_closed && command.Settings is not null) continue;
+                // A tab that is closed by now, or a process that ended before its window was in, needs no password.
+                if ((_closed || !isIn) && command.Settings is not null) continue;
                 if (CommandPipe.Write(pipe, command, Secrets.Unprotect) is { } refused) Dispatcher.UIThread.Post(() => Tell(refused));
             }
         }
@@ -106,7 +107,7 @@ internal sealed partial class RdpProcess : IDisposable
             Kill();
         }
         catch (Exception problem) when (problem is IOException or ObjectDisposedException or InvalidOperationException) { Kill(); }
-        _in.TrySetResult();
+        _in.TrySetResult(false);
         Watchdog.Forget(this);
         // The pipe closes a moment before the process is gone.
         var end = new SessionEvent(last);
@@ -138,8 +139,10 @@ internal sealed partial class RdpProcess : IDisposable
     {
         var window = (nint)ready.Window;
         // Only once, and only the process's own window: it could name any.
-        if (_in.Task.IsCompleted || !ConnectionWindow.IsOf(window, Id))
+        if (_moved || !ConnectionWindow.IsOf(window, Id))
         {
+            // One that crashed right after "ready" has no window any more. That is its end, which is reported next.
+            if (!_moved && _process.WaitForExit(500)) return false;
             Kill();
             _happened(new SessionEvent(Misbehaved));
             return false;
@@ -147,11 +150,13 @@ internal sealed partial class RdpProcess : IDisposable
         var error = ConnectionWindow.MoveIn(window, (nint)_open.Parent, _open.X, _open.Y, _open.Width, _open.Height);
         if (error != 0)
         {
+            if (_process.WaitForExit(500)) return false;
             Kill();
             _happened(new SessionEvent("problem") { Code = error, Text = "無法把連線畫面放進主視窗。" });
             return false;
         }
-        _in.TrySetResult();
+        _moved = true;
+        _in.TrySetResult(true);
         return true;
     }
 
@@ -162,7 +167,7 @@ internal sealed partial class RdpProcess : IDisposable
     {
         if (_closed) return;
         _closed = true;
-        _in.TrySetResult();
+        _in.TrySetResult(false);
         Send("exit");
         _commands.Writer.TryComplete();
         _ = Task.Run(() =>
