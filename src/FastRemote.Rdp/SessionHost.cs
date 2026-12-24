@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using FastRemote.Core;
@@ -18,7 +17,7 @@ public static unsafe class SessionHost
     private static readonly ConcurrentQueue<SessionCommand> Commands = new();
     private static readonly Lock Gate = new();
     private static readonly HashSet<uint> Heard = [];
-    private static readonly DateTime Started = Process.GetCurrentProcess().StartTime.ToUniversalTime();
+    private static readonly DateTime Started = StartOfProcess();
     private static StreamWriter _reports = StreamWriter.Null;
     private static bool _forTests;
     private static nint _window, _dialogs, _prompt, _imeLike;
@@ -27,6 +26,16 @@ public static unsafe class SessionHost
     private static int _width, _height, _scale, _lateSignIn;
     private static readonly Resizes Resizes = new();
     private static bool _signedIn, _keepSize, _refuseSize;
+
+    /// <summary>
+    /// Asked through the handle that stands for the own process, which no label is checked against. Process.StartTime opens
+    /// the process by its number, which the label of a connection process refuses to itself, see <see cref="ConnectionProcess"/>.
+    /// </summary>
+    private static DateTime StartOfProcess()
+    {
+        long created, exited, kernel, user;
+        return Win32.GetProcessTimes(-1, &created, &exited, &kernel, &user) != 0 ? DateTime.FromFileTimeUtc(created) : DateTime.UtcNow;
+    }
 
     /// <summary>Runs until the main window says so or goes away. Must be called on an STA thread.</summary>
     public static int Run(Stream commands, Stream reports, bool forTests)

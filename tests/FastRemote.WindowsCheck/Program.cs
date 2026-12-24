@@ -88,11 +88,15 @@ Check("The published program asks for version 6 of the common controls", () =>
     // Without it the control crashes its process at its first task dialog.
     Require(NoNla.Holds(File.ReadAllBytes(program), "Microsoft.Windows.Common-Controls"), "The manifest of the program does not name them."));
 
-Check("The control of Windows loads in the natively compiled program", () =>
+// Through the published program's own Main at low integrity, as the program starts it: what fails at the start shows here,
+// with what the process wrote to its standard error above.
+Check("The published program starts as a connection process at low integrity, loads the control of Windows and answers", () =>
 {
     using var session = new Session(program, "load");
     var ready = session.Ready();
     Fact($"control version {ready.Text}, ready {session.Clock.ElapsedMilliseconds} ms after the start of the process");
+    session.Send("ping");
+    session.Wait(5, "pong");
 });
 
 Check("A connection process gets no handle of this program but its pipes", () => Isolation.Handles(program, Fact));

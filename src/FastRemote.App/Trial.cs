@@ -29,8 +29,13 @@ internal static class Trial
     public static void MarkStart()
     {
         _mainAt = Stopwatch.GetTimestamp();
-        using var process = Process.GetCurrentProcess();
-        _beforeMain = Math.Max(0, (DateTime.Now - process.StartTime).TotalMilliseconds);
+        // Windows can refuse the start time. Then only that part of the measurement is left out, and the program starts.
+        try
+        {
+            using var process = Process.GetCurrentProcess();
+            _beforeMain = Math.Max(0, (DateTime.Now - process.StartTime).TotalMilliseconds);
+        }
+        catch (Exception problem) when (problem is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { _beforeMain = 0; }
     }
 
     public static double SinceStart => _beforeMain + Stopwatch.GetElapsedTime(_mainAt).TotalMilliseconds;

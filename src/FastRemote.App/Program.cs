@@ -14,8 +14,9 @@ internal static partial class Program
     [STAThread]
     private static int Main(string[] arguments)
     {
-        Trial.MarkStart();
         var isConnection = arguments is ["--rdp-session", ..];
+        // Not in a connection process: its own label refuses it the way to the start time, and nothing there uses it.
+        if (!isConnection) Trial.MarkStart();
         var refused = OperatingSystem.IsWindows() ? ProcessHardening.Apply(isConnection) : [];
         if (isConnection)
             return SessionHost.Run(Console.OpenStandardInput(), Console.OpenStandardOutput(), arguments.Contains("--for-tests"));

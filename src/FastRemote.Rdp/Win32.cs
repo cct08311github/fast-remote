@@ -63,5 +63,6 @@ internal static unsafe partial class Win32
     [LibraryImport("user32")] public static partial int SetForegroundWindow(nint window);
     [LibraryImport("user32")] public static partial int ClientToScreen(nint window, int* point);
     [LibraryImport("kernel32")] public static partial uint GetCurrentThreadId();
+    [LibraryImport("kernel32")] public static partial int GetProcessTimes(nint process, long* created, long* exited, long* kernel, long* user);
     [LibraryImport("ole32")] public static partial int OleInitialize(nint reserved);
 }

@@ -26,7 +26,7 @@ internal sealed class TrialWindow : SmallWindow
         Add("搜尋一次", Trial.Middle(Trial.Searches));
         Add("切換已連線的主機", Trial.Middle(Trial.Switches));
         Add("主視窗最長停頓", $"{Trial.LongestStop:0} 毫秒（自動切離 {Trial.Released} 次）");
-        Add("主視窗記憶體", $"{own.PrivateMemorySize64 >> 20} MB");
+        Add("主視窗記憶體", Size(own));
         Add("Windows 沒有接受的保護", Trial.RefusedProtections.Count == 0 ? "無" : string.Join("、", Trial.RefusedProtections));
         text.AppendLine().AppendLine($"連線（最近 {Math.Min(Trial.Connections.Count, 30)} 次，共 {Trial.Connections.Count} 次）");
         foreach (var one in Trial.Connections.TakeLast(30))
@@ -36,13 +36,20 @@ internal sealed class TrialWindow : SmallWindow
 
     private static string Time(long? milliseconds) => milliseconds is { } time ? $"{time} 毫秒" : "—";
 
+    /// <summary>A number that Windows refuses is left out.</summary>
+    private static string Size(Process process)
+    {
+        try { return $"{process.PrivateMemorySize64 >> 20} MB"; }
+        catch (Exception problem) when (problem is InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception) { return "—"; }
+    }
+
     private static string Memory(int? id)
     {
         if (id is not { } number) return "—";
         try
         {
             using var process = Process.GetProcessById(number);
-            return process.ProcessName == "FastRemote" ? $"{process.PrivateMemorySize64 >> 20} MB" : "—";
+            return process.ProcessName == "FastRemote" ? Size(process) : "—";
         }
         catch (Exception problem) when (problem is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return "—"; }
     }

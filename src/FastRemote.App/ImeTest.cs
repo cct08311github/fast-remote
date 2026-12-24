@@ -186,11 +186,18 @@ internal static partial class ImeTest
     /// <summary>The libraries of input methods that are inside this process.</summary>
     private static void Modules()
     {
-        using var process = Process.GetCurrentProcess();
-        string[] marks = ["ime", "msctf", "textinput", "inputmethod"];
-        foreach (ProcessModule module in process.Modules)
-            if (module.FileName is { } path && marks.Any(m => path.Contains(m, StringComparison.OrdinalIgnoreCase)))
-                Say($"fact module {Ascii(path)}");
+        try
+        {
+            using var process = Process.GetCurrentProcess();
+            string[] marks = ["ime", "msctf", "textinput", "inputmethod"];
+            foreach (ProcessModule module in process.Modules)
+                if (module.FileName is { } path && marks.Any(m => path.Contains(m, StringComparison.OrdinalIgnoreCase)))
+                    Say($"fact module {Ascii(path)}");
+        }
+        catch (Exception problem) when (problem is InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception)
+        {
+            Say($"fact modules not listed: {problem.GetType().Name}");
+        }
     }
 
     [LibraryImport("kernel32")] private static unsafe partial int GetProcessMitigationPolicy(nint process, int policy, void* value, nuint size);
