@@ -19,7 +19,7 @@ internal static class Today
     {
         var user = Tokens.UserSid();
         foreach (var folder in new[] { Path.GetDirectoryName(program)!, Path.GetDirectoryName(Environment.ProcessPath!)!, results })
-            Containers.Run("icacls", folder, "/grant", $"*{user}:(OI)(CI)M", "/T", "/Q");
+            Tool.Run("icacls", folder, "/grant", $"*{user}:(OI)(CI)M", "/T", "/Q");
         using var parent = Started.Parent(Environment.ProcessPath!, ["--today-parent", program, results]);
         var reading = Task.Run(() => Copy(parent.Output));
         var errors = Task.Run(() => Copy(parent.Errors));

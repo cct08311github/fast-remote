@@ -8,7 +8,7 @@ namespace SandboxTry;
 internal static unsafe class Tokens
 {
     private const uint MaximumAllowed = 0x02000000, Query = 0x8;
-    private const int Elevation = 20, User = 1, Groups = 2, Privileges = 3, Owner = 4, DefaultDacl = 6, Restricted = 11, IntegrityLevel = 25, IsAppContainer = 29, Capabilities = 30, AppContainerSid = 31;
+    private const int Elevation = 20, User = 1, Groups = 2, Privileges = 3, Owner = 4, DefaultDacl = 6, Restricted = 11, IntegrityLevel = 25;
     public const string Low = "S-1-16-4096", Medium = "S-1-16-8192";
 
     public static void Win(int result, string what)
@@ -146,42 +146,10 @@ internal static unsafe class Tokens
         LocalFree(descriptor);
     }
 
-    /// <summary>
-    /// The groups only for refusing, except Everyone, Users and the logon SID, no privileges but the one for passing through
-    /// folders, and the given restricting SIDs: a thing can be opened only if one of them is allowed to open it too.
-    /// </summary>
-    private static nint Restrict(string[] names)
-    {
-        const uint disableMaxPrivilege = 0x1, label = 0x20, logonId = 0xC0000000;
-        var token = Own();
-        var data = Read(token, Groups);
-        List<nint> disable = [];
-        nint logon = 0;
-        fixed (byte* at = data)
-        {
-            var list = (SidAndAttributes*)(at + 8);
-            for (var i = 0; i < *(int*)at; i++)
-            {
-                if ((list[i].Attributes & logonId) == logonId) logon = list[i].Sid;
-                else if ((list[i].Attributes & label) == 0 && SidText(list[i].Sid) is not ("S-1-1-0" or "S-1-5-32-545")) disable.Add(list[i].Sid);
-            }
-            if (logon == 0) throw new InvalidOperationException("the token has no logon SID");
-            var logonText = SidText(logon);
-            var disabled = disable.Select(s => new SidAndAttributes { Sid = s }).ToArray();
-            var restrict = names.Select(n => new SidAndAttributes { Sid = n == "logon" ? logon : Sid(n == "user" ? UserSid() : n) }).ToArray();
-            nint result;
-            fixed (SidAndAttributes* first = disabled, second = restrict)
-                Win(CreateRestrictedToken(token, disableMaxPrivilege, (uint)disabled.Length, first, 0, null, (uint)restrict.Length, second, &result), "CreateRestrictedToken restricting SIDs");
-            CloseHandle(token);
-            SetDacl(result, $"D:(A;;GA;;;{UserSid()})(A;;GA;;;SY)(A;;GA;;;{logonText})(A;;GA;;;S-1-5-12)");
-            return result;
-        }
-    }
-
     /// <summary>The token of one way of starting the connection process. Made from the token of the caller.</summary>
     public static nint ForWay(Way way)
     {
-        var token = way.Restricting is { } names ? Restrict(names) : Duplicate();
+        var token = Duplicate();
         if (way.Low) SetIntegrity(token, Low);
         return token;
     }
@@ -229,13 +197,6 @@ internal static unsafe class Tokens
                 }
             }
             var restricting = string.Join(",", SidsOf(token, Restricted));
-            var container = "no";
-            var isContainer = Read(token, IsAppContainer);
-            if (isContainer[0] != 0)
-            {
-                var sid = Read(token, AppContainerSid);
-                fixed (byte* at = sid) container = $"{SidText(*(nint*)at)} with capabilities [{string.Join(",", SidsOf(token, Capabilities))}]";
-            }
             CloseHandle(token);
             int inJob;
             Win(IsProcessInJob(process, 0, &inJob), "IsProcessInJob");
@@ -246,7 +207,7 @@ internal static unsafe class Tokens
                 return GetProcessMitigationPolicy(process, p.Item2, &value, sizeof(uint)) != 0
                     ? $"{p.Item1}=0x{value:X}" : $"{p.Item1}=error {Marshal.GetLastPInvokeError()}";
             }));
-            return $"integrity {integrity}; administrators {administrator}; privileges [{string.Join(",", privileges)}]; groups enabled {enabled}, deny only {denyOnly}; restricting SIDs [{restricting}]; AppContainer {container}; in a job {(inJob != 0 ? "yes" : "no")}; {policies}";
+            return $"integrity {integrity}; administrators {administrator}; privileges [{string.Join(",", privileges)}]; groups enabled {enabled}, deny only {denyOnly}; restricting SIDs [{restricting}]; in a job {(inJob != 0 ? "yes" : "no")}; {policies}";
         }
         catch (Win32Exception problem) { return $"not read: {problem.Message} error {problem.NativeErrorCode}"; }
     }

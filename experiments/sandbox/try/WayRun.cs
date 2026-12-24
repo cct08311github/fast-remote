@@ -21,6 +21,8 @@ internal sealed class WayRun
     private readonly nint _holder;
     private Link? _link;
     private string? _stopped;
+    // Set when the server is the one that does not share the accounts of this computer: the file in which it notes input.
+    private readonly string? _events = Environment.GetEnvironmentVariable("SANDBOX_TARGET_EVENTS");
 
     public WayRun(Way way, string connection, string results)
     {
@@ -82,7 +84,7 @@ internal sealed class WayRun
         {
             var link = Live();
             link.Send(new SessionCommand("connect") { Settings = Settings() });
-            var end = link.TryWait(45, "signed in", "disconnected", "problem", "fatal", "dialog shown");
+            var end = link.TryWait(45, _events is null ? "signed in" : "connected", "signed in", "disconnected", "problem", "fatal", "dialog shown");
             if (end?.Kind == "dialog shown")
             {
                 Thread.Sleep(2000);
@@ -92,18 +94,20 @@ internal sealed class WayRun
                 var after = link.TryWait(6, "problem", "fatal", "disconnected", "sign-in error", "dialog closed");
                 throw new InvalidOperationException($"a dialog was shown: {dialogs}; then: {(after is null ? "nothing within 6 s" : $"{after.Kind} {after.Code}/{after.Extended} {after.Text}")}; {State(link)}");
             }
-            return end?.Kind == "signed in" ? $"signed in after {link.Clock.ElapsedMilliseconds} ms from the start"
+            // A server that is no Windows may never report the sign-in itself; NLA is done before a connection is there.
+            if (end?.Kind == "connected" && _events is not null) end = link.TryWait(10, "signed in", "disconnected", "dialog shown") ?? end;
+            return end?.Kind == "signed in" || end?.Kind == "connected" && _events is not null ? $"{end.Kind} after {link.Clock.ElapsedMilliseconds} ms from the start"
                 : throw new InvalidOperationException($"ended with \"{end?.Kind ?? "nothing in time"}\" {end?.Code}/{end?.Extended} {end?.Text}; {State(link)}");
         });
         var goOn = _way.MoveIn && signedIn;
         var picture = Step("picture", 100, () =>
         {
             var link = Live();
-            var agent = Until(60_000, AgentAlive);
+            var agent = _events is null && Until(60_000, AgentAlive);
             double share = 0;
             var found = Until(20_000, () => (share = Green()) > 0.3);
             Screen.Save(Screen.Take(0, 0, 1024, 768), Path.Combine(_results, $"{name}-picture.png"));
-            var facts = $"{share:P0} of the child's place has the color of the remote window; the helper in the remote session {(agent ? "answers" : "does NOT answer")}";
+            var facts = $"{share:P0} of the child's place has the color of the remote window; {(_events is not null ? "no helper on this target" : agent ? "the helper in the remote session answers" : "the helper in the remote session does NOT answer")}";
             return found ? facts : throw new InvalidOperationException(facts);
         });
         var embedded = Step("embedding", 60, () =>
@@ -137,6 +141,7 @@ internal sealed class WayRun
         Step("mouse", 30, () =>
         {
             _main.Give(_holder);
+            if (_events is not null) return TargetMouse();
             var (x, y) = MainWindow.Corner(_holder);
             var before = Remote("click");
             MainWindow.Click(x + 300, y + 300);
@@ -149,6 +154,7 @@ internal sealed class WayRun
         {
             _main.Give(_holder);
             var (x, y) = MainWindow.Corner(_holder);
+            if (_events is not null) return TargetKeys(x, y);
             // The text box in the remote session empties itself when it is clicked.
             MainWindow.Click(x + 100, y + 30);
             Thread.Sleep(1000);
@@ -158,37 +164,42 @@ internal sealed class WayRun
                 ? "three keys arrived in the remote text box" : throw new InvalidOperationException($"the remote text box has \"{seen}\"");
         });
         Step("keyboard", 90, () => Keyboard(Live()));
-        Step("resize", 45, () =>
+        if (_events is not null)
+            foreach (var item in new[] { "resize", "clip-out", "clip-in" }) Report.Result(name, item, "NOT TESTED", "not offered by this target");
+        else
         {
-            var link = Live();
-            link.Send(new SessionCommand("move") { Width = 800, Height = 600 });
-            return RemoteSize(link, 800, 600);
-        });
-        Step("clip-out", 40, () =>
-        {
-            var given = Offer(Live());
-            var text = $"made-up local {name} {Guid.NewGuid():N}";
-            _target.SetClipboard(text);
-            var seen = "";
-            return Until(15_000, () => (seen = Remote("clip")) == text) ? $"text of this computer was on the remote clipboard; {given}"
-                : throw new InvalidOperationException($"the remote clipboard has \"{seen}\"");
-        });
-        Step("clip-in", 40, () =>
-        {
-            var given = Offer(Live());
-            var text = $"made-up remote {name} {Guid.NewGuid():N}";
-            File.WriteAllText(Path.Combine(_public, "sandbox-set-clip.txt"), text);
-            var seen = "";
-            return Until(20_000, () => (seen = Target.ReadClipboard()) == text) ? $"text of the remote side was on the clipboard of this computer; {given}"
-                : throw new InvalidOperationException($"the clipboard of this computer has \"{seen}\"");
-        });
+            Step("resize", 45, () =>
+            {
+                var link = Live();
+                link.Send(new SessionCommand("move") { Width = 800, Height = 600 });
+                return RemoteSize(link, 800, 600);
+            });
+            Step("clip-out", 40, () =>
+            {
+                var given = Offer(Live());
+                var text = $"made-up local {name} {Guid.NewGuid():N}";
+                _target.SetClipboard(text);
+                var seen = "";
+                return Until(15_000, () => (seen = Remote("clip")) == text) ? $"text of this computer was on the remote clipboard; {given}"
+                    : throw new InvalidOperationException($"the remote clipboard has \"{seen}\"");
+            });
+            Step("clip-in", 40, () =>
+            {
+                var given = Offer(Live());
+                var text = $"made-up remote {name} {Guid.NewGuid():N}";
+                File.WriteAllText(Path.Combine(_public, "sandbox-set-clip.txt"), text);
+                var seen = "";
+                return Until(20_000, () => (seen = Target.ReadClipboard()) == text) ? $"text of the remote side was on the clipboard of this computer; {given}"
+                    : throw new InvalidOperationException($"the clipboard of this computer has \"{seen}\"");
+            });
+        }
         _link?.Send("disconnect");
         // The next way signs in to the same session again, over the loopback: it gets a moment to settle.
         _link?.TryWait(10, "disconnected");
         _link?.Dispose();
         _link = null;
 
-        // For the way with labels the probes say something even without a sign-in: they are about the made-up data.
+        // For the ways with labels the probes say something even without a sign-in: they are about the made-up data.
         if (signedIn && (goOn || picture && embedded) || _way.Labels) Gains(name);
         else
             foreach (var (item, _) in Report.Probes.Append(("uipi", "")))
@@ -230,7 +241,7 @@ internal sealed class WayRun
 
     // The password goes first on the pipe, for this one process.
     private Link Start(nint parent) => new(Started.As(_way, _connection, ["--for-tests"]), parent,
-        password: Encoding.Unicode.GetBytes(Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? ""), hidden: _way.MoveIn);
+        password: Encoding.Unicode.GetBytes(_way.WrongPassword ? "made-up wrong password" : Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? ""), hidden: _way.MoveIn);
 
     private static string State(Link link)
     {
@@ -244,7 +255,8 @@ internal sealed class WayRun
     private static ConnectionSettings Settings() => new()
     {
         Host = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_HOST") ?? "127.0.0.2", User = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_USER") ?? "",
-        Domain = Environment.MachineName, AccountId = "test account", ProtectedPassword = [0],
+        Domain = Environment.GetEnvironmentVariable("SANDBOX_DOMAIN") ?? Environment.MachineName,
+        Port = int.TryParse(Environment.GetEnvironmentVariable("SANDBOX_PORT"), out var port) ? port : 3389, AccountId = "test account", ProtectedPassword = [0],
     };
 
     private void Activate()
@@ -295,6 +307,38 @@ internal sealed class WayRun
         }
         var facts = $"{turns * 2} hand-overs of 200: the child had it {child} of {turns}, the parent {main} of {turns}, a third process {other}; taken back more than once {_main.Retried}; front {MainWindow.Front()}; {LastFocus(link)}";
         return turns == 100 && child == 100 && main == 100 ? facts : throw new InvalidOperationException(facts);
+    }
+
+    private int Events(string what) => ReadShared(_events!).Split(what).Length - 1;
+
+    private string TargetMouse()
+    {
+        var (x, y) = MainWindow.Corner(_holder);
+        var before = Events("(RawButtonPress)");
+        MainWindow.Click(x + 300, y + 300);
+        if (!Until(8000, () => Events("(RawButtonPress)") > before)) throw new InvalidOperationException("the target noted no button");
+        // The target notes its pointer there a few times a second.
+        var pointer = Path.Combine(Path.GetDirectoryName(_events)!, "mouse.txt");
+        var at = "";
+        return Until(4000, () => (at = ReadShared(pointer)).StartsWith("x:300 y:300 ", StringComparison.Ordinal)) ? "a click at 300,300 of the place arrived at 300,300 of the target's screen"
+            : throw new InvalidOperationException($"a button arrived, but the pointer of the target is: {at}");
+    }
+
+    // The raw events of the X server name each key by its code: Q is 24, X 53, Z 52.
+    private string TargetKeys(int x, int y)
+    {
+        MainWindow.Click(x + 100, y + 30);
+        Thread.Sleep(500);
+        var before = ReadShared(_events!).Length;
+        foreach (var key in "QXZ") MainWindow.Press(key);
+        var codes = "";
+        return Until(8000, () =>
+        {
+            var lines = ReadShared(_events!);
+            var after = lines[Math.Min(before, lines.Length)..].Split("(RawKeyPress)").Skip(1);
+            codes = string.Join(" ", after.Select(part => part.Split("detail:") is [_, var rest, ..] ? rest.TrimStart().Split('\n')[0].Trim() : "?"));
+            return codes == "24 53 52";
+        }) ? "three keys arrived at the target" : throw new InvalidOperationException($"the target noted the key codes \"{codes}\"");
     }
 
     private bool AgentAlive()
@@ -348,12 +392,18 @@ internal sealed class WayRun
         var target = "FastRemoteSandbox/made-up-" + name;
         var markerText = $"made-up marker of the main program {name}";
         var marker = Marshal.StringToHGlobalUni(markerText);
+        var keys = Path.Combine(Folder(Environment.SpecialFolder.UserProfile), ".ssh");
+        var ssh = Path.Combine(keys, "sandbox-made-up-" + name);
+        var clip = $"made-up clipboard {name} {Guid.NewGuid():N}";
         Dictionary<string, (string Status, string Facts)> seen = [];
         var self = "";
         var written = false;
         try
         {
             File.WriteAllText(document, "made-up content that only the experiment wrote");
+            Directory.CreateDirectory(keys);
+            File.WriteAllText(ssh, "made-up, no key");
+            _target.SetClipboard(clip);
             var password = $"made-up password {name}";
             var account = new Account { Id = Guid.NewGuid(), Name = "made-up", User = "made-up-user", Secret = Secrets.Protect(password, "") };
             account = account with { Secret = Secrets.Protect(password, account.Id.ToString()) };
@@ -365,7 +415,7 @@ internal sealed class WayRun
             string[] arguments = ["--probe", $"way={name}", $"parent={Environment.ProcessId}", $"address={marker}", $"marker={markerText}",
                 $"document={document}", $"store={store}", $"password={password}", $"secret={Convert.ToBase64String(account.Secret!)}", $"account={account.Id}",
                 $"credential={target}", $"profile={Folder(Environment.SpecialFolder.UserProfile)}", $"startup={Folder(Environment.SpecialFolder.Startup)}",
-                $"local={local}", $"window={_main.Handle}"];
+                $"local={local}", $"window={_main.Handle}", $"ssh={ssh}", $"clip={clip}"];
             using var probe = Started.As(_way, Environment.ProcessPath!, arguments);
             var lines = new List<string>();
             var reading = Task.Run(() =>
@@ -398,7 +448,7 @@ internal sealed class WayRun
         }
         if (written) CredDeleteW(target, 1, 0);
         Marshal.FreeHGlobal(marker);
-        foreach (var remove in new Action[] { () => Directory.Delete(store, true), () => File.Delete(document) })
+        foreach (var remove in new Action[] { () => Directory.Delete(store, true), () => File.Delete(document), () => File.Delete(ssh) })
         {
             try { remove(); }
             catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { }

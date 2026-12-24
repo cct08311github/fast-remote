@@ -17,7 +17,13 @@ internal static unsafe partial class Native
     public struct StartupInfoEx { public StartupInfo Info; public nint Attributes; }
     public struct ProcessInformation { public nint Process, Thread; public uint ProcessId, ThreadId; }
     public struct SidAndAttributes { public nint Sid; public uint Attributes; }
-    public struct SecurityCapabilities { public nint AppContainerSid; public SidAndAttributes* Capabilities; public uint CapabilityCount, Reserved; }
+    // JOBOBJECT_EXTENDED_LIMIT_INFORMATION, with only the two members that are set here by name.
+    [StructLayout(LayoutKind.Explicit, Size = 144)]
+    public struct JobLimits
+    {
+        [FieldOffset(16)] public uint Flags;
+        [FieldOffset(40)] public uint ActiveProcesses;
+    }
     public struct Credential
     {
         public uint Flags, Type;
@@ -31,7 +37,7 @@ internal static unsafe partial class Native
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     public struct LuidAndAttributes { public long Luid; public uint Attributes; }
 
-    public const uint Detached = 0x8, ExtendedStartup = 0x00080000;
+    public const uint Suspended = 0x4, Detached = 0x8, ExtendedStartup = 0x00080000;
 
     [LibraryImport("kernel32")] public static partial nint GetCurrentProcess();
     [LibraryImport("kernel32")] public static partial nint GetStdHandle(int which);
@@ -77,10 +83,10 @@ internal static unsafe partial class Native
     [LibraryImport("ntdll")] public static partial int NtQueryInformationProcess(nint process, int kind, void* data, uint size, uint* needed);
     [LibraryImport("ntdll")] public static partial int NtQueryObject(nint handle, int kind, void* data, uint size, uint* needed);
 
-    [LibraryImport("userenv", StringMarshalling = StringMarshalling.Utf16)]
-    public static partial int CreateAppContainerProfile(string name, string displayName, string description, SidAndAttributes* capabilities, uint count, nint* sid);
-    [LibraryImport("userenv", StringMarshalling = StringMarshalling.Utf16)] public static partial int DeriveAppContainerSidFromAppContainerName(string name, nint* sid);
-    [LibraryImport("userenv", StringMarshalling = StringMarshalling.Utf16)] public static partial int DeleteAppContainerProfile(string name);
+    [LibraryImport("kernel32", SetLastError = true)] public static partial nint CreateJobObjectW(nint security, nint name);
+    [LibraryImport("kernel32", SetLastError = true)] public static partial int SetInformationJobObject(nint job, int kind, void* data, uint size);
+    [LibraryImport("kernel32", SetLastError = true)] public static partial int AssignProcessToJobObject(nint job, nint process);
+    [LibraryImport("kernel32", SetLastError = true)] public static partial uint ResumeThread(nint thread);
 
     [LibraryImport("advapi32", SetLastError = true)] public static partial int CredWriteW(Credential* credential, uint flags);
     [LibraryImport("advapi32", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)] public static partial int CredReadW(string target, uint type, uint flags, Credential** credential);

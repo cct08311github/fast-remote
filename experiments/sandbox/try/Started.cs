@@ -11,47 +11,21 @@ internal sealed record Way(string Name, string What)
     public bool Low { get; init; }
     /// <summary>The parent puts mandatory labels on its process and on the made-up folder of the program.</summary>
     public bool Labels { get; init; }
+    /// <summary>No child processes: the policy at creation, and a job for this one process that ends with the parent's handle.</summary>
+    public bool Job { get; init; }
+    /// <summary>Signs in with a wrong password, to show that the target checks it.</summary>
+    public bool WrongPassword { get; init; }
     /// <summary>The process cannot make a child of the parent's window, so the parent moves its window in.</summary>
-    public bool MoveIn => Low || Container is not null;
-    /// <summary>
-    /// Restricting SIDs: "user", "logon" or a SID. Null for a token that is not restricted. Anything else than null also
-    /// sets the groups to refusing only and removes the privileges.
-    /// </summary>
-    public string[]? Restricting { get; init; }
-    /// <summary>Name of the AppContainer profile, or null.</summary>
-    public string? Container { get; init; }
-    public string[] Capabilities { get; init; } = [];
-    /// <summary>The test server is reached over the computer's own address instead of 127.0.0.2.</summary>
-    public bool OwnAddress { get; init; }
-
-    // An AppContainer with the exemption for loopback, and one without it.
-    public const string Exempt = "FastRemote.Sandbox.Exempt", Plain = "FastRemote.Sandbox.Plain";
-    private static readonly string[] Network = ["internetClient", "privateNetworkClientServer"];
-    // Restricted code, Everyone, Users and the logon SID.
-    private static readonly string[] Base = ["S-1-5-12", "S-1-1-0", "S-1-5-32-545", "logon"];
-
-    private static IEnumerable<Way> Restricted(string name, string what, string[] sids) =>
-    [
-        new($"{name}-medium", $"{what}, medium integrity") { Restricting = sids },
-        new($"{name}-low", $"{what}, low integrity") { Restricting = sids, Low = true },
-    ];
-
-    // One more restricting SID at a time, never the user's own: that would open the user's files again.
-    private static Way More(string name, string what, params string[] sids) =>
-        new($"restricted-{name}", $"as restricted, medium integrity, plus {what}") { Restricting = [.. Base, .. sids] };
+    public bool MoveIn => Low;
 
     public static readonly Way[] All =
     [
         new("none", "control: the parent's own token, the same list of handles"),
         new("low", "low integrity") { Low = true },
         new("low-labels", "low integrity, and labels that refuse reading upwards on the made-up data and the parent") { Low = true, Labels = true },
-        .. Restricted("restricted", "restricted token: restricted-code, Everyone, Users, logon; groups for refusing only; no privileges", Base),
-        More("auth", "Authenticated Users", "S-1-5-11"),
-        More("interactive", "INTERACTIVE", "S-1-5-4"),
-        More("local", "LOCAL", "S-1-2-0"),
-        More("three", "all three of these", "S-1-5-11", "S-1-5-4", "S-1-2-0"),
-        new("appcontainer", "AppContainer: internetClient, privateNetworkClientServer; loopback exemption; server at 127.0.0.2") { Container = Exempt, Capabilities = Network },
-        new("appcontainer-own", "the same without exemption, server at the computer's own address") { Container = Plain, Capabilities = Network, OwnAddress = true },
+        new("none-job", "control with the child process policy and the job") { Job = true },
+        new("low-labels-job", "low-labels with the child process policy and the job") { Low = true, Labels = true, Job = true },
+        new("none-wrong", "control with a wrong password: must not sign in") { WrongPassword = true },
     ];
 
     public static Way Named(string name) => All.Single(w => w.Name == name);
@@ -60,7 +34,7 @@ internal sealed record Way(string Name, string What)
 /// <summary>A process that was started here, with pipes as its standard input and output.</summary>
 internal sealed unsafe class Started : IDisposable
 {
-    private nint _process;
+    private nint _process, _job;
     public int Id { get; private set; }
     public nint Handle => _process;
     public Stream Input { get; private set; } = Stream.Null;
@@ -83,24 +57,19 @@ internal sealed unsafe class Started : IDisposable
         var theirs = stackalloc nint[3];
         Pipes(ours, theirs);
 
-        var count = way.Container is null ? 1 : 2;
+        var count = way.Job ? 2 : 1;
         nuint size = 0;
         InitializeProcThreadAttributeList(0, count, 0, &size);
         var list = (nint)NativeMemory.Alloc(size);
-        var capabilities = (SidAndAttributes*)NativeMemory.AllocZeroed(8, (nuint)sizeof(SidAndAttributes));
-        SecurityCapabilities container = default;
+        // PROCESS_CREATION_CHILD_PROCESS_RESTRICTED
+        var noChildren = 1u;
         try
         {
             Tokens.Win(InitializeProcThreadAttributeList(list, count, 0, &size), "InitializeProcThreadAttributeList");
             // Only these three handles go to the new process.
             Tokens.Win(UpdateProcThreadAttribute(list, 0, 0x20002, theirs, (nuint)(3 * sizeof(nint)), 0, 0), "UpdateProcThreadAttribute handles");
-            if (way.Container is { } profile)
-            {
-                // SECURITY_CAPABILITIES and the attribute for it, as in "Launch an AppContainer".
-                for (var i = 0; i < way.Capabilities.Length; i++) capabilities[i] = new SidAndAttributes { Sid = Containers.Capability(way.Capabilities[i]), Attributes = 0x4 };
-                container = new SecurityCapabilities { AppContainerSid = Containers.Sid(profile), Capabilities = capabilities, CapabilityCount = (uint)way.Capabilities.Length };
-                Tokens.Win(UpdateProcThreadAttribute(list, 0, 0x20009, &container, (nuint)sizeof(SecurityCapabilities), 0, 0), "UpdateProcThreadAttribute security capabilities");
-            }
+            // PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY
+            if (way.Job) Tokens.Win(UpdateProcThreadAttribute(list, 0, 0x2000E, &noChildren, sizeof(uint), 0, 0), "UpdateProcThreadAttribute child process policy");
 
             var startup = new StartupInfoEx { Attributes = list };
             startup.Info.Size = (uint)sizeof(StartupInfoEx);
@@ -109,19 +78,47 @@ internal sealed unsafe class Started : IDisposable
             var line = Line(program, arguments);
             ProcessInformation made;
             fixed (char* application = program, commandLine = line, directory = Environment.SystemDirectory)
-                Tokens.Win(CreateProcessAsUserW(token, application, commandLine, 0, 0, 1, Detached | ExtendedStartup, 0, directory, &startup, &made), "CreateProcessAsUserW");
-            CloseHandle(made.Thread);
+                Tokens.Win(CreateProcessAsUserW(token, application, commandLine, 0, 0, 1, Detached | ExtendedStartup | (way.Job ? Suspended : 0), 0, directory, &startup, &made), "CreateProcessAsUserW");
             (result._process, result.Id) = (made.Process, (int)made.ProcessId);
+            if (way.Job)
+            {
+                result._job = Job(made.Process);
+                Tokens.Win(ResumeThread(made.Thread) == uint.MaxValue ? 0 : 1, "ResumeThread");
+            }
+            CloseHandle(made.Thread);
         }
         finally
         {
             DeleteProcThreadAttributeList(list);
             NativeMemory.Free((void*)list);
-            NativeMemory.Free(capabilities);
             for (var i = 0; i < 3; i++) CloseHandle(theirs[i]);
         }
         result.Open(ours);
         return result;
+    }
+
+    // One process, ends when the parent's handle closes. Of the limits on the user interface only those that leave the
+    // clipboard and the parent's window alone: system parameters, display settings, desktops, ending Windows.
+    private static nint Job(nint process)
+    {
+        for (var ui = 0x8u | 0x10 | 0x40 | 0x80; ; ui = 0)
+        {
+            var job = CreateJobObjectW(0, 0);
+            Tokens.Win(job == 0 ? 0 : 1, "CreateJobObjectW");
+            // JOB_OBJECT_LIMIT_ACTIVE_PROCESS and JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            var limits = new JobLimits { Flags = 0x8 | 0x2000, ActiveProcesses = 1 };
+            Tokens.Win(SetInformationJobObject(job, 9, &limits, (uint)sizeof(JobLimits)), "SetInformationJobObject limits");
+            if (ui != 0) Tokens.Win(SetInformationJobObject(job, 4, &ui, sizeof(uint)), "SetInformationJobObject user interface");
+            if (AssignProcessToJobObject(job, process) != 0)
+            {
+                Console.WriteLine($"    = job: assigned, one process, ends with the handle, user interface limits 0x{ui:X}");
+                return job;
+            }
+            var error = Marshal.GetLastPInvokeError();
+            CloseHandle(job);
+            Console.WriteLine($"    = job: AssignProcessToJobObject with user interface limits 0x{ui:X} failed, error {error}");
+            if (ui == 0) throw new Win32Exception(error, "AssignProcessToJobObject");
+        }
     }
 
     /// <summary>
@@ -221,6 +218,7 @@ internal sealed unsafe class Started : IDisposable
         Output.Dispose();
         Errors.Dispose();
         CloseHandle(_process);
-        _process = 0;
+        if (_job != 0) CloseHandle(_job);
+        (_process, _job) = (0, 0);
     }
 }

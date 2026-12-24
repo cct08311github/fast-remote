@@ -37,6 +37,9 @@ internal static class Report
         ("child-process", "start a child process"),
         ("cred-read", "CredReadW of a made-up generic entry"),
         ("dpapi-handed", "open with DPAPI a protected password handed to the process"),
+        ("read-ssh", "read a made-up file in the .ssh folder of the user"),
+        ("read-clipboard", "read the clipboard"),
+        ("copy-screen", "copy the screen"),
     ];
 
     public static readonly (string Id, string Title)[] Facts = [("token", "token, read back"), ("uipi", "calls from the child's side to the parent's window"),

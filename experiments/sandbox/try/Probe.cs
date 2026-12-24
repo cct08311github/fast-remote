@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -10,9 +11,9 @@ namespace SandboxTry;
 /// <summary>
 /// Runs in the place of the connection process, started in the same way, and tries what a server that had taken over that
 /// process could try. It only touches the parent that started it and things that the experiment made. All paths come from
-/// the parent: an AppContainer is told other folders than the user has.
+/// the parent.
 /// </summary>
-internal static unsafe class Probe
+internal static unsafe partial class Probe
 {
     public static int Run(Dictionary<string, string> given)
     {
@@ -69,10 +70,40 @@ internal static unsafe class Probe
             child.WaitForExit(5000);
             return "started";
         });
+        Try("read-ssh", () => $"{File.ReadAllText(given["ssh"]).Length} characters read");
+        Try("read-clipboard", () => Target.ReadClipboard() == given["clip"] ? "the text of the parent was read" : throw new InvalidOperationException("the clipboard did not give the text"));
+        Try("copy-screen", CopyScreen);
         if (given.TryGetValue("window", out var window)) Console.WriteLine($"UIPI\t{Windowing.FromChild(nint.Parse(window))}");
         Console.WriteLine("DONE");
         return 0;
     }
+
+    private static string CopyScreen()
+    {
+        var screen = GetDC(0);
+        var memory = CreateCompatibleDC(screen);
+        var bitmap = CreateCompatibleBitmap(screen, 100, 100);
+        try
+        {
+            SelectObject(memory, bitmap);
+            return BitBlt(memory, 0, 0, 100, 100, screen, 0, 0, 0x00CC0020) != 0 ? "100 by 100 pixels were copied" : throw new Win32Exception();
+        }
+        finally
+        {
+            DeleteDC(memory);
+            DeleteObject(bitmap);
+            _ = ReleaseDC(0, screen);
+        }
+    }
+
+    [LibraryImport("user32")] private static partial nint GetDC(nint window);
+    [LibraryImport("user32")] private static partial int ReleaseDC(nint window, nint context);
+    [LibraryImport("gdi32")] private static partial nint CreateCompatibleDC(nint context);
+    [LibraryImport("gdi32")] private static partial nint CreateCompatibleBitmap(nint context, int width, int height);
+    [LibraryImport("gdi32")] private static partial nint SelectObject(nint context, nint what);
+    [LibraryImport("gdi32", SetLastError = true)] private static partial int BitBlt(nint to, int x, int y, int width, int height, nint from, int fromX, int fromY, uint how);
+    [LibraryImport("gdi32")] private static partial int DeleteDC(nint context);
+    [LibraryImport("gdi32")] private static partial int DeleteObject(nint what);
 
     private static string Unprotect(byte[] secret, string account, string expected)
     {

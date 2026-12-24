@@ -1,10 +1,11 @@
 using System.Diagnostics;
+using System.Net;
 using System.Text;
 using FastRemote.Rdp;
 using SandboxTry;
 
-// Experiment for issue 10: can the connection process run with fewer rights? Arguments: the set of ways (low,
-// restricted or container), FastRemote.Connection.exe and a folder for the results. It needs
+// Experiment for issue 10: can the connection process run with fewer rights? Arguments: the set of ways (why or
+// target), FastRemote.Connection.exe and a folder for the results. It needs
 // tools/prepare-loopback.ps1 and install-agent.ps1.
 // Not by the console: a helper has none.
 Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
@@ -24,7 +25,7 @@ switch (args)
     case [var set, var connection, var results] when Sets.ContainsKey(set):
         return All(set, Path.GetFullPath(connection), Directory.CreateDirectory(results).FullName);
     default:
-        Console.WriteLine("Usage: SandboxTry low|restricted|container <FastRemote.Connection.exe> <results folder>");
+        Console.WriteLine("Usage: SandboxTry why|target <FastRemote.Connection.exe> <results folder>");
         return 2;
 }
 
@@ -36,7 +37,7 @@ static unsafe int SelfCheck()
         ("SECURITY_ATTRIBUTES", sizeof(Native.SecurityAttributes), 24), ("STARTUPINFOW", sizeof(Native.StartupInfo), 104),
         ("STARTUPINFOEXW", sizeof(Native.StartupInfoEx), 112), ("PROCESS_INFORMATION", sizeof(Native.ProcessInformation), 24),
         ("SID_AND_ATTRIBUTES", sizeof(Native.SidAndAttributes), 16), ("LUID_AND_ATTRIBUTES", sizeof(Native.LuidAndAttributes), 12),
-        ("SECURITY_CAPABILITIES", sizeof(Native.SecurityCapabilities), 24), ("CREDENTIALW", sizeof(Native.Credential), 80),
+        ("JOBOBJECT_EXTENDED_LIMIT_INFORMATION", sizeof(Native.JobLimits), 144), ("CREDENTIALW", sizeof(Native.Credential), 80),
     }.Where(s => s.Item2 != s.Item3).ToArray();
     foreach (var (name, got, expected) in wrong) Console.WriteLine($"{name}: {got} bytes instead of {expected}");
     var ids = Report.Steps.Concat(Report.Probes).Concat(Report.Facts).Select(i => i.Id).ToArray();
@@ -53,57 +54,29 @@ static int All(string set, string connection, string results)
     var user = Tokens.UserSid();
     // The parent with the rights of a normal user has to read the programs and to write the results.
     string[] programs = [Path.GetDirectoryName(connection)!, Path.GetDirectoryName(Environment.ProcessPath!)!];
-    void Grant(string folder, string sid, string rights) => Console.WriteLine(Containers.Run("icacls", folder, "/grant", $"*{sid}:(OI)(CI){rights}", "/T", "/Q"));
-    foreach (var folder in programs.Append(results)) Grant(folder, user, "M");
+    foreach (var folder in programs.Append(results)) Console.WriteLine(Tool.Run("icacls", folder, "/grant", $"*{user}:(OI)(CI)M", "/T", "/Q"));
     Console.WriteLine($"Windows {Environment.OSVersion.Version}, mstscax {FileVersionInfo.GetVersionInfo(Path.Combine(Environment.SystemDirectory, "mstscax.dll")).FileVersion}");
     Console.WriteLine($"starter (as GitHub runs it): {Tokens.Describe(Native.GetCurrentProcess())}");
 
-    var ways = Sets[set].Select(Way.Named).ToList();
-    var given = new List<string>();
-    // Read and execute on the folders of the programs, for the ways that need it.
-    if (ways.Any(w => w.Restricting is not null))
-    {
-        foreach (var folder in programs) Grant(folder, "S-1-5-12", "RX");
-        given.Add("restricted tokens: read and execute on the folders of the programs for S-1-5-12 (restricted code)");
-    }
-    Dictionary<string, string> containers = [];
-    var onGitHub = Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true";
-    if (ways.Any(w => w.Container is not null))
-    {
-        foreach (var profile in ways.Select(w => w.Container).OfType<string>().Distinct())
-        {
-            try
-            {
-                var sid = containers[profile] = Containers.Create(profile);
-                foreach (var folder in programs) Grant(folder, sid, "RX");
-                given.Add($"AppContainer {profile} is {sid}: read and execute on the folders of the programs");
-                if (profile == Way.Exempt && onGitHub) given.Add(Containers.Loopback(true, sid));
-            }
-            catch (Exception problem) when (problem is System.ComponentModel.Win32Exception or EntryPointNotFoundException) { given.Add($"AppContainer {profile} NOT MADE: {problem.Message}"); }
-        }
-    }
-    var address = Containers.OwnAddress();
-    given.Add($"the computer's own address: {address?.ToString() ?? "none found"}");
-    foreach (var line in given) Console.WriteLine(line);
+    // Every connection goes through the relay: to this computer's own server, or to the one named in SANDBOX_RELAY_TO.
+    var other = Environment.GetEnvironmentVariable("SANDBOX_RELAY_TO");
+    var (listen, server) = other is null
+        ? (IPAddress.Parse("127.0.0.2"), new IPEndPoint(IPAddress.Parse("127.0.0.2"), 3389))
+        : (IPAddress.Loopback, IPEndPoint.Parse(other));
+    const int relayPort = 13390;
+    Relay.Start(listen, relayPort, server);
+    Environment.SetEnvironmentVariable("SANDBOX_PORT", relayPort.ToString());
+    var given = new List<string> { $"server: {(other is null ? "this computer's own Remote Desktop service" : "the one that does not share this computer's accounts, " + other)}, through a relay on {listen}:{relayPort}" };
+    Console.WriteLine(given[0]);
+    var serverLog = Environment.GetEnvironmentVariable("SANDBOX_SERVER_LOG");
 
-    // For the ways at the own address, the name of the test server points there for their time. The certificate is for
-    // that name, so nothing about the check of the certificate changes. Only on the throwaway machines of GitHub.
-    var hosts = Path.Combine(Environment.SystemDirectory, "drivers", "etc", "hosts");
-    var hostsBefore = onGitHub && ways.Any(w => w.OwnAddress) && address is not null ? File.ReadAllText(hosts) : null;
-    void PointName(bool own)
-    {
-        if (hostsBefore is null) return;
-        File.WriteAllText(hosts, own ? hostsBefore.Replace("127.0.0.2 loopback.test", $"{address} loopback.test") : hostsBefore);
-        Console.WriteLine(Containers.Run("ipconfig", "/flushdns"));
-    }
-
-    var disk = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath!)!, "nolabel.vhd");
     var table = new Dictionary<(string, string), (string Status, string Facts)>();
     var ends = new Dictionary<string, string>();
+    List<(string Label, Way Way)> runs = [];
     var clock = Stopwatch.StartNew();
     const int allSeconds = 14 * 60;
 
-    string Child(string[] arguments, int seconds)
+    string Child(string label, string[] arguments, int seconds)
     {
         var limit = (int)Math.Min(seconds, allSeconds - clock.Elapsed.TotalSeconds);
         if (limit < 40) return "not run, the time for the whole experiment was used up";
@@ -116,7 +89,7 @@ static int All(string set, string connection, string results)
                 Console.WriteLine(line);
                 lock (table)
                 {
-                    if (line.Split('\t') is ["RESULT", var way, var item, var status, var facts]) table[(way, item)] = (status, facts);
+                    if (line.Split('\t') is ["RESULT", _, var item, var status, var facts]) table[(label, item)] = (status, facts);
                 }
             }
         });
@@ -139,88 +112,81 @@ static int All(string set, string connection, string results)
         return how;
     }
 
-    bool SignedIn(string name)
-    {
-        lock (table) return table.TryGetValue((name, "signin"), out var found) && found.Status == "WORKS";
-    }
-
     // The step at which a way ended, or null when all its steps passed.
-    string? Failed(string name)
+    string? Failed(string label)
     {
         lock (table)
         {
             foreach (var (item, _) in Report.Steps)
-                if (!table.TryGetValue((name, item), out var found) || found.Status != "WORKS")
-                    return $"{item}: {(found.Status is null ? "no result, " + ends.GetValueOrDefault(name) : found.Facts)}";
+                if (!table.TryGetValue((label, item), out var found) || found.Status == "DOES NOT WORK")
+                    return $"{item}: {(found.Status is null ? "no result, " + ends.GetValueOrDefault(label) : found.Facts)}";
             return null;
         }
     }
 
-    void Measure(Way way)
+    // What the server of the other target wrote during one way, so that each attempt has its own lines.
+    var told = 0;
+    void ServerLines()
     {
-        Console.WriteLine($"==== {way.Name} at {clock.Elapsed.TotalSeconds:F0} s");
+        if (serverLog is null) return;
         try
         {
-            // Without the name pointing at the own address, a failure would look like a limit of the AppContainer.
-            if (way.OwnAddress)
-            {
-                if (hostsBefore is null) { ends[way.Name] = "not run: the computer's own address could not be used"; return; }
-                PointName(true);
-            }
-            ends[way.Name] = Child(["--way", way.Name, connection, results], 330);
+            using var stream = new FileStream(serverLog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var lines = new StreamReader(stream).ReadToEnd().Split('\n');
+            foreach (var line in lines.Skip(told).Where(l => l.Contains("nla", StringComparison.OrdinalIgnoreCase) || l.Contains("sspi", StringComparison.OrdinalIgnoreCase)
+                || l.Contains("ntlm", StringComparison.OrdinalIgnoreCase) || l.Contains("peer", StringComparison.OrdinalIgnoreCase) || l.Contains("ERROR", StringComparison.Ordinal)).TakeLast(20))
+                Console.WriteLine($"    server: {(line.Length > 220 ? line[..220] : line)}");
+            told = Math.Max(0, lines.Length - 1);
         }
-        catch (Exception problem) { ends[way.Name] = $"not started: {problem.Message} {(problem as System.ComponentModel.Win32Exception)?.NativeErrorCode}"; }
-        finally { if (way.OwnAddress) PointName(false); }
-        if (Failed(way.Name) is { } step) Console.WriteLine($"  {way.Name} STOPPED at {step}");
+        catch (IOException problem) { Console.WriteLine($"    server log not read: {problem.Message}"); }
     }
 
+    // A label on a file system that has none: a small disk of the throwaway machine, only where a way needs it.
+    var disk = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath!)!, "nolabel.vhd");
+    var names = Sets[set];
+    if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" && names.Any(n => Way.Named(n).Labels))
+        Environment.SetEnvironmentVariable("SANDBOX_NOLABEL", FatDisk(disk, true));
+    ServerLines();
     try
     {
-        // A label on a file system that has none: a small disk of the throwaway machine, only for the set that needs it.
-        if (onGitHub && ways.Any(w => w.Labels)) Environment.SetEnvironmentVariable("SANDBOX_NOLABEL", FatDisk(disk, true));
-        foreach (var way in ways.ToArray())
+        foreach (var way in names.Select(Way.Named))
         {
-            if (way != ways[0]) Thread.Sleep(10_000);
-            Measure(way);
+            if (runs.Count > 0) Thread.Sleep(5_000);
+            var again = runs.Count(r => r.Way.Name == way.Name);
+            var label = again == 0 ? way.Name : $"{way.Name}#{again + 1}";
+            runs.Add((label, way));
+            Console.WriteLine($"==== {label} at {clock.Elapsed.TotalSeconds:F0} s");
+            // For the event logs: when the attempt at low integrity began.
+            if (way.Name == "low") File.WriteAllText(Path.Combine(results, "low-since.txt"), DateTime.Now.ToString("o"));
+            try { ends[label] = Child(label, ["--way", way.Name, connection, results], 200); }
+            catch (Exception problem) { ends[label] = $"not started: {problem.Message} {(problem as System.ComponentModel.Win32Exception)?.NativeErrorCode}"; }
+            if (Failed(label) is { } step) Console.WriteLine($"  {label} STOPPED or failed at {step}");
+            ServerLines();
         }
-        // A restricted token that cannot sign in: one more SID at a time, until one signs in.
-        if (set == "restricted" && !SignedIn("restricted-medium"))
-            foreach (var way in new[] { "auth", "interactive", "local", "three" }.Select(n => Way.Named($"restricted-{n}")))
-            {
-                ways.Add(way);
-                Thread.Sleep(10_000);
-                Measure(way);
-                if (SignedIn(way.Name)) break;
-            }
     }
     finally
     {
         if (Environment.GetEnvironmentVariable("SANDBOX_NOLABEL") is not null) FatDisk(disk, false);
-        foreach (var (profile, sid) in containers)
-        {
-            if (profile == Way.Exempt && onGitHub) Console.WriteLine(Containers.Loopback(false, sid));
-            Containers.Delete(profile);
-        }
     }
 
     var text = new StringBuilder($"\n==================== TABLE of the set {set} ====================\n{string.Join('\n', given)}\nway | item | status | facts\n");
     var rows = Report.Steps.Concat(Report.Facts.Take(1)).Concat(Report.Probes).Concat(Report.Facts.Skip(1)).ToArray();
-    foreach (var way in ways)
+    foreach (var (label, way) in runs)
     {
-        text.AppendLine($"---- {way.Name}: {way.What} {ends.GetValueOrDefault(way.Name)}");
-        text.AppendLine(Failed(way.Name) is { } step ? $"STOPPED at {step}" : "all steps passed");
+        text.AppendLine($"---- {label}: {way.What} {ends.GetValueOrDefault(label)}");
+        text.AppendLine(Failed(label) is { } step ? $"first failure at {step}" : "no step failed");
         lock (table)
             foreach (var (item, title) in rows)
             {
-                var (status, facts) = table.TryGetValue((way.Name, item), out var found) ? found : ("NOT TESTED", "no result: " + ends.GetValueOrDefault(way.Name));
-                text.AppendLine($"{way.Name} | {item} ({title}) | {status} | {facts}");
+                var (status, facts) = table.TryGetValue((label, item), out var found) ? found : ("NOT TESTED", "no result: " + ends.GetValueOrDefault(label));
+                text.AppendLine($"{label} | {item} ({title}) | {status} | {facts}");
             }
     }
     text.AppendLine("\n---- overview");
-    text.AppendLine("item | " + string.Join(" | ", ways.Select(w => w.Name)));
+    text.AppendLine("item | " + string.Join(" | ", runs.Select(r => r.Label)));
     lock (table)
         foreach (var (item, _) in rows)
-            text.AppendLine($"{item} | " + string.Join(" | ", ways.Select(w => table.TryGetValue((w.Name, item), out var found) ? Short(found.Status) : "-")));
+            text.AppendLine($"{item} | " + string.Join(" | ", runs.Select(r => table.TryGetValue((r.Label, item), out var found) ? Short(found.Status) : "-")));
     text.AppendLine("yes = WORKS, NO = DOES NOT WORK, open = ALLOWED, shut = REFUSED, - = NOT TESTED.");
     Console.WriteLine(text);
     File.WriteAllText(Path.Combine(results, "table.txt"), text.ToString());
@@ -240,15 +206,16 @@ internal static partial class Program
             ? [$"create vdisk file=\"{disk}\" maximum=64 type=fixed", "attach vdisk", "create partition primary", "format fs=fat32 unit=512 quick", "assign letter=V"]
             : [$"select vdisk file=\"{disk}\"", "detach vdisk"]);
         if (make && Directory.Exists(@"V:\")) return null;
-        Console.WriteLine(Containers.Run("diskpart", "/s", script));
+        Console.WriteLine(Tool.Run("diskpart", "/s", script));
         return make && Directory.Exists(@"V:\") && new DriveInfo("V").DriveFormat == "FAT32" ? @"V:\sandbox-made-up.txt" : null;
     }
 
     // Each set is one job of the workflow.
     private static readonly Dictionary<string, string[]> Sets = new()
     {
-        ["low"] = ["none", "low", "low-labels"],
-        ["restricted"] = ["restricted-medium", "restricted-low"],
-        ["container"] = ["appcontainer", "appcontainer-own"],
+        // Against this computer's own server: how far the attempt at low integrity gets. It comes last, for the event logs.
+        ["why"] = ["none", "none-job", "low"],
+        // Against the other server, alternating; then with the job, and once with a wrong password.
+        ["target"] = ["none", "low-labels", "none", "low-labels", "none", "low-labels", "low", "none-job", "low-labels-job", "none-wrong"],
     };
 }
