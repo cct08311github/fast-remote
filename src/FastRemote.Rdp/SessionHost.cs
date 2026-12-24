@@ -20,7 +20,7 @@ public static unsafe class SessionHost
     private static readonly DateTime Started = StartOfProcess();
     private static StreamWriter _reports = StreamWriter.Null;
     private static bool _forTests;
-    private static nint _window, _dialogs, _prompt, _imeLike;
+    private static nint _window, _dialogs, _prompt, _imeLike, _cling;
     private static bool _promptRegistered;
     private static RdpControl? _control;
     private static int _width, _height, _scale, _lateSignIn;
@@ -145,6 +145,10 @@ public static unsafe class SessionHost
             // To see who gets the keyboard when Windows asks something in a window of its own.
             case "prompt" when _forTests && _prompt == 0: ShowPrompt(); break;
             case "close-prompt" when _forTests && _prompt != 0: ClosePrompt("prompt closed"); break;
+            // A connection that will not give the keyboard up: it takes it again as soon as it is taken from it. With a
+            // window of its own in the picture, or with the made-up prompt.
+            case "cling" when _forTests && _cling == 0: Cling(); break;
+            case "cling-prompt" when _forTests && _prompt == 0: ShowPrompt(); _cling = _prompt; Win32.SetFocus(_cling); break;
             // A window like the list of characters of an input method, which is not a prompt.
             case "ime-window" when _forTests && _imeLike == 0: ShowImeLike(); break;
             case "close-ime-window" when _forTests && _imeLike != 0: Win32.DestroyWindow(_imeLike); _imeLike = 0; break;
@@ -190,16 +194,22 @@ public static unsafe class SessionHost
             $"SetFocus returned {(was == 0 ? "0" : "the window before")}, holder {(holder == 0 || Win32.IsWindowEnabled(holder) != 0 ? "enabled" : "disabled")}");
     }
 
+    private static void RegisterPrompt()
+    {
+        if (_promptRegistered) return;
+        fixed (char* name = "FastRemote.Prompt")
+        {
+            var windowClass = new Win32.WindowClass { Size = (uint)sizeof(Win32.WindowClass), Procedure = &PromptProcedure, Name = name, Background = 6 };
+            _promptRegistered = Win32.RegisterClassEx(&windowClass) != 0;
+        }
+    }
+
     private static void ShowPrompt()
     {
         const uint caption = 0x00C80000, visible = 0x10000000, button = 0x40000000 | 0x10000000 | 0x10000 | 0x1;
         fixed (char* name = "FastRemote.Prompt", title = "FastRemote test", kind = "BUTTON", text = "OK")
         {
-            if (!_promptRegistered)
-            {
-                var windowClass = new Win32.WindowClass { Size = (uint)sizeof(Win32.WindowClass), Procedure = &PromptProcedure, Name = name, Background = 6 };
-                _promptRegistered = Win32.RegisterClassEx(&windowClass) != 0;
-            }
+            RegisterPrompt();
             _prompt = Win32.CreateWindowEx(0, name, title, caption | visible, 200, 200, 420, 220, 0, 0, 0, 0);
             // The number 1 is what Enter means in a window with buttons.
             var ok = Win32.CreateWindowEx(0, kind, text, button, 150, 110, 120, 32, _prompt, 1, 0, 0);
@@ -210,6 +220,15 @@ public static unsafe class SessionHost
         var point = stackalloc int[2] { 30, 30 };
         Win32.ClientToScreen(_prompt, point);
         Report("prompt shown", point[0], point[1], ((long)_prompt).ToString());
+    }
+
+    private static void Cling()
+    {
+        const uint child = 0x40000000 | 0x10000000;
+        RegisterPrompt();
+        fixed (char* name = "FastRemote.Prompt", title = "FastRemote test")
+            _cling = Win32.CreateWindowEx(0, name, title, child, 0, 0, 10, 10, _window, 0, 0, 0);
+        Win32.SetFocus(_cling);
     }
 
     /// <summary>A visible window of a class with CS_IME, shown without taking the keyboard.</summary>
@@ -229,6 +248,7 @@ public static unsafe class SessionHost
     {
         var window = _prompt;
         _prompt = 0;
+        if (_cling == window) _cling = 0;
         Report(kind);
         Win32.DestroyWindow(window);
     }
@@ -236,7 +256,8 @@ public static unsafe class SessionHost
     [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
     private static nint PromptProcedure(nint window, uint message, nint w, nint l)
     {
-        const uint command = 0x111;
+        const uint command = 0x111, killFocus = 0x8;
+        if (message == killFocus && window == _cling) Win32.SetFocus(window);
         if (message != command || (w & 0xFFFF) != 1 || window != _prompt) return Win32.DefWindowProc(window, message, w, l);
         ClosePrompt("prompt answered");
         return 0;

@@ -117,10 +117,11 @@ internal static unsafe partial class Keyboard
         if (Watchdog.Find(process) is { } connection) Grabs.Chosen(connection);
     }
 
-    // A connection has the keyboard that should not have it. Too often, and its process is ended.
-    private static void Grabbed(int process, long now)
+    // A connection has the keyboard that should not have it. Too often, and its process is ended. With a time in between, it
+    // has it again although the program has just moved it, see GrabRule.
+    private static void Grabbed(int process, long now, int? apart = null)
     {
-        if (Watchdog.Find(process) is not { } connection || !Grabs.Took(connection, now)) return;
+        if (Watchdog.Find(process) is not { } connection || !(apart is { } time ? Grabs.Kept(connection, now, time) : Grabs.Took(connection, now))) return;
         Note("a connection took the keyboard again and again, it is ended");
         // While its window is still there: the front goes from it to this program, never away from another one.
         if (ProcessOf(GetForegroundWindow()) == process)
@@ -492,7 +493,8 @@ internal static unsafe partial class Keyboard
             TakenBack++;
             Grabbed(owner, now);
             SetForegroundWindow(answered);
-            SetFocus(IsChild(answered, _inPrompt) != 0 ? _inPrompt : answered);
+            var isGivenBack = SetFocus(IsChild(answered, _inPrompt) != 0 ? _inPrompt : answered) != 0;
+            if (isGivenBack && IsInOtherPrompt(answered, shell) && Owner() == owner) Grabbed(owner, now, GrabRule<RdpProcess>.ApartOfAPrompt);
             // Read back. A prompt that nobody clicked must not be left with the keyboard: Enter would answer it.
             if (IsInOtherPrompt(answered, shell))
             {
@@ -524,7 +526,8 @@ internal static unsafe partial class Keyboard
                 var isDue = _pushed != root || now - _pushedAt >= PushEvery;
                 if (isDue) (_pushed, _pushedAt) = (root, now);
                 if (isDue) SetForegroundWindow(mine);
-                SetFocus(mine);
+                // A call that failed, as on a window that the prompt has disabled, says nothing about who holds on.
+                if (SetFocus(mine) != 0 && Owner() == owner) Grabbed(owner, now, GrabRule<RdpProcess>.ApartOfAPrompt);
                 if (GetAncestor(Focused(), TopOfParents) == root) SetFocus(0);
                 if (isDue && _connection is { } theirs) AskForFocus(theirs);
             }
@@ -556,8 +559,12 @@ internal static unsafe partial class Keyboard
         }
         Note("taking back from a connection");
         TakenBack++;
+        // By the program itself and at once, also when a connection is then asked to take it: only so is it known that one
+        // which has it after this took it again, and was not just waiting for another to take it.
+        var isMoved = SetFocus(Usable(shell)) != 0;
         GiveBack(shell);
         Grabbed(owner, now);
+        if (isMoved && Owner() == owner) Grabbed(owner, now, GrabRule<RdpProcess>.ApartOfAWindow);
         // Nothing here can be clicked, so it is read back at once: one that grabs again right away counts again.
         Grabs.NowWith(Watchdog.Find(Owner()));
     }

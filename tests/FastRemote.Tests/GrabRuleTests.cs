@@ -39,6 +39,33 @@ public sealed class GrabRuleTests
         Assert.Equal(1, _rule.Highest);
     }
 
+    [Theory]
+    [InlineData(GrabRule<string>.ApartOfAWindow)]
+    [InlineData(GrabRule<string>.ApartOfAPrompt)]
+    public void OneThatWillNotGiveItUpIsEndedAfterSoManyTimesApart(int apart)
+    {
+        var ended = -1;
+        // A look every 30 ms, and at each one it is back at once.
+        for (var now = 0; now < Span && ended < 0; now += 30)
+        {
+            var ends = _rule.Took("a", now);
+            ends |= _rule.Kept("a", now, apart);
+            _rule.NowWith("a");
+            if (ends) ended = now;
+        }
+        Assert.InRange(ended, Most * apart, Most * (apart + 30));
+    }
+
+    [Fact]
+    public void ItCountsAgainOnlyAfterTheTimeInBetween()
+    {
+        _rule.Took("a", 1000);
+        Assert.False(_rule.Kept("a", 1000 + GrabRule<string>.ApartOfAWindow - 1, GrabRule<string>.ApartOfAWindow));
+        Assert.Equal(1, _rule.Highest);
+        _rule.Kept("a", 1000 + GrabRule<string>.ApartOfAWindow, GrabRule<string>.ApartOfAWindow);
+        Assert.Equal(2, _rule.Highest);
+    }
+
     [Fact]
     public void WhatIsOlderThanTheSpanCountsNoMore()
     {

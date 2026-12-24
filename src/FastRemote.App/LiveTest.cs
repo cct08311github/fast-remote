@@ -222,6 +222,8 @@ internal static partial class LiveTest
         Console.WriteLine($"fact the window stood still for {Trial.LongestStop:0} ms while a connection hung, released {Trial.Released}");
         Require(Trial.LongestStop < 3500, "The window stood still for too long.");
         Require(terminal.State == TabState.Connected, "The other connection went down.");
+        // One that hangs cannot take the keyboard again, so it is not ended for that.
+        Require(!remote.CardText.StartsWith(RdpTab.GrabbingTitle, StringComparison.Ordinal), "A connection that hung was ended for taking the keyboard.");
         await Stage("after-hang");
 
         remote.Connect();
@@ -256,8 +258,8 @@ internal static partial class LiveTest
 
         void Require(bool good, string otherwise) { if (!good) problems.Add(otherwise); }
 
-        // A connection that takes the keyboard again and again without a click is ended. Here with a new window each time,
-        // from a tab behind, of a connection to a server that says nothing.
+        // A connection that takes the keyboard again and again without a click is ended, also one that takes it back as soon
+        // as it is taken from it. All of connections to a server that says nothing.
         async Task KeepsGrabbing()
         {
             Console.WriteLine($"fact in all checks before, the highest count of grabs of a connection in {GrabRule<RdpProcess>.Span / 1000} s was {Keyboard.MostGrabs}, the limit is {GrabRule<RdpProcess>.Most}");
@@ -268,11 +270,16 @@ internal static partial class LiveTest
             Host greedy = desk with { Id = Guid.NewGuid(), Name = "搶鍵盤", Address = "127.0.0.1", Port = ((System.Net.IPEndPoint)silent.LocalEndpoint).Port };
             window.Book.Change(i => i with { Hosts = [greedy, .. i.Hosts] });
             window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == greedy.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
-            window.Open(window.Book.Now.Hosts.Single(h => h.Id == greedy.Id));
-            var grabber = (RdpTab)window.Current!;
-            window.Select(terminal);
-            window.Activate();
-            await Task.Delay(1500);
+            async Task<RdpTab> Greedy(bool isBehind)
+            {
+                window.Open(window.Book.Now.Hosts.Single(h => h.Id == greedy.Id));
+                var opened = (RdpTab)window.Current!;
+                if (isBehind) window.Select(terminal);
+                window.Activate();
+                await Task.Delay(1500);
+                return opened;
+            }
+            var grabber = await Greedy(isBehind: true);
             var frame = window.TryGetPlatformHandle()!.Handle;
             var (time, shown) = (Stopwatch.StartNew(), 0);
             while (grabber.State != TabState.Ended && shown < 3 * GrabRule<RdpProcess>.Most)
@@ -296,7 +303,33 @@ internal static partial class LiveTest
             window.Select(remote);
             await Until(5, () => Keyboard.Owner() == remote.ProcessId, "After a connection was ended, another does not get the keyboard.");
             window.Close(grabber);
+
+            // In the picture of the tab in front. It rightly has the keyboard there unless something is asked, so a made-up
+            // prompt of another connection is open meanwhile.
+            grabber = await Greedy(isBehind: false);
+            var (other, _, _) = await ShowPrompt();
+            await Task.Delay(500);
+            await HoldsOn("cling", "a window in the picture", 2000, 10_000);
+            remote.Send(new SessionCommand("close-prompt"));
+            await Until(5, () => !Native.IsShown(other), "The made-up prompt does not close.");
+            window.Close(grabber);
+
+            grabber = await Greedy(isBehind: true);
+            await HoldsOn("cling-prompt", "a prompt nobody clicked", 9000, 30_000);
+            window.Close(grabber);
             silent.Stop();
+            window.Select(remote);
+
+            async Task HoldsOn(string command, string with, int least, int most)
+            {
+                var clock = Stopwatch.StartNew();
+                grabber.Send(new SessionCommand(command));
+                await Until(most / 1000.0 + 5, () => grabber.State == TabState.Ended, "", required: false);
+                var after = clock.ElapsedMilliseconds;
+                var isEnded = grabber.State == TabState.Ended && grabber.CardText.StartsWith(RdpTab.GrabbingTitle, StringComparison.Ordinal);
+                Console.WriteLine($"fact a connection that takes the keyboard back at once, with {with}: {(isEnded ? "ended for it" : $"NOT ended, {grabber.State}")} after {after} ms, expected between {least} and {most}");
+                Require(isEnded && after >= least && after <= most, $"A connection that will not give the keyboard up, with {with}, was not ended in time.");
+            }
         }
 
         async Task SameSize(string when, (int Width, int Height) before)

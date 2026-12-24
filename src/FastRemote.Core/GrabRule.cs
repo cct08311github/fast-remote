@@ -4,13 +4,22 @@ namespace FastRemote.Core;
 /// When a connection takes the keyboard so often without the person that it is ended. Taking it back is not enough: from one
 /// look to the next it sees what is typed.
 /// <para>
-/// Counted is that it takes the keyboard again: after it was found without it. One that keeps hold counts once, at however
-/// many looks that is seen, so neither a slow computer nor a prompt that resists and can still be clicked adds up.
+/// Counted is that it takes the keyboard again: after it was found without it. One that is only seen to have it still, at
+/// however many looks, counts once: nobody may have been able to take it from it yet, on a slow computer or while a
+/// connection that was asked to take it has not answered.
 /// </para>
 /// <para>
-/// The keyboard is looked at every 30 ms while something happens, and one count needs a look, so a process that grabs again
-/// at once is ended after 11 looks, in about a third of a second (at 250 ms, in under 3 s). What is normal is far below: a
-/// new window of Windows, or a control that asks when it connects or connects again, counts once each, so two or three.
+/// One that will not give it up counts again: the program has moved the keyboard itself, the call did that, and it is with
+/// that process once more. A process that hangs cannot do this. Then at most one count in <see cref="ApartOfAWindow"/> for
+/// a window in the main window, and one in <see cref="ApartOfAPrompt"/> for a prompt nobody clicked, which the person may
+/// still be about to click. So it is ended after about 3 s and about 10 s. One that lets go and grabs again counts each
+/// time, so with a look every 30 ms it can be ended in a third of a second. What is normal is far below: a new window of
+/// Windows, or a control that asks when it connects or connects again, counts once each, so two or three.
+/// </para>
+/// <para>
+/// Not caught: one that takes it no more often than <see cref="Most"/> times in <see cref="Span"/>, or one that holds on
+/// while the program cannot move the keyboard at all. And the connection in front, while the main window is active and no
+/// search or prompt is open, has the keyboard rightly and is never counted.
 /// </para>
 /// </summary>
 public sealed class GrabRule<T> where T : class
@@ -21,10 +30,14 @@ public sealed class GrabRule<T> where T : class
     /// <summary>In milliseconds.</summary>
     public const int Span = 30_000;
 
+    /// <summary>The least time between two counts of one that will not give the keyboard up, in milliseconds.</summary>
+    public const int ApartOfAWindow = 250, ApartOfAPrompt = 1000;
+
     private sealed class Grabs
     {
         public readonly Queue<long> Times = [];
         public bool IsHolding;
+        public long CountedAt;
     }
 
     private readonly Dictionary<T, Grabs> _all = [];
@@ -37,9 +50,31 @@ public sealed class GrabRule<T> where T : class
     /// <param name="now">In milliseconds.</param>
     public bool Took(T who, long now)
     {
+        var its = Of(who);
+        return !its.IsHolding && Count(its, now);
+    }
+
+    /// <summary>
+    /// The program has just moved the keyboard away, and it is with this one again. True when it is to be ended.
+    /// </summary>
+    /// <param name="who">The connection.</param>
+    /// <param name="now">In milliseconds.</param>
+    /// <param name="apart"><see cref="ApartOfAWindow"/> or <see cref="ApartOfAPrompt"/>.</param>
+    public bool Kept(T who, long now, int apart)
+    {
+        var its = Of(who);
+        return (!its.IsHolding || now - its.CountedAt >= apart) && Count(its, now);
+    }
+
+    private Grabs Of(T who)
+    {
         if (!_all.TryGetValue(who, out var its)) _all[who] = its = new();
-        if (its.IsHolding) return false;
-        its.IsHolding = true;
+        return its;
+    }
+
+    private bool Count(Grabs its, long now)
+    {
+        (its.IsHolding, its.CountedAt) = (true, now);
         while (its.Times.TryPeek(out var old) && now - old >= Span) its.Times.Dequeue();
         its.Times.Enqueue(now);
         Highest = Math.Max(Highest, its.Times.Count);
