@@ -112,6 +112,15 @@ internal sealed unsafe partial class MainWindow : IDisposable
         return new string(name, 0, GetClassNameW(window, name, 100));
     }
 
+    /// <summary>The window in front, and its process.</summary>
+    public static string Front()
+    {
+        uint process = 0;
+        var window = GetForegroundWindow();
+        if (window != 0) GetWindowThreadProcessId(window, &process);
+        return $"{(window == 0 ? "nothing" : ClassOf(window))} of {process}";
+    }
+
     /// <summary>Presses Ctrl+Shift+K like a keyboard does, for whichever window has the focus.</summary>
     public static void PressSearch()
     {
@@ -156,6 +165,7 @@ internal sealed unsafe partial class MainWindow : IDisposable
     [LibraryImport("user32")] private static partial nint SetTimer(nint window, nint id, uint milliseconds, nint callback);
     [LibraryImport("user32")] private static partial nint SetFocus(nint window);
     [LibraryImport("user32")] private static partial int SetForegroundWindow(nint window);
+    [LibraryImport("user32")] private static partial nint GetForegroundWindow();
     [LibraryImport("user32")] private static partial int GetGUIThreadInfo(uint thread, GuiInfo* info);
     [LibraryImport("user32")] private static partial uint GetWindowThreadProcessId(nint window, uint* process);
     [LibraryImport("user32")] private static partial int ClientToScreen(nint window, int* point);

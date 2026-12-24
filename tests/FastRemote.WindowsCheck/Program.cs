@@ -156,12 +156,24 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
     Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/inside.png");
 
     var wrong = 0;
+    var turn = 0;
+    void Expect(string who, Func<bool> has)
+    {
+        turn++;
+        var clock = Stopwatch.StartNew();
+        if (Until(1000, has)) return;
+        wrong++;
+        // Late is one thing. In the hands of another window for good is another.
+        var now = MainWindow.Focus();
+        var later = Until(4000, has);
+        Fact($"turn {turn}: {who} did not have the keyboard after a second, {(later ? $"but after {clock.ElapsedMilliseconds} ms" : "and never got it")}; it was with process {now.Process} (left {left.Process.Id}, right {right.Process.Id}, main {Environment.ProcessId}), window {MainWindow.ClassOf(now.Window)}, in front {MainWindow.Front()}");
+    }
     for (var i = 0; i < 50; i++)
     {
         left.Send("focus");
-        if (!Until(1000, () => MainWindow.Focus().Process == left.Process.Id)) wrong++;
+        Expect("the connection", () => MainWindow.Focus().Process == left.Process.Id);
         main.TakeFocus();
-        if (!Until(1000, () => MainWindow.Focus().Window == main.Handle)) wrong++;
+        Expect("the main window", () => MainWindow.Focus().Window == main.Handle);
     }
     Fact($"focus went the wrong way {wrong} of 100 times");
 
