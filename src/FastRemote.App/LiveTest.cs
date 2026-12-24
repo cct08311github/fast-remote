@@ -602,36 +602,25 @@ internal static partial class LiveTest
             window.Close(tab);
         }
 
-        // To learn where Windows asks for an account that is not saved. Nothing is typed there and nothing is accepted.
+        // Without a saved account nothing connects, so the account window of Windows must never come.
         async Task WithoutAccount()
         {
             Host bare = desk with { Id = Guid.NewGuid(), Name = "沒有帳號", Account = null, Group = null };
             window.Book.Change(i => i with { Hosts = [bare, .. i.Hosts] });
             var before = Native.Shown();
+            var windows = false;
             window.Open(window.Book.Now.Hosts.Single(h => h.Id == bare.Id));
             var tab = (RdpTab)window.Current!;
-            await Until(10, () => Native.ProcessNumber(Native.GetForegroundWindow()) is var p && p != 0 && p != Environment.ProcessId, "", required: false);
-            await Task.Delay(1000);
-            var front = Native.GetForegroundWindow();
-            var (process, connection) = ((int)Native.ProcessNumber(front), tab.ProcessId);
-            var whose = process == connection ? "the connection" : process == Environment.ProcessId ? "the main window" : "another process";
-            var name = NameOf(process);
-            // Whether closing the tab could close that window safely depends on whose window owns it.
-            var owner = Native.GetWindow(front, 4);
-            var owned = owner == 0 ? "none" : $"{Native.ClassOf(owner)} of {NameOf((int)Native.ProcessNumber(owner))}{(Native.ProcessNumber(owner) == connection ? ", the connection" : "")}";
-            // The title of a window of another program says what the person has there, so it is not written down.
-            var title = process == connection || name == "CredentialUIBroker" ? Native.TextOf(front) : "not written down";
-            var seen = $"in front is {name} with class {Native.ClassOf(front)} and title \"{title}\", which belongs to {whose}, its owner is {owned}; the connection is {tab.State} {tab.Detail}";
+            var started = false;
+            for (var time = Stopwatch.StartNew(); time.Elapsed.TotalSeconds < 8; await Task.Delay(100))
+            {
+                started |= tab.ProcessId != 0;
+                windows |= Native.Shown().Any(w => !before.Contains(w) && NameOf((int)Native.ProcessNumber(w)) == "CredentialUIBroker");
+            }
+            Console.WriteLine($"fact a host without a saved account: {tab.State} {tab.Detail}, a connection process {(started ? "STARTED" : "never started")}, a window of CredentialUIBroker {(windows ? "APPEARED" : "never appeared")}");
             await Stage("no-account");
+            Require(!windows && !started && tab.State == TabState.Ended, "A host without a saved account started to connect.");
             window.Close(tab);
-            await Task.Delay(1500);
-            // Only a window that came with this connection, of its process or of the one of Windows that asks for passwords, is
-            // closed, which means no. Another program can have come to the front, and that one is left alone.
-            var isAsking = process == connection || name == "CredentialUIBroker";
-            var stays = isAsking && !before.Contains(front) && Native.IsShown(front);
-            if (stays) Native.PostMessageW(front, 0x10, 0, 0);
-            Console.WriteLine($"fact without a saved account, {seen}; after the tab was closed that window {(stays ? "stayed and was cancelled" : "was not touched")}");
-            window.Activate();
 
             static string NameOf(int process)
             {

@@ -52,12 +52,19 @@ internal sealed class RdpTab : Tab
                 return;
             }
             var (account, saved) = sign;
-            if (saved && !await MayTry(account!, () => turn == _turn)) return;
+            // The control never connects without a user name and a password: Windows would ask for them itself.
+            if (!saved || account!.User.Length == 0)
+            {
+                ShowCard("需要先儲存帳號", "這台主機沒有儲存的帳號和密碼，所以沒有連線。請儲存帳號，並勾選「加密儲存密碼」。", Look.Button("儲存帳號…", SaveAccount, "primary"), Again("連線"));
+                Set(TabState.Ended, "需要帳號");
+                return;
+            }
+            if (!await MayTry(account, () => turn == _turn)) return;
             (_account, _savedPassword, _wasIn) = (account, saved, false);
             _next = new ConnectionSettings
             {
-                Host = Host.Address, Port = Host.RealPort, User = account?.User ?? "", Domain = account?.Domain ?? "",
-                AccountId = account?.Id.ToString() ?? "", ProtectedPassword = saved ? account!.Secret : null,
+                Host = Host.Address, Port = Host.RealPort, User = account.User, Domain = account.Domain,
+                AccountId = account.Id.ToString(), ProtectedPassword = account.Secret,
             };
             _trial = Trial.Begin("RDP");
             _wanted = true;
@@ -66,6 +73,18 @@ internal sealed class RdpTab : Tab
             Start();
         }
         catch (Exception problem) when (problem is not OutOfMemoryException) { Fail(problem.Message); }
+    }
+
+    /// <summary>Opens the account dialog for this host, and connects when something was saved.</summary>
+    private async void SaveAccount()
+    {
+        if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } shown) return;
+        var account = Book.Now.AccountOf(shown);
+        var dialog = new AccountWindow(Window, account, Protocol.Rdp);
+        await dialog.ShowDialog(Window);
+        if (dialog.Saved is not { } saved) return;
+        if (account is null && Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is { } host) await Window.Change(() => Book.Put(host with { Account = saved.Id }));
+        Connect();
     }
 
     private void Fail(string text)

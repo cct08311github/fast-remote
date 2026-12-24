@@ -99,21 +99,21 @@ internal sealed unsafe partial class RdpControl : IDisposable
             // Pictures of remote screens do not go to the disk.
             advanced.Set("BitmapPersistence", 0);
         }
+        // Never without credentials: Windows would ask for them in a window of its own, which comes to the front while the
+        // person types somewhere else.
+        if (settings.User.Length == 0 || settings.ProtectedPassword is not { } secret) throw new InvalidOperationException("No user name and password were given.");
         var target = Dispatch.Query(_client.Pointer, NonScriptable);
         try
         {
-            if (settings.ProtectedPassword is { } secret)
-            {
-                Secrets.Use(secret, settings.AccountId, text =>
-                    Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, nint, int>)(*(nint**)target)[PutPassword])(target, text)));
-                // Windows would ask for another password in a window of its own, and could send that as often as it likes.
-                // A refusal has to come back here instead.
-                Set(target, PutPromptForCredentials, false);
-                Set(target, PutAllowPrompting, false);
-                // Without this a server can say that it only knows the old way, and then it gets the password itself. Now the
-                // connection starts with CredSSP or ends, and a server that does not know the password cannot finish CredSSP.
-                Set(target, PutNegotiateSecurity, false);
-            }
+            Secrets.Use(secret, settings.AccountId, text =>
+                Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, nint, int>)(*(nint**)target)[PutPassword])(target, text)));
+            // Windows would ask for another password in a window of its own, and could send that as often as it likes.
+            // A refusal has to come back here instead.
+            Set(target, PutPromptForCredentials, false);
+            Set(target, PutAllowPrompting, false);
+            // Without this a server can say that it only knows the old way, and then it gets the password itself. Now the
+            // connection starts with CredSSP or ends, and a server that does not know the password cannot finish CredSSP.
+            Set(target, PutNegotiateSecurity, false);
         }
         finally { Marshal.Release(target); }
         _client.Call("Connect");
