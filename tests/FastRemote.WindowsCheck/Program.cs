@@ -58,6 +58,11 @@ SessionEvent SignIn(Session session, double seconds = 90)
         end = session.TryWait(6, "signed in", "disconnected", "problem", "fatal") ?? end;
         if (end.Kind == "dialog shown") Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/dialog-{++pictures}.png");
     }
+    if (end.Kind == "disconnected")
+    {
+        Thread.Sleep(4000);
+        FailedSignIns(DateTime.Now.AddSeconds(-30), show: true);
+    }
     var dialogs = session.Seen.Where(e => e.Kind.StartsWith("dialog", StringComparison.Ordinal)).ToArray();
     if (dialogs.Length > 0) Fact($"dialogs during the sign-in: {string.Join(", ", dialogs.Select(d => $"{d.Kind} at {d.At}"))}");
     Require(end.Kind == "signed in", $"The sign-in ended with \"{end.Kind}\" {end.Code}/{end.Extended}: {end.Text}");
@@ -189,7 +194,7 @@ static bool Until(int milliseconds, Func<bool> done)
 }
 
 // Event 4625 in the security log is one failed sign-in.
-static int FailedSignIns(DateTime since)
+static int FailedSignIns(DateTime since, bool show = false)
 {
     var seconds = (int)(DateTime.Now - since).TotalSeconds + 1;
     using var query = Process.Start(new ProcessStartInfo("wevtutil",
@@ -197,5 +202,6 @@ static int FailedSignIns(DateTime since)
         { RedirectStandardOutput = true })!;
     var text = query.StandardOutput.ReadToEnd();
     query.WaitForExit();
+    if (show) foreach (var line in text.Split('\n').Where(l => l.Contains("tatus:") || l.Contains("Reason:") || l.Contains("Account Name:") || l.Contains("Process:") || l.Contains("Package"))) Console.WriteLine("    " + line.Trim());
     return text.Split("Event[").Length - 1;
 }

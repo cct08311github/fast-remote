@@ -39,6 +39,9 @@ foreach ($i in 1..30) {
 # shows the warning of Windows, which is right but needs a person.
 $name = 'loopback.test'
 Add-Content "$env:windir\System32\drivers\etc\hosts" "`n127.0.0.2 $name"
+# Windows refuses a sign-in to itself under another name, unless the name is on this list.
+Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0' BackConnectionHostNames -Type MultiString -Value @($name)
+Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' DisableLoopbackCheck -Type DWord -Value 1
 $certificate = New-SelfSignedCertificate -DnsName $name -CertStoreLocation Cert:\LocalMachine\My -KeyExportPolicy NonExportable `
     -Provider 'Microsoft Software Key Storage Provider' -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.1')
 $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($certificate).Key.UniqueName
