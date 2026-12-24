@@ -82,6 +82,9 @@ internal sealed unsafe partial class RdpControl : IDisposable
         _client.Set("DesktopHeight", size.Height);
         SetScale(size);
         _client.Set("ColorDepth", 32);
+        // Straight to the host, never through a gateway: that would be one more place that asks for and gets a password.
+        using (var transport = _client.GetObject("TransportSettings"))
+            transport.Set("GatewayUsageMethod", 0);
         using (var advanced = _client.GetObject("AdvancedSettings9"))
         {
             advanced.Set("RDPPort", settings.Port);

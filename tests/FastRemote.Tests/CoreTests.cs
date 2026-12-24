@@ -154,6 +154,36 @@ public sealed class CoreTests : IDisposable
     }
 
     [Fact]
+    public void ATypedPasswordThatIsKeptGoesToNoOtherHostWithoutAQuestion()
+    {
+        var old = new Account { Id = Guid.NewGuid(), Name = "a", User = "a", Secret = [1], Protocol = Protocol.Rdp };
+        var other = old with { Id = Guid.NewGuid() };
+        var group = new Group { Id = Guid.NewGuid(), Name = "g", Account = old.Id };
+        Host Make(string address, Guid? account, Guid? inGroup = null) => new() { Id = Guid.NewGuid(), Name = address, Address = address, Protocol = Protocol.Rdp, Account = account, Group = inGroup };
+        Host typed = Make("typed", old.Id), own = Make("own", old.Id), grouped = Make("grouped", null, group.Id), elsewhere = Make("elsewhere", other.Id), moved = Make("moved", other.Id);
+        var before = new Inventory { Accounts = [old, other], Groups = [group], Hosts = [typed, own, grouped, elsewhere, moved] };
+        before = before with { Hosts = [.. before.Hosts.Select(h => h with { Allowed = before.AllowanceFor(h) })] };
+        // It was allowed for the account before it got another one, and can get it back.
+        before = before with { Hosts = [.. before.Hosts.Select(h => h.Id == moved.Id ? h with { Allowed = before.AllowanceFor(h with { Account = old.Id }) } : h)] };
+
+        var after = before.WithTypedPassword(old with { Secret = [2] }, typed.Id);
+
+        Host Of(Host host) => after.Hosts.Single(h => h.Id == host.Id);
+        Assert.Equal(new byte[] { 2 }, after.Accounts.Single(a => a.Id == old.Id).Secret);
+        Assert.True(after.MaySendPassword(Of(typed)));
+        Assert.All(new[] { own, grouped, moved }, h => Assert.Null(Of(h).Allowed));
+        Assert.True(after.MaySendPassword(Of(elsewhere)));
+
+        // A new account is given to the host, and a host that is gone gets nothing.
+        var fresh = old with { Id = Guid.NewGuid() };
+        var added = before.WithTypedPassword(fresh, grouped.Id);
+        var given = added.Hosts.Single(h => h.Id == grouped.Id);
+        Assert.Equal(fresh.Id, given.Account);
+        Assert.True(added.MaySendPassword(given));
+        Assert.Same(before, before.WithTypedPassword(fresh, Guid.NewGuid()));
+    }
+
+    [Fact]
     public void Windows_opens_a_password_only_for_its_own_account()
     {
         if (!OperatingSystem.IsWindows()) return;

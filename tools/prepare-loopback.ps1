@@ -22,6 +22,20 @@ if (Get-LocalGroup 'OpenSSH Users' -ErrorAction SilentlyContinue) { Add-LocalGro
 "FASTREMOTE_TEST_USER=$user" >> $env:GITHUB_ENV
 "FASTREMOTE_TEST_PASSWORD=$password" >> $env:GITHUB_ENV
 
+# Users that must not get in, for what the program says then. Their passwords are random too.
+foreach ($kind in 'expired', 'disabled') {
+    $name = "fr-$kind"
+    $bytes = [byte[]]::new(24)
+    [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+    $secret = 'Aa1!' + [Convert]::ToBase64String($bytes)
+    "::add-mask::$secret"
+    New-LocalUser $name -Password (ConvertTo-SecureString $secret -AsPlainText -Force) | Out-Null
+    Add-LocalGroupMember -SID 'S-1-5-32-555' -Member $name
+    if ($kind -eq 'expired') { net user $name /logonpasswordchg:yes | Out-Null } else { Disable-LocalUser $name }
+    "FASTREMOTE_TEST_$($kind.ToUpper())_USER=$name" >> $env:GITHUB_ENV
+    "FASTREMOTE_TEST_$($kind.ToUpper())_PASSWORD=$secret" >> $env:GITHUB_ENV
+}
+
 $server = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
 Set-ItemProperty $server fDenyTSConnections 0
 Set-ItemProperty "$server\WinStations\RDP-Tcp" UserAuthentication 1

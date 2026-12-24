@@ -263,6 +263,8 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
     var clock = Stopwatch.StartNew();
     using var tooLong = new Timer(_ => { try { app.Kill(true); } catch (Exception) { } }, null, 300_000, Timeout.Infinite);
     IDisposable? other = null;
+    var mark = DateTime.Now;
+    var wrongSignIns = false;
     while (app.StandardOutput.ReadLine() is { } line)
     {
         Console.WriteLine($"    {clock.ElapsedMilliseconds,6} ms: {line}");
@@ -276,6 +278,13 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
         }
         else if (line == "stage enter") MainWindow.PressEnter();
         else if (line == "stage type") MainWindow.Press('X');
+        else if (line == "stage sign-ins-mark") { Thread.Sleep(2000); mark = DateTime.Now; }
+        else if (line.Split(' ') is ["stage", "sign-ins-expect", var expected])
+        {
+            var failures = FailedSignIns(mark);
+            Fact($"a wrong password typed into the program made {failures} failed sign-ins in the Windows log");
+            if (failures != int.Parse(expected)) wrongSignIns = true;
+        }
         else if (line == "stage escape") MainWindow.Press(0x1B);
         else if (line == "stage next-tab") MainWindow.PressNextTab();
         else if (line == "stage other-program") other = MainWindow.ShowOther(600, 500);
@@ -291,6 +300,7 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
     Console.WriteLine(report);
     Fact($"addresses outside this computer: {(far.IsEmpty ? "none" : string.Join(", ", far.Keys))}");
     Require(app.ExitCode == 0, $"The program ended with {app.ExitCode}.");
+    Require(!wrongSignIns, "A typed password was not sent exactly once.");
     Require(far.IsEmpty, "The program connected to somewhere else.");
     Require(Process.GetProcessesByName("FastRemote").Length == 0, "A process stayed behind.");
 });

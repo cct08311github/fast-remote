@@ -1,5 +1,6 @@
 using System.Runtime.Versioning;
 using Avalonia.Controls;
+using Avalonia.Threading;
 using FastRemote.Core;
 using FastRemote.Rdp;
 
@@ -15,6 +16,7 @@ internal sealed class RdpTab : Tab
     private Account? _account;
     private bool _savedPassword, _wanted, _wasIn, _mayType;
     private int _turn;
+    private CredentialCard? _asking;
 
     public RdpTab(MainWindow window, Host host) : base(window, host)
     {
@@ -38,6 +40,8 @@ internal sealed class RdpTab : Tab
             EndProcess();
             (_wanted, _next) = (false, null);
             var turn = ++_turn;
+            // A question that is still open belongs to the try before this one.
+            _asking?.Drop();
             // The remote desktop gets the size of its place, which the layout gives a moment after the tab is made. A tab
             // behind another one or in a minimized window may get none, so this does not wait for long.
             for (var i = 0; i < 40 && LaidOut() is null; i++) await Task.Delay(50);
@@ -52,20 +56,38 @@ internal sealed class RdpTab : Tab
                 return;
             }
             var (account, saved) = sign;
-            // The control never connects without a user name and a password: Windows would ask for them itself.
+            // The control never connects without a user name and a password: Windows would ask for them itself. Without a
+            // saved one that may be sent, the program asks.
+            TypedSignIn? typed = null;
             if (!saved || account!.User.Length == 0)
             {
-                ShowCard("需要先儲存帳號", "這台主機沒有儲存的帳號和密碼，所以沒有連線。請儲存帳號，並勾選「加密儲存密碼」。", Look.Button("儲存帳號…", SaveAccount, "primary"), Again("連線"));
-                Set(TabState.Ended, "需要帳號");
-                return;
+                saved = false;
+                typed = await AskHere(account);
+                if (turn != _turn) return;
+                if (typed is null)
+                {
+                    ShowCard("尚未連線", "沒有送出任何帳號或密碼。", Again("連線"));
+                    Set(TabState.Ended, "尚未連線");
+                    return;
+                }
+                // The password was typed for the address that was shown, not for one that has been written since.
+                if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } listed)
+                {
+                    ShowCard("沒有送出密碼", "這台主機已經從清單刪除。");
+                    Set(TabState.Ended, "已刪除");
+                    return;
+                }
+                if (listed.Protocol != Host.Protocol || listed.Address != Host.Address || listed.RealPort != Host.RealPort) { Connect(); return; }
+                if (typed.Keep && Keep(typed) is { } kept) (account, saved, typed) = (kept, true, null);
             }
-            if (!await MayTry(account, () => turn == _turn)) return;
+            if (saved && !await MayTry(account!, () => turn == _turn)) return;
             (_account, _savedPassword, _wasIn) = (account, saved, false);
             _next = new ConnectionSettings
             {
-                Host = Host.Address, Port = Host.RealPort, User = account.User, Domain = account.Domain,
-                AccountId = account.Id.ToString(), ProtectedPassword = account.Secret,
+                Host = Host.Address, Port = Host.RealPort, User = typed?.User ?? account!.User, Domain = typed?.Domain ?? account!.Domain,
+                AccountId = (typed?.Id ?? account!.Id).ToString(), ProtectedPassword = typed?.Secret ?? account!.Secret,
             };
+            if (typed is not null) NothingSent = false;
             _trial = Trial.Begin("RDP");
             _wanted = true;
             Set(TabState.Connecting, "連線中");
@@ -75,16 +97,52 @@ internal sealed class RdpTab : Tab
         catch (Exception problem) when (problem is not OutOfMemoryException) { Fail(problem.Message); }
     }
 
-    /// <summary>Opens the account dialog for this host, and connects when something was saved.</summary>
-    private async void SaveAccount()
+    /// <summary>
+    /// Asks inside this tab. A tab behind takes no keyboard with that. The tab in front only takes it when the person has
+    /// just opened this host and has done nothing since; else it gets it from a click.
+    /// </summary>
+    private async Task<TypedSignIn?> AskHere(Account? account)
     {
-        if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } shown) return;
-        var account = Book.Now.AccountOf(shown);
-        var dialog = new AccountWindow(Window, account, Protocol.Rdp);
-        await dialog.ShowDialog(Window);
-        if (dialog.Saved is not { } saved) return;
-        if (account is null && Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is { } host) await Window.Change(() => Book.Put(host with { Account = saved.Id }));
-        Connect();
+        var asking = _asking = new CredentialCard(account);
+        var domain = account?.Domain is { Length: > 0 } given ? $"，網域 {given}" : "";
+        ShowCard($"登入 {Host.Address}", $"連接埠 {Host.RealPort}{domain}。密碼只送出一次；沒有勾選儲存就只用在這次連線。", asking.View);
+        Set(TabState.Ended, "等待帳號密碼");
+        Dispatcher.UIThread.Post(() => { if (_asking == asking && Window.MayAskForKeyboard(this)) asking.Focus(); }, DispatcherPriority.Background);
+        var typed = await asking.Answer;
+        if (_asking == asking) _asking = null;
+        return typed;
+    }
+
+    /// <summary>
+    /// Stores the typed password encrypted, with the account of this host or a new one, and approves this address, which
+    /// the person saw when typing.
+    /// </summary>
+    private Account? Keep(TypedSignIn typed)
+    {
+        if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } host) return null;
+        var account = Book.Now.AccountOf(host);
+        var isSame = account is { Protocol: Protocol.Rdp } && string.Equals(account.User, typed.User, StringComparison.OrdinalIgnoreCase) && string.Equals(account.Domain, typed.Domain, StringComparison.OrdinalIgnoreCase);
+        var id = isSame ? account!.Id : typed.Id;
+        // Encrypted anew, because an encrypted password belongs to the account that it was made for.
+        var plain = Secrets.Open(typed.Secret, typed.Id.ToString());
+        var text = new char[System.Text.Encoding.UTF8.GetCharCount(plain)];
+        byte[] secret;
+        try
+        {
+            System.Text.Encoding.UTF8.GetChars(plain, text);
+            secret = Secrets.Protect(text, id.ToString());
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(plain);
+            Array.Clear(text);
+        }
+        var next = isSame ? account! with { Secret = secret, Refused = false } : new Account { Id = id, Name = typed.User, User = typed.User, Domain = typed.Domain, Protocol = Protocol.Rdp, Secret = secret };
+        // In one step, so that the new password is never saved while another host may still get it without a question.
+        Book.Change(i => i.WithTypedPassword(next, host.Id));
+        Window.SignIns.NewPassword(id);
+        Host = Book.Now.Hosts.First(h => h.Id == Host.Id);
+        return next;
     }
 
     private void Fail(string text)
@@ -206,6 +264,9 @@ internal sealed class RdpTab : Tab
     /// <summary>Whether Windows is asking something for this connection.</summary>
     public bool IsAsking { get; private set; }
 
+    /// <summary>The open question for a user name and a password, for the self-test.</summary>
+    public CredentialCard? Asking => _asking;
+
     /// <summary>For the self-test: what the made-up prompt of the connection said last.</summary>
     public SessionEvent? TestPrompt { get; private set; }
 
@@ -227,6 +288,7 @@ internal sealed class RdpTab : Tab
     public override void Close()
     {
         _turn++;
+        _asking?.Drop();
         (_wanted, _next) = (false, null);
         EndProcess();
     }

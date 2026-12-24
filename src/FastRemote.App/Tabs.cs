@@ -28,7 +28,7 @@ internal abstract class Tab
 
     protected MainWindow Window { get; }
     protected HostBook Book => Window.Book;
-    public Host Host { get; private set; }
+    public Host Host { get; protected set; }
     public Panel Content { get; } = new() { Background = Look.Desk };
     public TabState State { get; private set; }
     public string Detail { get; private set; } = "";
@@ -41,7 +41,7 @@ internal abstract class Tab
     {
         var now = Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) ?? Host;
         // A tab speaks one protocol, and so does an account.
-        if (now.Protocol != Host.Protocol) { Window.Close(this); Window.Open(now); return; }
+        if (now.Protocol != Host.Protocol) { Window.Close(this); Window.Open(now, byPerson: false); return; }
         Host = now;
         NothingSent = true;
         (_sent, _proving) = (null, false);
@@ -128,7 +128,8 @@ internal abstract class Tab
     protected async Task<(Account? Account, bool SavedPassword)?> Credentials()
     {
         var account = Book.Now.AccountOf(Host);
-        if (account?.Secret is null) return (account, false);
+        // A remote desktop takes no password without a user name, so there is nothing to ask about then.
+        if (account?.Secret is null || Host.Protocol == Protocol.Rdp && account.User.Length == 0) return (account, false);
         if (account.Refused || Window.SignIns.IsRefused(account.Id))
         {
             if (!await Window.EditAccount(account, "主機上次拒絕了這組密碼。為了避免帳號被鎖，請輸入新的密碼。")) return null;

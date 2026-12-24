@@ -93,6 +93,22 @@ public sealed record Inventory
 
     public string? AllowanceFor(Host host) => AccountOf(host) is { } account ? $"{host.Protocol} {host.Address.ToLowerInvariant()} {host.RealPort} {account.Id}" : null;
 
+    /// <summary>
+    /// Stores a password that was typed for one host, with its account, and allows that host. Nobody was asked about this
+    /// password for the other hosts of the account, so each of them asks before it is sent there.
+    /// </summary>
+    public Inventory WithTypedPassword(Account account, Guid host)
+    {
+        if (Hosts.All(h => h.Id != host)) return this;
+        var accounts = Accounts.Any(a => a.Id == account.Id) ? Accounts.Select(a => a.Id == account.Id ? account : a) : Accounts.Append(account);
+        var next = this with { Accounts = [.. accounts] };
+        // The host gets the account only when it does not have it already, by itself or by its group.
+        next = next with { Hosts = [.. next.Hosts.Select(h => h.Id == host && next.AccountOf(h)?.Id != account.Id ? h with { Account = account.Id } : h)] };
+        // Also what was allowed before for a host that has another account now, and could get this one back.
+        bool IsOfAccount(Host h) => next.AccountOf(h)?.Id == account.Id || h.Allowed?.EndsWith($" {account.Id}", StringComparison.Ordinal) == true;
+        return next with { Hosts = [.. next.Hosts.Select(h => h.Id == host ? h with { Allowed = next.AllowanceFor(h) } : IsOfAccount(h) ? h with { Allowed = null } : h)] };
+    }
+
     public Place PlaceOf(Host host) => GroupsOf(host).Select(g => g.Place).FirstOrDefault(p => p != Place.None);
 
     public string PathOf(Host host) => string.Join(" / ", GroupsOf(host).Select(g => g.Name).Reverse());

@@ -23,6 +23,8 @@ internal sealed class MainWindow : Window
     private readonly SearchWindow _search;
     private readonly List<Tab> _tabs = [];
     private bool _closing, _frameClicked;
+    // The tab that the person has just opened and done nothing since.
+    private Tab? _justOpened;
 
     public MainWindow(HostBook book)
     {
@@ -64,10 +66,13 @@ internal sealed class MainWindow : Window
         ShowBanner();
         ShowStatus();
         AddHandler(KeyDownEvent, Keys, RoutingStrategies.Tunnel);
+        AddHandler(KeyDownEvent, (_, _) => _justOpened = null, RoutingStrategies.Tunnel, handledEventsToo: true);
+        Deactivated += (_, _) => _justOpened = null;
         // A click on the frame takes the keyboard away from the remote screen, which is a window of another process.
         AddHandler(PointerPressedEvent, (_, _) =>
         {
             _frameClicked = true;
+            _justOpened = null;
             TakeKeyboardBack();
         }, RoutingStrategies.Tunnel);
         Activated += (_, _) =>
@@ -123,13 +128,23 @@ internal sealed class MainWindow : Window
     public Tab? TabOf(Host host) => _tabs.FirstOrDefault(t => t.Host.Id == host.Id);
 
     /// <summary>Goes to the open connection of this host, or opens one.</summary>
-    public void Open(Host host)
+    /// <param name="host">The host to go to.</param>
+    /// <param name="byPerson">False when the program opens it again by itself.</param>
+    public void Open(Host host, bool byPerson = true)
     {
         if (TabOf(host) is { } open) { Select(open); return; }
         var tab = Make(host);
         Add(tab);
+        // Opening a host is a deliberate act: what it asks right away may have the keyboard.
+        if (byPerson) _justOpened = tab;
         tab.Connect();
     }
+
+    /// <summary>
+    /// Whether a question inside a tab may take the keyboard: only that of the tab in front, when the person has just opened
+    /// it and has pressed nothing since, here or elsewhere.
+    /// </summary>
+    public bool MayAskForKeyboard(Tab tab) => _justOpened == tab && Current == tab && IsActive && !_search.IsVisible;
 
     private Tab Make(Host host) => host.Protocol switch
     {
@@ -151,6 +166,9 @@ internal sealed class MainWindow : Window
         var clock = Stopwatch.StartNew();
         var isSwitch = Current is not null && Current != tab && tab.State == TabState.Connected;
         Current = tab;
+        _justOpened = null;
+        // Away from a text box of another tab, which would get what is typed though it cannot be seen.
+        KeepToFrame();
         // Choosing a tab ends a search, and asks for that connection.
         if (_search.IsVisible) _search.Hide();
         if (OperatingSystem.IsWindows()) Keyboard.Release();

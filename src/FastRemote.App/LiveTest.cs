@@ -666,25 +666,82 @@ internal static partial class LiveTest
             window.Close(tab);
         }
 
-        // Without a saved account nothing connects, so the account window of Windows must never come.
+        // Without a saved password the program asks, in the tab. The account window of Windows must never come.
         async Task WithoutAccount()
         {
-            Host bare = desk with { Id = Guid.NewGuid(), Name = "沒有帳號", Account = null, Group = null };
-            window.Book.Change(i => i with { Hosts = [bare, .. i.Hosts] });
             var before = Native.Shown();
             var windows = false;
-            window.Open(window.Book.Now.Hosts.Single(h => h.Id == bare.Id));
-            var tab = (RdpTab)window.Current!;
-            var started = false;
-            for (var time = Stopwatch.StartNew(); time.Elapsed.TotalSeconds < 8; await Task.Delay(100))
+            var isWatching = true;
+            var watching = Watch();
+            async Task Watch()
             {
-                started |= tab.ProcessId != 0;
-                windows |= Native.Shown().Any(w => !before.Contains(w) && NameOf((int)Native.ProcessNumber(w)) == "CredentialUIBroker");
+                for (; isWatching; await Task.Delay(100))
+                    windows |= Native.Shown().Any(w => !before.Contains(w) && NameOf((int)Native.ProcessNumber(w)) == "CredentialUIBroker");
             }
-            Console.WriteLine($"fact a host without a saved account: {tab.State} {tab.Detail}, a connection process {(started ? "STARTED" : "never started")}, a window of CredentialUIBroker {(windows ? "APPEARED" : "never appeared")}");
+            bool IsFocusIn(RdpTab tab) => window.FocusManager?.GetFocusedElement() is Visual element && tab.Content.IsVisualAncestorOf(element);
+            RdpTab Open(string name)
+            {
+                Host bare = desk with { Id = Guid.NewGuid(), Name = name, Account = null, Group = null };
+                window.Book.Change(i => i with { Hosts = [bare, .. i.Hosts] });
+                window.Open(window.Book.Now.Hosts.Single(h => h.Id == bare.Id));
+                return (RdpTab)window.Current!;
+            }
+
+            window.Activate();
+            await Task.Delay(500);
+            var tab = Open("沒有帳號");
+            await Until(10, () => tab.Asking is not null, "A host without an account does not ask for one.");
+            await Task.Delay(1500);
+            var opened = IsFocusIn(tab) && tab.ProcessId == 0;
+            Console.WriteLine($"fact without a saved account: the program {(tab.Asking is null ? "did not ask" : "asked in the tab")}, the keyboard of a host just opened {(opened ? "was in the question" : "was not in the question")}");
+            Require(opened, "The question of a host just opened does not have the keyboard, or a connection was started before it.");
             await Stage("no-account");
-            Require(!windows && !started && tab.State == TabState.Ended, "A host without a saved account started to connect.");
             window.Close(tab);
+
+            tab = Open("在後面");
+            window.Select(remote);
+            await Until(10, () => tab.Asking is not null, "A tab behind does not ask.");
+            await Task.Delay(1000);
+            var quiet = !IsFocusIn(tab) && Keyboard.Owner() == remote.ProcessId;
+            window.Select(tab);
+            await Task.Delay(500);
+            quiet &= !IsFocusIn(tab);
+            Console.WriteLine($"fact the question of a tab behind {(quiet ? "took no keyboard, also not when its tab was chosen" : "TOOK the keyboard")}");
+            Require(quiet, "The question of a tab behind took the keyboard.");
+            window.Close(tab);
+
+            foreach (var (kind, name, secret) in new[]
+            {
+                ("a wrong password", user, "wrong" + Guid.NewGuid()),
+                ("an expired password", Environment.GetEnvironmentVariable("FASTREMOTE_TEST_EXPIRED_USER") ?? "", Environment.GetEnvironmentVariable("FASTREMOTE_TEST_EXPIRED_PASSWORD") ?? ""),
+                ("a disabled account", Environment.GetEnvironmentVariable("FASTREMOTE_TEST_DISABLED_USER") ?? "", Environment.GetEnvironmentVariable("FASTREMOTE_TEST_DISABLED_PASSWORD") ?? ""),
+            })
+            {
+                if (name.Length == 0) { Console.WriteLine($"fact NOT TESTED: {kind}, this computer has no such user"); continue; }
+                tab = Open(kind);
+                await Until(10, () => tab.Asking is not null, "A host without an account does not ask for one.");
+                var card = tab.Asking!;
+                (card.User.Text, card.Password.Text) = ($"{Environment.MachineName}\\{name}", secret);
+                await Stage("sign-ins-mark");
+                card.Connect.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Until(60, () => tab.State == TabState.Connected || tab.State == TabState.Ended && tab.Detail != "等待帳號密碼", "", required: false);
+                // Long enough for a second try that must not come.
+                await Task.Delay(4000);
+                Console.WriteLine($"fact {kind} typed into the question: {tab.State} {tab.Detail}, a window of CredentialUIBroker {(windows ? "APPEARED" : "never appeared")}");
+                Require(!windows, $"Windows asked in its own window after {kind}.");
+                Require(tab.State == TabState.Ended, $"The connection with {kind} did not end.");
+                if (kind == "a wrong password")
+                {
+                    await Stage("sign-ins-expect 1");
+                    Require(tab.Detail == "登入被拒絕", $"A wrong password ended with: {tab.Detail}.");
+                }
+                window.Close(tab);
+            }
+            isWatching = false;
+            await watching;
+            Console.WriteLine($"fact while the program asked, a window of CredentialUIBroker {(windows ? "APPEARED" : "never appeared")}");
+            Require(!windows, "Windows asked in its own window.");
+            window.Select(remote);
 
             static string NameOf(int process)
             {
