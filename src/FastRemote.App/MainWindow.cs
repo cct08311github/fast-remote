@@ -120,7 +120,7 @@ internal sealed partial class MainWindow : Window
         if (at < 0) return;
         tab.Changed -= ShowTabs;
         tab.Close();
-        SignIns.Over(tab);
+        SignIns.Over(tab, tab.NothingSent);
         _tabs.RemoveAt(at);
         _contents.Children.Remove(tab.Content);
         if (Current == tab)

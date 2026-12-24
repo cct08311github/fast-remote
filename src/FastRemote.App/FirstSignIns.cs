@@ -7,15 +7,21 @@ namespace FastRemote.App;
 /// </summary>
 internal sealed class FirstSignIns
 {
-    private readonly HashSet<Guid> _good = [], _refused = [];
-    private readonly Dictionary<Guid, (Tab Tab, TaskCompletionSource Over)> _first = [];
+    // A password can run out during the day, so it does not count as good for long.
+    private const long GoodFor = 15 * 60 * 1000;
+    private readonly Dictionary<Guid, long> _good = [];
+    private readonly HashSet<Guid> _refused = [];
+    private readonly Dictionary<Guid, (Tab Tab, TaskCompletionSource<bool> Over)> _first = [];
 
-    /// <summary>Null when this tab may go on. Otherwise something to wait for before asking again.</summary>
-    public Task? Before(Guid account, Tab tab)
+    /// <summary>
+    /// Null when this tab may go on. Otherwise something to wait for before asking again. It gives false when nobody knows
+    /// whether a server has seen the password.
+    /// </summary>
+    public Task<bool>? Before(Guid account, Tab tab)
     {
-        if (_good.Contains(account)) return null;
+        if (_good.TryGetValue(account, out var since) && Environment.TickCount64 - since < GoodFor) return null;
         if (_first.TryGetValue(account, out var first)) return first.Tab == tab ? null : first.Over.Task;
-        _first[account] = (tab, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        _first[account] = (tab, new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
         return null;
     }
 
@@ -24,7 +30,7 @@ internal sealed class FirstSignIns
 
     public void Worked(Guid account)
     {
-        _good.Add(account);
+        _good[account] = Environment.TickCount64;
         End(account);
     }
 
@@ -43,14 +49,14 @@ internal sealed class FirstSignIns
         End(account);
     }
 
-    /// <summary>The tab was closed or did not get as far as the password.</summary>
-    public void Over(Tab tab)
+    /// <summary>The tab ended without an answer about the password.</summary>
+    public void Over(Tab tab, bool nothingSent)
     {
-        foreach (var account in _first.Where(f => f.Value.Tab == tab).Select(f => f.Key).ToArray()) End(account);
+        foreach (var account in _first.Where(f => f.Value.Tab == tab).Select(f => f.Key).ToArray()) End(account, nothingSent);
     }
 
-    private void End(Guid account)
+    private void End(Guid account, bool goOn = true)
     {
-        if (_first.Remove(account, out var first)) first.Over.SetResult();
+        if (_first.Remove(account, out var first)) first.Over.SetResult(goOn);
     }
 }

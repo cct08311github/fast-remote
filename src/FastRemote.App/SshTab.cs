@@ -175,6 +175,7 @@ internal sealed class SshTab : Tab
         };
         if (failure.Problem == SshProblem.ServerChanged) ShowCard(title, text, Look.Button("主機已重灌，重新確認身分", Forget), Again());
         else ShowCard(title, text, Again());
+        NothingSent = failure.Problem is SshProblem.Unreachable or SshProblem.ServerNotAccepted or SshProblem.ServerChanged or SshProblem.NoCommonSecurity or SshProblem.KeyFile;
         if (_trial is not null) _trial.End = failure.Problem.ToString();
         Set(TabState.Ended, title);
     }

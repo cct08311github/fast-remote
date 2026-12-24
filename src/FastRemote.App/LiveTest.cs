@@ -29,7 +29,9 @@ internal static class LiveTest
         var (rdp, ssh, wrong) = (Make(Protocol.Rdp, Environment.MachineName, password), Make(Protocol.Ssh, "", password), Make(Protocol.Rdp, Environment.MachineName, "wrong" + Guid.NewGuid()));
         Host desk = new() { Id = Guid.NewGuid(), Name = "這台電腦", Address = address, Account = rdp.Id, Group = window.Book.Now.Groups[1].Id }, shell = desk with { Id = Guid.NewGuid(), Name = "這台電腦 SSH", Protocol = Protocol.Ssh, Account = ssh.Id },
             refused = desk with { Id = Guid.NewGuid(), Name = "密碼錯誤", Account = wrong.Id };
-        window.Book.Change(i => i with { Accounts = [.. i.Accounts, rdp, ssh, wrong], Hosts = [desk, shell, refused, .. i.Hosts] });
+        var twin = refused with { Id = Guid.NewGuid(), Name = "密碼錯誤 2" };
+        window.Book.Change(i => i with { Accounts = [.. i.Accounts, rdp, ssh, wrong], Hosts = [desk, shell, refused, twin, .. i.Hosts] });
+        window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == twin.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
 
         // The password only goes out after the person has seen where to.
         window.Open(desk);
@@ -87,7 +89,15 @@ internal static class LiveTest
 
         window.Open(refused);
         await Press("送出並連線");
-        await Until(30, () => window.Current!.State == TabState.Ended, "The wrong password is not reported.");
+        await Task.Delay(50);
+        var first = window.Current!;
+        window.Open(window.Book.Now.Hosts.Single(h => h.Id == twin.Id));
+        var second = window.Current!;
+        Require(second != first && second.Detail == "等待中", $"The second host with an unproven password does not wait: {second.Detail}.");
+        await Until(30, () => first.State == TabState.Ended && second.State == TabState.Ended, "The wrong password is not reported.");
+        Require(second.Detail == "沒有送出密碼", $"The second host ended with: {second.Detail}.");
+        window.Close(second);
+        window.Select(first);
         Require(window.Book.Now.Accounts.Single(a => a.Id == wrong.Id).Refused, "The refused password would be used again.");
         await Stage("wrong-password");
         window.Current!.Connect();

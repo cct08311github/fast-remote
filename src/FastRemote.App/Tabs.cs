@@ -14,6 +14,9 @@ internal abstract class Tab
 
     private Guid? _proving;
 
+    /// <summary>No server can have seen the password. A tab says so when it ends before that point.</summary>
+    public bool NothingSent { get; protected set; } = true;
+
     protected Tab(MainWindow window, Host host)
     {
         (Window, Host) = (window, host);
@@ -33,7 +36,11 @@ internal abstract class Tab
     /// <summary>Signs in, also a second time. Uses the host as it is in the list now.</summary>
     public void Connect()
     {
-        Host = Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) ?? Host;
+        var now = Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) ?? Host;
+        // A tab speaks one protocol, and so does an account.
+        if (now.Protocol != Host.Protocol) { Window.Close(this); Window.Open(now); return; }
+        Host = now;
+        NothingSent = true;
         ConnectNow();
     }
 
@@ -45,7 +52,7 @@ internal abstract class Tab
     {
         (State, Detail) = (state, detail);
         if (state == TabState.Connected && _proving is { } account) Window.SignIns.Worked(account);
-        if (state == TabState.Ended) Window.SignIns.Over(this);
+        if (state == TabState.Ended) Window.SignIns.Over(this, NothingSent);
         if (state != TabState.Connecting) _proving = null;
         Changed?.Invoke();
     }
@@ -115,8 +122,16 @@ internal abstract class Tab
         {
             ShowCard("等另一台先登入", $"「{Window.SignIns.NameOfFirst(account.Id)}」正在用同一組帳號登入。確認密碼正確後，這台會自動接著連線，避免密碼過期時連續失敗而鎖住帳號。", Look.Button("不等了，直接連線", () => skip.TrySetResult()));
             Set(TabState.Connecting, "等待中");
-            await Task.WhenAny(other, skip.Task);
+            var isSure = await Task.WhenAny(other, skip.Task) != other || await other;
             if (!isWanted()) return false;
+            // The list can have changed in the meantime. A corrected address must not get the password at the old one.
+            if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } host)
+            {
+                ShowCard("沒有送出密碼", "這台主機已經從清單刪除。");
+                Set(TabState.Ended, "已刪除");
+                return false;
+            }
+            if (Book.Now.AllowanceFor(host) != Book.Now.AllowanceFor(Host) || !Book.Now.MaySendPassword(host)) { Connect(); return false; }
             var now = Book.Now.AccountOf(Host);
             if (now?.Refused == true || Window.SignIns.IsRefused(account.Id))
             {
@@ -126,8 +141,16 @@ internal abstract class Tab
             }
             // The account was edited in the meantime.
             if (!ReferenceEquals(now, account)) { Connect(); return false; }
+            if (!isSure)
+            {
+                ShowCard("沒有送出密碼", $"另一台主機的登入沒有明確結果，不能確定帳號「{account.Name}」的密碼是否正確。為了避免連續失敗而鎖住帳號，這台沒有自動連線。", Again("連線"));
+                Set(TabState.Ended, "沒有送出密碼");
+                return false;
+            }
         }
-        _proving = account.Id;
+        // A sign-in with a key file says nothing about the password.
+        _proving = Host.KeyFile is null ? account.Id : null;
+        NothingSent = false;
         return true;
     }
 }

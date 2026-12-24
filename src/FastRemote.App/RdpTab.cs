@@ -55,7 +55,7 @@ internal sealed class RdpTab : Tab
             ShowScreen();
             Start();
         }
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception) { Fail(problem.Message); }
+        catch (Exception problem) when (problem is not OutOfMemoryException) { Fail(problem.Message); }
     }
 
     private void Fail(string text)
@@ -108,6 +108,8 @@ internal sealed class RdpTab : Tab
             case "shortcut": Window.Shortcut(report.Code, report.Extended != 0); break;
             case "disconnected":
                 EndProcess();
+                // These codes mean that there was no connection at all.
+                NothingSent = !_wasIn && report.Code is (260 or 520 or 264 or 516 or 1796);
                 var (title, text, wrongPassword) = RdpReasons.Explain(report.Code, report.Extended, _wasIn, _savedPassword);
                 if (wrongPassword && _savedPassword && _account is { } account) Window.Refuse(account);
                 _trial!.End = $"{report.Code}/{report.Extended}";
