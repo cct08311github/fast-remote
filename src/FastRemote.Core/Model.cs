@@ -53,7 +53,16 @@ public sealed record Account
     public Protocol Protocol { get; init; }
 }
 
-public sealed record KnownServer(string Host, int Port, string Kind, string Fingerprint);
+public sealed record KnownServer(string Host, int Port, string Kind, string Fingerprint)
+{
+    public bool IsAt(string host, int port) => Port == port && string.Equals(Host, host, StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>What the list says about the identity that a server showed.</summary>
+public enum ServerState { New, Known, Changed }
+
+/// <summary>What became of a sign-in with a saved password that waited for the person.</summary>
+public enum SavedSend { Go, Gone, StartAgain }
 
 /// <summary>Everything that is kept: the hosts, how they are grouped, the accounts and the SSH servers that were accepted.</summary>
 public sealed record Inventory
@@ -107,6 +116,38 @@ public sealed record Inventory
         // Also what was allowed before for a host that has another account now, and could get this one back.
         bool IsOfAccount(Host h) => next.AccountOf(h)?.Id == account.Id || h.Allowed?.EndsWith($" {account.Id}", StringComparison.Ordinal) == true;
         return next with { Hosts = [.. next.Hosts.Select(h => h.Id == host ? h with { Allowed = next.AllowanceFor(h) } : IsOfAccount(h) ? h with { Allowed = null } : h)] };
+    }
+
+    public ServerState StateOf(KnownServer server)
+    {
+        var there = Servers.Where(s => s.IsAt(server.Host, server.Port)).ToArray();
+        return there.Length == 0 ? ServerState.New : there.All(s => s.Kind == server.Kind && s.Fingerprint == server.Fingerprint) ? ServerState.Known : ServerState.Changed;
+    }
+
+    /// <summary>Adds an accepted server. One that is listed already, or that has another identity there, changes nothing.</summary>
+    public Inventory WithServer(KnownServer server) => StateOf(server) == ServerState.New ? this with { Servers = [.. Servers, server] } : this;
+
+    public Inventory WithoutServers(string host, int port) => this with { Servers = [.. Servers.Where(s => !s.IsAt(host, port))] };
+
+    /// <summary>The list has two identities for this address, and only the person can tell which is right.</summary>
+    public bool HasTwoServers(string host, int port) => Servers.Where(s => s.IsAt(host, port)).Select(s => (s.Kind, s.Fingerprint)).Distinct().Count() > 1;
+
+    /// <summary>One server that is listed twice becomes one. Two different identities both stay.</summary>
+    public Inventory WithoutRepeatedServers()
+    {
+        var once = Servers.DistinctBy(s => (s.Host.ToLowerInvariant(), s.Port, s.Kind, s.Fingerprint)).ToArray();
+        return once.Length == Servers.Count ? this : this with { Servers = once };
+    }
+
+    /// <summary>
+    /// Whether the saved password of <paramref name="account"/> may still go out for a host as it was when the attempt
+    /// began. A question can have been open for a long time.
+    /// </summary>
+    public SavedSend StillSend(Host then, Account account)
+    {
+        if (Hosts.FirstOrDefault(h => h.Id == then.Id) is not { } now) return SavedSend.Gone;
+        return now.Protocol == then.Protocol && now.Address == then.Address && now.RealPort == then.RealPort && AccountOf(now)?.Id == account.Id && MaySendPassword(now)
+            ? SavedSend.Go : SavedSend.StartAgain;
     }
 
     public Place PlaceOf(Host host) => GroupsOf(host).Select(g => g.Place).FirstOrDefault(p => p != Place.None);

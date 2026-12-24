@@ -89,6 +89,34 @@ internal abstract class Tab
         return false;
     }
 
+    /// <summary>
+    /// As <see cref="MayStillSend"/>, and the host is looked up again: it can have been changed while the person was asked
+    /// about the server or a key file. Only while nothing has been sent.
+    /// </summary>
+    protected bool MayStillSendHere(Account account)
+    {
+        switch (Book.Now.StillSend(Host, account))
+        {
+            case SavedSend.Gone:
+                SayDeleted();
+                return false;
+            case SavedSend.StartAgain:
+                // Other tabs must not wait for a turn that this attempt gives up.
+                Window.SignIns.Over(this, true);
+                Connect();
+                return false;
+            default:
+                return MayStillSend(account);
+        }
+    }
+
+    private void SayDeleted()
+    {
+        NothingSent = true;
+        ShowCard("沒有送出密碼", "這台主機已經從清單刪除。");
+        Set(TabState.Ended, "已刪除");
+    }
+
     private void SayRefused(Account account) => NotSent($"另一台主機剛拒絕了帳號「{account.Name}」的密碼，所以這台沒有嘗試。", Again("更新密碼並連線"));
 
     private void NotSent(string text, Button again)
@@ -133,6 +161,11 @@ internal abstract class Tab
         if (account.Refused || Window.SignIns.IsRefused(account.Id))
         {
             if (!await Window.EditAccount(account, "主機上次拒絕了這組密碼。為了避免帳號被鎖，請輸入新的密碼。")) return null;
+            // The host can have been changed or deleted while the window was open.
+            if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } host) return null;
+            // A tab speaks one protocol, so another one takes its place.
+            if (host.Protocol != Host.Protocol) { Connect(); return null; }
+            Host = host;
             return await Credentials();
         }
         if (Book.Now.MaySendPassword(Host)) return (account, true);
@@ -170,8 +203,7 @@ internal abstract class Tab
             // The list can have changed in the meantime. A corrected address must not get the password at the old one.
             if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } host)
             {
-                ShowCard("沒有送出密碼", "這台主機已經從清單刪除。");
-                Set(TabState.Ended, "已刪除");
+                SayDeleted();
                 return false;
             }
             // Nobody knows about this password. Neither the account dialog saved again nor an edited host sends it by itself.

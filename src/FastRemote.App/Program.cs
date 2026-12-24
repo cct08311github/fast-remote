@@ -25,11 +25,12 @@ internal static partial class Program
         if (OperatingSystem.IsWindows() && arguments is ["--selftest-ime", _, "--block-legacy-ime"]) ProcessHardening.BlockExtensionPoints();
 
         // The self-tests show made-up hosts, and neither read nor write the person's own.
-        var selfTest = arguments is ["--selftest" or "--selftest-ime", var folder, ..] ? Directory.CreateDirectory(folder).FullName : null;
+        var selfTest = arguments is ["--selftest" or "--selftest-ime" or "--selftest-silent", var folder, ..] ? Directory.CreateDirectory(folder).FullName : null;
         var forInput = arguments is ["--selftest-ime", ..];
+        var forSilence = arguments is ["--selftest-silent", ..];
         using var first = selfTest is null ? FirstInstance.Become() : null;
         if (selfTest is null && first is null) return 0;
-        return AppBuilder.Configure(() => new FastRemoteApp(selfTest, forInput, first))
+        return AppBuilder.Configure(() => new FastRemoteApp(selfTest, forInput, forSilence, first))
             .UsePlatformDetect()
             .With(WindowsDrawing())
             .StartWithClassicDesktopLifetime([], ShutdownMode.OnMainWindowClose);
@@ -74,7 +75,7 @@ internal sealed class FirstInstance : IDisposable
     }
 }
 
-internal sealed class FastRemoteApp(string? selfTest, bool forInput, FirstInstance? first) : Application
+internal sealed class FastRemoteApp(string? selfTest, bool forInput, bool forSilence, FirstInstance? first) : Application
 {
     private bool _telling;
     public MainWindow? Window { get; private set; }
@@ -109,7 +110,8 @@ internal sealed class FastRemoteApp(string? selfTest, bool forInput, FirstInstan
                 _ = Tell(window, "發生沒有預期的錯誤", $"剛才的動作沒有完成，其他連線不受影響。錯誤類型：{e.Exception.GetType().Name}");
             };
             desktop.MainWindow = Window = window;
-            if (selfTest is not null && !forInput) SelfTest.Run(window, selfTest, desktop);
+            if (forSilence && OperatingSystem.IsWindows()) SilentHostTest.Run(window, desktop);
+            else if (selfTest is not null && !forInput && !forSilence) SelfTest.Run(window, selfTest, desktop);
             else if (selfTest is not null && OperatingSystem.IsWindows()) ImeTest.Run(window, selfTest, desktop);
             else if (selfTest is not null) window.Opened += (_, _) => desktop.Shutdown(1);
         }

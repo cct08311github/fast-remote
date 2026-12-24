@@ -83,7 +83,8 @@ public sealed partial class Store(string folder, IProtection protection)
     private (Inventory, Trust)? Read(byte[]? bytes)
     {
         if (bytes is null || Parse(bytes) is not { } inventory) return null;
-        return IsOurs(bytes) ? (inventory, Trust.Intact) : (Doubt(inventory), Trust.Changed);
+        // The signature is checked on the bytes as they are. The next save writes the merged list.
+        return IsOurs(bytes) ? (inventory.WithoutRepeatedServers(), Trust.Intact) : (Doubt(inventory), Trust.Changed);
     }
 
     private bool IsOurs(byte[] bytes) => IsHeaded(bytes) && IsSigned(bytes.AsSpan(Start.Length, SignatureLength), bytes.AsSpan(HeadLength));

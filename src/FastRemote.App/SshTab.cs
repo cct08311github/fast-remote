@@ -96,6 +96,12 @@ internal sealed class SshTab : Tab
 
     private async Task SignIn(CancellationToken stop)
     {
+        if (Book.Now.HasTwoServers(Host.Address, Host.RealPort))
+        {
+            ShowCard("這台主機記下了兩個不同的身分", "清單裡同一個位址和連接埠有兩個不同的指紋，FastRemote 不會替您挑一個，所以沒有連線，也沒有送出帳號或密碼。請向主機管理員確認後清除舊紀錄，下次連線時重新核對指紋。", ForgetButton(), Again());
+            Set(TabState.Ended, "身分不明確");
+            return;
+        }
         var answer = await Credentials();
         stop.ThrowIfCancellationRequested();
         if (answer is not { } sign) { NotConnected("沒有送出任何帳號或密碼。"); return; }
@@ -140,9 +146,12 @@ internal sealed class SshTab : Tab
                 catch (SshFailure failure) when (failure.Problem == SshProblem.ServerNotAccepted && shown is not null)
                 {
                     stop.ThrowIfCancellationRequested();
-                    if (!await AcceptServer(shown)) { NotConnected("沒有接受這台主機的身分，也沒有送出密碼。"); return; }
+                    var state = await AcceptServer(shown);
+                    // Another identity was accepted for this address while the question was open.
+                    if (state == ServerState.Changed) throw new SshFailure(SshProblem.ServerChanged, "Another key is known for this address.");
+                    if (state == ServerState.New) { NotConnected("沒有接受這台主機的身分，也沒有送出密碼。"); return; }
                     stop.ThrowIfCancellationRequested();
-                    if (saved && !MayStillSend(account!)) return;
+                    if (saved && !MayStillSendHere(account!)) return;
                 }
                 catch (SshFailure failure) when (failure.Problem == SshProblem.KeyFileLocked)
                 {
@@ -150,7 +159,7 @@ internal sealed class SshTab : Tab
                     if (await PasswordWindow.Passphrase(Window, Host, again: passphrase is not null) is not { } typed) { NotConnected("金鑰檔沒有開啟。"); return; }
                     passphrase = typed;
                     stop.ThrowIfCancellationRequested();
-                    if (saved && !MayStillSend(account!)) return;
+                    if (saved && !MayStillSendHere(account!)) return;
                 }
                 catch (SshFailure failure) when (failure.Problem == SshProblem.WrongSignIn && saved)
                 {
@@ -162,15 +171,17 @@ internal sealed class SshTab : Tab
         finally { if (password is not null) System.Security.Cryptography.CryptographicOperations.ZeroMemory(password); }
     }
 
-    private async Task<bool> AcceptServer(HostKey key)
+    /// <summary>New when the server is not accepted.</summary>
+    private async Task<ServerState> AcceptServer(HostKey key)
     {
         var good = await Ask.Show(Window, "第一次連到這台主機", $"請和主機管理員核對指紋，確認沒有連到假的主機。之後指紋不同就會停止連線。", "指紋正確，連線", careful: true,
             more: Look.Column(6, Look.Text($"{key.Host}，連接埠 {key.Port}", Look.Quiet), Fingerprint(key)));
-        if (!good) return false;
+        if (!good) return ServerState.New;
         var server = new KnownServer(key.Host, key.Port, key.Kind, key.Fingerprint);
-        await Window.Change(() => Book.Change(i => i with { Servers = [.. i.Servers, server] }));
+        // Against the list as it is now: another tab can have accepted this address while the question was open.
+        await Window.Change(() => Book.Change(i => i.WithServer(server)));
         // One that could not be saved is not accepted: nothing is sent, and the question does not come round again and again.
-        return Book.Now.Servers.Contains(server);
+        return Book.Now.StateOf(server);
     }
 
     private static SelectableTextBlock Fingerprint(HostKey key) => new() { Text = $"{key.Kind}\nSHA256:{key.Fingerprint}", FontFamily = Look.Fixed, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
@@ -192,19 +203,21 @@ internal sealed class SshTab : Tab
             SshProblem.KeyFile => ("金鑰檔無法使用", "找不到金鑰檔，或格式不支援。"),
             _ => ("無法連線", failure.Message),
         };
-        if (failure.Problem == SshProblem.ServerChanged) ShowCard(title, text, Look.Button("主機已重灌，重新確認身分", Forget), Again());
+        if (failure.Problem == SshProblem.ServerChanged) ShowCard(title, text, ForgetButton(), Again());
         else ShowCard(title, text, Again());
         NothingSent = !failure.SignInBegan;
         if (_trial is not null) _trial.End = failure.Problem.ToString();
         Set(TabState.Ended, title);
     }
 
+    private Button ForgetButton() => Look.Button("主機已重灌，重新確認身分", Forget);
+
     private async void Forget()
     {
         if (!await Ask.Show(Window, "忘記這台主機原本的身分？", $"只有在管理員確認 {Host.Address} 已重灌或更換金鑰時才這樣做。下次連線會請您核對新的指紋。", "已向管理員確認", danger: true)) return;
         await Window.Change(() =>
         {
-            Book.Change(i => i with { Servers = [.. i.Servers.Where(s => !(string.Equals(s.Host, Host.Address, StringComparison.OrdinalIgnoreCase) && s.Port == Host.RealPort))] });
+            Book.Change(i => i.WithoutServers(Host.Address, Host.RealPort));
             Connect();
         });
     }

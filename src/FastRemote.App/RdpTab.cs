@@ -17,10 +17,14 @@ internal sealed class RdpTab : Tab
     private bool _savedPassword, _wanted, _wasIn, _mayType;
     private int _turn;
     private CredentialCard? _asking;
+    private ConnectLimit _limit = new();
+    private readonly DispatcherTimer _limitLook;
 
     public RdpTab(MainWindow window, Host host) : base(window, host)
     {
         Content.Children.Insert(0, _view);
+        _limitLook = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => CheckLimit());
+        _limitLook.Stop();
         _view.Made += () => { _view.AllowInput(_mayType); Start(); };
         _view.Sized += Place;
         _view.GotKeyboard += () =>
@@ -163,6 +167,8 @@ internal sealed class RdpTab : Tab
             mine = new RdpProcess(new SessionCommand("open") { Parent = _view.Window, Width = width, Height = height, Scale = Scale },
                 report => { if (ReferenceEquals(mine, _process)) Happened(report); });
             _process = mine;
+            _limit = new ConnectLimit();
+            _limitLook.Start();
             Keyboard.Expect();
             _trial!.ProcessId = mine.Id;
             mine.Send(new SessionCommand("connect") { Settings = settings });
@@ -193,8 +199,21 @@ internal sealed class RdpTab : Tab
             _process?.Send(new SessionCommand("move") { Width = width, Height = height, Scale = Scale });
     }
 
+    /// <summary>A connection that stays silent is ended by the program, because the control never does.</summary>
+    private void CheckLimit()
+    {
+        if (_process is not { } process || State == TabState.Connected) return;
+        if (!_limit.IsOver(Environment.TickCount64, () => Keyboard.ShowsPrompt(process.Id))) return;
+        EndProcess();
+        _account = null;
+        _trial!.End = "沒有回應";
+        ShowCard(ConnectLimit.Title, ConnectLimit.Text, Again());
+        Set(TabState.Ended, ConnectLimit.Title);
+    }
+
     private void Happened(SessionEvent report)
     {
+        _limit.Report(report.Kind);
         switch (report.Kind)
         {
             case "ready": Trial.RdpVersion = report.Text ?? ""; Place(); break;
@@ -243,6 +262,12 @@ internal sealed class RdpTab : Tab
                 _trial!.End = report.Kind;
                 Fail($"Windows 的遠端桌面元件回報錯誤（{report.Code}）。{report.Text}");
                 break;
+            case RdpProcess.Misbehaved:
+                EndProcess();
+                _trial!.End = "行為異常";
+                ShowCard("這條連線的行為不正常", "連線程序送出了不合規定或過多的訊息，FastRemote 已把它結束。其他連線不受影響。如果一再發生，請確認連到的主機是正確的。", Again());
+                Set(TabState.Ended, "行為異常");
+                break;
             case "ended":
                 EndProcess();
                 _trial!.End = "程序中止";
@@ -281,6 +306,7 @@ internal sealed class RdpTab : Tab
 
     private void EndProcess()
     {
+        _limitLook.Stop();
         if (_process is null) return;
         Keyboard.Forget(_process);
         _process.Dispose();

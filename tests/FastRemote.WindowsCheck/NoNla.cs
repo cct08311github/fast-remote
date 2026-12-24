@@ -36,7 +36,9 @@ internal static class NoNla
         }
         try
         {
-            for (var i = 1; i <= (isRequired ? 3 : 1); i++) Connect(i);
+            // Such a server answers and then the control stays silent, so only the program itself can end these.
+            if (isRequired) Silent();
+            else Connect(1);
         }
         catch (Exception problem) when (problem is not OutOfMemoryException)
         {
@@ -48,6 +50,41 @@ internal static class NoNla
         if (wrong.Count == 0) return 0;
         Console.WriteLine($"::error::{setting}: {string.Join(". ", wrong)}.");
         return 1;
+
+        void Silent()
+        {
+            var address = Dns.GetHostAddresses(host).First(a => a.AddressFamily == AddressFamily.InterNetwork);
+            // Three at once, each with its own made-up sign-in.
+            var turns = Enumerable.Range(1, 3).Select(i => (Turn: i, Name: "u" + Guid.NewGuid().ToString("N")[..7], Secret: "Made-up-" + Guid.NewGuid().ToString("N"), Relay: new Relay(address))).ToArray();
+            try
+            {
+                var since = DateTime.Now;
+                wrong.AddRange(SilentHosts.Run(program, results, [.. turns.Select(t => new SilentHosts.Target(host, t.Relay.Port, Environment.MachineName, t.Name, t.Secret))], Fact, out var appeared));
+                var sent = turns.Select(t => t.Relay.Stop()).ToArray();
+                // Windows writes its log a little later.
+                Thread.Sleep(4000);
+                foreach (var (t, (bytes, answered)) in turns.Zip(sent))
+                    Judge(t.Turn, since, t.Name, t.Secret, bytes, answered, appeared, "none");
+            }
+            finally
+            {
+                foreach (var t in turns) t.Relay.Dispose();
+            }
+        }
+
+        // What was sent and what the Security log says, the same for both ways of connecting.
+        (int Entries, int Failures) Judge(int turn, DateTime since, string name, string secret, byte[] sent, byte[] answered, bool asked, string dialogs)
+        {
+            var (entries, failures) = SignIns(since, name, line => Fact($"{turn}: {line}"));
+            var (hasName, hasSecret) = (Holds(sent, name), Holds(sent, secret));
+            Fact($"{turn}: {sent.Length} bytes to the server{First(sent)}, {answered.Length} from it{First(answered)}; the user name {(hasName ? "WAS" : "was not")} readable in what was sent, the password {(hasSecret ? "WAS" : "was not")}");
+            Fact($"{turn}: {entries} entries 4624 or 4625 for the made-up name; a window of CredentialUIBroker {(asked ? "APPEARED" : "never appeared")}; dialogs of the control: {dialogs}");
+            if (answered.Length == 0) Fact($"{turn}: the server answered NOTHING");
+            if (sent.Length == 0) throw new InvalidOperationException("Nothing was sent to the server, so nothing was measured.");
+            if (hasName || hasSecret) wrong.Add($"{turn}: the user name or the password was readable");
+            if (isRequired && entries > 0) wrong.Add($"{turn}: there was a sign-in attempt");
+            return (entries, failures);
+        }
 
         void Connect(int turn)
         {
@@ -75,19 +112,8 @@ internal static class NoNla
             var (sent, answered) = relay.Stop();
             // Windows writes its log a little later.
             Thread.Sleep(4000);
-            var (entries, failures) = SignIns(since, name, line => Fact($"{turn}: {line}"));
-            var (hasName, hasSecret) = (Holds(sent, name), Holds(sent, secret));
-            Fact($"{turn}: {sent.Length} bytes to the server{First(sent)}, {answered.Length} from it{First(answered)}; the user name {(hasName ? "WAS" : "was not")} readable in what was sent, the password {(hasSecret ? "WAS" : "was not")}");
-            Fact($"{turn}: {entries} entries 4624 or 4625 for the made-up name; a window of CredentialUIBroker {(result.Asked ? "APPEARED" : "never appeared")}; dialogs of the control: {(result.Dialogs.Length == 0 ? "none" : result.Dialogs)}");
-            if (answered.Length == 0) Fact($"{turn}: the server answered NOTHING");
-            if (sent.Length == 0) throw new InvalidOperationException("Nothing was sent to the server, so nothing was measured.");
-            if (hasName || hasSecret) wrong.Add($"{turn}: the user name or the password was readable");
+            var (_, failures) = Judge(turn, since, name, secret, sent, answered, result.Asked, result.Dialogs.Length == 0 ? "none" : result.Dialogs);
             if (isControl && failures == 0) throw new InvalidOperationException("The failed sign-in of the made-up user was not found in the Security log, so finding none says nothing.");
-            if (!isRequired) return;
-            if (result.End?.Kind != "disconnected") wrong.Add($"{turn}: the connection did not end by itself");
-            if (!result.IsGone) wrong.Add($"{turn}: the connection was not gone 5 s after closing");
-            if (result.Asked || result.PasswordField || result.Dialogs.Length > 0) wrong.Add($"{turn}: a window or a dialog appeared");
-            if (entries > 0) wrong.Add($"{turn}: there was a sign-in attempt");
         }
     }
 

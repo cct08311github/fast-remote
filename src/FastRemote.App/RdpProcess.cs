@@ -4,6 +4,7 @@ using System.Runtime.Versioning;
 using System.Text;
 using System.Threading.Channels;
 using Avalonia.Threading;
+using FastRemote.Core;
 using FastRemote.Rdp;
 
 namespace FastRemote.App;
@@ -13,6 +14,9 @@ namespace FastRemote.App;
 internal sealed partial class RdpProcess : IDisposable
 {
     private const int LongestReport = 64 * 1024;
+    /// <summary>The report, made here and never read from the process, that it was ended for what it sent.</summary>
+    public const string Misbehaved = "misbehaved";
+    private readonly ReportLimit _limit = new();
     private readonly Process _process;
     private readonly Channel<SessionCommand> _commands = Channel.CreateUnbounded<SessionCommand>(new UnboundedChannelOptions { SingleReader = true });
     private readonly Action<SessionEvent> _happened;
@@ -29,7 +33,7 @@ internal sealed partial class RdpProcess : IDisposable
     public int Id { get; }
 
     /// <param name="open">Where the window goes.</param>
-    /// <param name="happened">Called on the thread of the main window. The last report is always "ended".</param>
+    /// <param name="happened">Called on the thread of the main window. The last report is always "ended" or "misbehaved".</param>
     public RdpProcess(SessionCommand open, Action<SessionEvent> happened)
     {
         _happened = happened;
@@ -63,18 +67,34 @@ internal sealed partial class RdpProcess : IDisposable
 
     private void ReadReports()
     {
+        var last = "ended";
         try
         {
             while (ReadLine(_process.StandardOutput) is { } line)
             {
-                if (ProtocolJson.ReadEvent(line) is not { } report) continue;
-                Interlocked.Exchange(ref Unanswered, 0);
-                if (report.Kind != "pong") Dispatcher.UIThread.Post(() => Tell(report));
+                if (!_limit.Came(Environment.TickCount64) || ProtocolJson.ReadEvent(line) is not { } report || !ReportLimit.IsKnown(report.Kind)) throw new InvalidDataException();
+                // Only the answer to a question says that the process still answers. Others could be sent without end.
+                if (report.Kind == "pong")
+                {
+                    Interlocked.Exchange(ref Unanswered, 0);
+                    continue;
+                }
+                if (!_limit.MayWait()) throw new InvalidDataException();
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _limit.Taken();
+                    Tell(report);
+                });
             }
         }
-        catch (Exception problem) when (problem is IOException or System.Text.Json.JsonException or InvalidDataException or ObjectDisposedException or InvalidOperationException) { Kill(); }
+        catch (Exception problem) when (problem is System.Text.Json.JsonException or InvalidDataException)
+        {
+            last = Misbehaved;
+            Kill();
+        }
+        catch (Exception problem) when (problem is IOException or ObjectDisposedException or InvalidOperationException) { Kill(); }
         Watchdog.Forget(this);
-        Dispatcher.UIThread.Post(() => Tell(new SessionEvent("ended")));
+        Dispatcher.UIThread.Post(() => Tell(new SessionEvent(last)));
     }
 
     /// <summary>A session that a server has taken over could send a line without an end.</summary>
@@ -149,7 +169,9 @@ internal sealed partial class RdpProcess : IDisposable
 [SupportedOSPlatform("windows")]
 internal static class Watchdog
 {
-    private const int Step = 250, StopsAfter = 8;
+    // No more questions go out while this many have no answer. A process that was busy then answers them all at once,
+    // and that must stay well under what it may send.
+    private const int Step = 250, StopsAfter = 8, MostAsked = 40;
     private static readonly List<RdpProcess> Watched = [];
     private static long _lastBeat;
     private static int _beatWaiting;
@@ -197,8 +219,8 @@ internal static class Watchdog
             foreach (var process in all)
             {
                 // One that is still starting has not asked for anything yet.
-                process.Send("ping");
                 var silent = Interlocked.Increment(ref process.Unanswered);
+                if (silent <= MostAsked) process.Send("ping");
                 if (still < StopsAfter || silent < StopsAfter) continue;
                 Trial.Released++;
                 process.Kill();

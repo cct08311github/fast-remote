@@ -9,4 +9,8 @@
     <ProjectReference Include="../../src/FastRemote.Core/FastRemote.Core.csproj" />
     <ProjectReference Include="../../src/FastRemote.Terminal/FastRemote.Terminal.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The accepted SSH servers need no SSH library, so this one file is enough and the tests bring no packages of it. -->
+    <Compile Include="../../src/FastRemote.Ssh/HostKeys.cs" />
+  </ItemGroup>
 </Project>

@@ -404,7 +404,7 @@ public sealed class ReviewTests : IDisposable
     [Fact]
     public void AnUnknownCodeBeforeTheSignInSaysThatNlaIsNeeded()
     {
-        const string sentence = "如果這台主機沒有開啟網路層級驗證（NLA），FastRemote 也會無法連線，這是為了不讓密碼送到無法確認的主機。";
+        const string sentence = "如果這台主機不支援網路層級驗證（NLA），FastRemote 也會無法連線，這是為了不讓密碼送到無法確認的主機。";
         Assert.EndsWith(sentence, RdpReasons.Explain(99999, 0, wasIn: false, saved: true).Text);
         Assert.DoesNotContain(sentence, RdpReasons.Explain(99999, 0, wasIn: true, saved: true).Text);
         // A code with a known meaning says only that.

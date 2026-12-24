@@ -26,5 +26,5 @@ public static class RdpReasons
         _ => (wasIn ? "連線中斷" : "無法連線", $"Windows 回報的代碼是 {code}／{extended}。" + (wasIn ? "" : WithoutNla), false),
     };
 
-    private const string WithoutNla = "如果這台主機沒有開啟網路層級驗證（NLA），FastRemote 也會無法連線，這是為了不讓密碼送到無法確認的主機。";
+    private const string WithoutNla = "如果這台主機不支援網路層級驗證（NLA），FastRemote 也會無法連線，這是為了不讓密碼送到無法確認的主機。";
 }

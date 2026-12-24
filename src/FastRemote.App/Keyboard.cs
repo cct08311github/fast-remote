@@ -205,6 +205,26 @@ internal static unsafe partial class Keyboard
         return GetGUIThreadInfo(0, &info) != 0 ? info.Focus : 0;
     }
 
+    /// <summary>
+    /// Whether the person can see something to answer for this connection: a window of its own, like a certificate warning,
+    /// or the window in which Windows asks for a sign-in, which belongs to another process.
+    /// </summary>
+    public static bool ShowsPrompt(int process)
+    {
+        var brokers = System.Diagnostics.Process.GetProcessesByName("CredentialUIBroker");
+        var asking = brokers.Select(b => b.Id).ToHashSet();
+        foreach (var broker in brokers) broker.Dispose();
+        var name = stackalloc char[100];
+        for (var window = FindWindowExW(0, 0, 0, 0); window != 0; window = FindWindowExW(0, window, 0, 0))
+        {
+            if (IsWindowVisible(window) == 0) continue;
+            var owner = ProcessOf(window);
+            if (asking.Contains(owner)) return true;
+            if (owner == process && PromptRule.IsPrompt((nuint)GetClassLongPtrW(window, ClassStyle), new string(name, 0, GetClassNameW(window, name, 100)), hasKeyboard: false)) return true;
+        }
+        return false;
+    }
+
     private static int ProcessOf(nint window)
     {
         uint process = 0;
@@ -640,6 +660,7 @@ internal static unsafe partial class Keyboard
     [LibraryImport("user32")] private static partial nint GetWindowLongPtrW(nint window, int which);
     [LibraryImport("user32")] private static partial int GetWindowRect(nint window, int* area);
     [LibraryImport("user32")] private static partial int GetClassNameW(nint window, char* name, int size);
+    [LibraryImport("user32")] private static partial nint FindWindowExW(nint parent, nint after, nint windowClass, nint title);
     [LibraryImport("user32")] private static partial int EnumWindows(delegate* unmanaged[Stdcall]<nint, nint, int> each, nint value);
     [LibraryImport("user32")] private static partial int GetGUIThreadInfo(uint thread, GuiInfo* info);
     [LibraryImport("user32")] private static partial uint GetWindowThreadProcessId(nint window, uint* process);

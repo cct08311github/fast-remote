@@ -6,15 +6,24 @@ namespace FastRemote.Ssh;
 public sealed record HostKey(string Host, int Port, string Kind, string Fingerprint);
 
 /// <summary>The servers that the person has accepted. Another key at the same address is never accepted here.</summary>
-public sealed class HostKeys(IEnumerable<HostKey> known)
+public sealed class HostKeys
 {
-    private readonly ConcurrentDictionary<string, HostKey> _known = new(known.Select(k => KeyValuePair.Create(Address(k), k)));
+    // Null for an address that the list has two different keys for. Neither is picked, so whatever it shows is refused.
+    private readonly ConcurrentDictionary<string, HostKey?> _known = new();
 
-    public IReadOnlyCollection<HostKey> All => [.. _known.Values];
+    public HostKeys(IEnumerable<HostKey> known)
+    {
+        // A list can hold one server twice, which must not stop the others.
+        foreach (var key in known) _known.AddOrUpdate(Address(key), key, (_, first) => first is not null && IsSame(first, key) ? first : null);
+    }
+
+    public IReadOnlyCollection<HostKey> All => [.. _known.Values.OfType<HostKey>()];
 
     public KeyCheck Check(HostKey shown) =>
         !_known.TryGetValue(Address(shown), out var known) ? KeyCheck.New
-        : known.Kind == shown.Kind && known.Fingerprint == shown.Fingerprint ? KeyCheck.Known : KeyCheck.Changed;
+        : known is not null && IsSame(known, shown) ? KeyCheck.Known : KeyCheck.Changed;
+
+    private static bool IsSame(HostKey one, HostKey other) => one.Kind == other.Kind && one.Fingerprint == other.Fingerprint;
 
     /// <summary>The key that belongs to this address, or null when nobody has accepted one yet.</summary>
     public HostKey? Find(string host, int port) => _known.GetValueOrDefault(Address(new HostKey(host, port, "", "")));
