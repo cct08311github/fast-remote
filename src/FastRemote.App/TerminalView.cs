@@ -7,6 +7,7 @@ using Avalonia.Input.TextInput;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using Avalonia.Threading;
+using FastRemote.Core;
 using FastRemote.Terminal;
 using TextScreen = FastRemote.Terminal.Screen;
 
@@ -34,6 +35,8 @@ internal sealed class TerminalView : Control
     private bool _selecting;
     private readonly object _gate = new();
     private int _waiting, _drawWaiting, _pressed = -1;
+    // When the last drawing began and how long it took. Only the thread of the window uses these.
+    private TimeSpan _drawBegan = -DrawPace.Longest, _drawTook;
     private string _composing = "";
 
     public TextScreen Text { get; }
@@ -100,14 +103,28 @@ internal sealed class TerminalView : Control
     public void Redraw()
     {
         if (Interlocked.Exchange(ref _drawWaiting, 1) != 0) return;
-        Dispatcher.UIThread.Post(() =>
-        {
-            Interlocked.Exchange(ref _drawWaiting, 0);
-            Scrolled?.Invoke();
-            _input.Moved();
-            InvalidateVisual();
-        }, DispatcherPriority.Render);
+        Dispatcher.UIThread.Post(DrawWhenDue, DispatcherPriority.Render);
     }
+
+    /// <summary>Until then every further call of <see cref="Redraw"/> is part of this one, so the last state is drawn.</summary>
+    private void DrawWhenDue()
+    {
+        var now = Now;
+        var wait = DrawPace.Next(_drawBegan, _drawTook) - now;
+        if (wait > TimeSpan.Zero)
+        {
+            DispatcherTimer.RunOnce(DrawWhenDue, wait, DispatcherPriority.Render);
+            return;
+        }
+        // Also here, because the drawing itself comes later and the next call must not get in before it.
+        _drawBegan = now;
+        Interlocked.Exchange(ref _drawWaiting, 0);
+        Scrolled?.Invoke();
+        _input.Moved();
+        InvalidateVisual();
+    }
+
+    private static TimeSpan Now => System.Diagnostics.Stopwatch.GetElapsedTime(0);
 
     public void ScrollTo(int back)
     {
@@ -137,6 +154,7 @@ internal sealed class TerminalView : Control
 
     public override void Render(DrawingContext context)
     {
+        _drawBegan = Now;
         context.FillRectangle(Paper, new Rect(Bounds.Size));
         using var _ = context.PushTransform(Matrix.CreateTranslation(6, 4));
         using (Enter())
@@ -146,6 +164,7 @@ internal sealed class TerminalView : Control
             DrawSelection(context, back);
             if (back == 0) DrawCursor(context);
         }
+        _drawTook = Now - _drawBegan;
     }
 
     private void DrawLine(DrawingContext context, ReadOnlySpan<Cell> cells, int y)
