@@ -50,6 +50,27 @@ internal static unsafe partial class Ime
             }
         }
         var works = Plain("before");
+        // The setting of Microsoft "Configure Traditional Chinese IME version", 1 is the previous version. ctfmon is
+        // started again, so that it reads the setting.
+        void Version(string change, string what)
+        {
+            using var reg = Process.Start("reg", change);
+            reg.WaitForExit();
+            foreach (var old in Process.GetProcessesByName("ctfmon")) try { old.Kill(); } catch (Exception problem) { Fact($"ctfmon could not be ended: {problem.Message}"); }
+            Thread.Sleep(1000);
+            if (Process.GetProcessesByName("ctfmon").Length == 0) Process.Start(Path.Combine(Environment.SystemDirectory, "ctfmon.exe"));
+            Thread.Sleep(3000);
+            Fact($"set to the {what} version of Microsoft Bopomofo, reg.exe ended with {reg.ExitCode}");
+        }
+        const string setting = @"HKCU\Software\Policies\Microsoft\InputMethod\Settings\CHT /v ConfigureImeVersion /f";
+        var previous = false;
+        if (!works)
+        {
+            Version($"add {setting} /t REG_DWORD /d 1", "previous");
+            previous = works = Plain("before-previous-version");
+            // Of no help, so the runs are with the version that Windows starts with.
+            if (!works) Version($"delete {setting}", "default");
+        }
 
         try
         {
@@ -113,6 +134,7 @@ internal static unsafe partial class Ime
             AllOk(1) && AllOk(3) ? "CAUSE NOT REPRODUCED, Chinese arrives with and without extension points blocked" :
             AllWithout(1) && AllWithout(3) ? "CAUSE CONFIRMED FOR THIS INPUT METHOD, Chinese arrives as the program is, and with extension points blocked the keys arrive as plain characters" :
             $"INCONCLUSIVE, blocked runs without the mark of a missing input method, for example {Unclear()}";
+        if (previous) conclusion = $"{conclusion} (with the previous version of Microsoft Bopomofo only)";
         facts.Add($"CONCLUSION: {conclusion}");
         File.WriteAllLines($"{results}/facts.txt", facts);
         Console.WriteLine(failed.Count == 0 ? "Nothing failed." : $"{failed.Count} failed:\n  {string.Join("\n  ", failed)}");
@@ -198,17 +220,17 @@ internal static unsafe partial class Ime
 
     private static void Type(string picture)
     {
-        foreach (var key in Keys) Tap(key);
+        foreach (var key in Keys) Tap(key, scanOnly: scanOnly);
         Thread.Sleep(600);
         // Before Enter, so that the picture shows what the input method shows.
         Screen.Save(Screen.Take(0, 0, 1024, 768), picture);
-        Tap(0x0D);
+        Tap(0x0D, scanOnly: scanOnly);
     }
 
     /// <summary>One key as a keyboard sends it, with its scan code.</summary>
-    private static void Tap(byte key, bool down = false, bool up = false)
+    private static void Tap(byte key, bool down = false, bool up = false, bool scanOnly = false)
     {
-        var input = new Input { Type = 1, Key = key, Scan = (ushort)MapVirtualKeyW(key, 0) };
+        var input = new Input { Type = 1, Key = scanOnly ? (ushort)0 : key, Scan = (ushort)MapVirtualKeyW(key, 0), Flags = scanOnly ? 0x8u : 0u };
         if (!up)
         {
             Send(input);
@@ -216,7 +238,7 @@ internal static unsafe partial class Ime
         }
         if (!down)
         {
-            input.Flags = 2;
+            input.Flags |= 2;
             Send(input);
             Thread.Sleep(80);
         }
@@ -236,12 +258,17 @@ internal static unsafe partial class Ime
         if (SendInput(1, &input, sizeof(Input)) != 1) throw new InvalidOperationException($"SendInput refused, error {Marshal.GetLastPInvokeError()}.");
     }
 
+    /// <summary>The way the keys are sent: with the virtual key, or with the scan code alone.</summary>
+    private static bool scanOnly;
+
     /// <summary>A window that is nothing but the edit box of Windows.</summary>
     private static bool PlainBox(nint layout, string results, string when, Action<string> fact)
     {
         nint box = 0;
         var thread = 0u;
         using var open = new ManualResetEventSlim();
+        using var done = new ManualResetEventSlim();
+        Action? job = null;
         var runner = new Thread(() =>
         {
             thread = GetCurrentThreadId();
@@ -250,6 +277,13 @@ internal static unsafe partial class Ime
             Message message;
             while (GetMessageW(&message, 0, 0, 0) > 0)
             {
+                if (message.Window == 0 && message.Id == 0x8000)
+                {
+                    try { job!(); }
+                    catch (Exception problem) { fact($"plain edit box: {problem.Message}"); }
+                    done.Set();
+                    continue;
+                }
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
@@ -257,27 +291,69 @@ internal static unsafe partial class Ime
         runner.SetApartmentState(ApartmentState.STA);
         runner.Start();
         open.Wait();
+
+        // The input method can only be asked on the thread of the window.
+        void OnBox(Action work)
+        {
+            job = work;
+            done.Reset();
+            PostThreadMessageW(thread, 0x8000, 0, 0);
+            if (!done.Wait(15_000)) throw new InvalidOperationException("The thread of the edit box does not answer.");
+        }
+        void State(string moment, bool activate) => OnBox(() =>
+        {
+            fact($"plain edit box {moment}: {Profile(activate)}");
+            var layoutNow = GetKeyboardLayout(0);
+            var context = ImmGetContext(box);
+            uint conversion = 0, sentence = 0;
+            var isOpen = context != 0 && ImmGetOpenStatus(context) != 0;
+            if (context != 0) ImmGetConversionStatus(context, &conversion, &sentence);
+            fact($"plain edit box {moment}: layout 0x{layoutNow:X}, ImmIsIME {ImmIsIME(layoutNow) != 0}, context {context != 0}, open {isOpen}, conversion 0x{conversion:X}");
+            // Closed, it would let the keys through as letters.
+            if (activate && context != 0 && !isOpen) fact($"plain edit box {moment}: opened the input method, {ImmSetOpenStatus(context, 1) != 0}");
+            if (context != 0) ImmReleaseContext(box, context);
+        });
+
         try
         {
             var (x, y) = MainWindow.Corner(box);
             Click(x + 50, y + 50);
             Thread.Sleep(500);
             Use(box, layout);
-            for (var attempt = 0; attempt < 2; attempt++)
+            State($"{when} the runs, as found", activate: false);
+            State($"{when} the runs, after ActivateProfile", activate: true);
+            foreach (var name in new[] { "ctfmon", "TextInputHost", "ChtIME" })
             {
-                if (attempt == 1) Tap(0x10);
+                var found = Process.GetProcessesByName(name);
+                fact($"process {name}: {(found.Length == 0 ? "not running" : $"session {string.Join(' ', found.Select(process => process.SessionId))}")}, own session {Process.GetCurrentProcess().SessionId}");
+            }
+            var shifted = false;
+            // Keys with virtual key and scan code, then with the scan code alone, each before and after Shift.
+            for (var attempt = 0; attempt < 4; attempt++)
+            {
+                if (attempt % 2 == 1)
+                {
+                    Tap(0x10);
+                    shifted = !shifted;
+                }
+                scanOnly = attempt >= 2;
                 fixed (char* nothing = "") SetWindowTextW(box, nothing);
                 Thread.Sleep(300);
                 Type($"{results}/plain-{when}-{attempt + 1}.png");
                 Thread.Sleep(700);
                 var text = stackalloc char[100];
                 var got = new string(text, 0, (int)SendMessageW(box, 0x0D, 100, (nint)text));
-                fact($"plain edit box {when} the runs, try {attempt + 1}{(attempt == 1 ? " after Shift" : "")}: got {string.Join(' ', got.Select(c => $"U+{(int)c:X4}"))}, has the keyboard {MainWindow.Focus().Window == box}");
+                fact($"plain edit box {when} the runs, try {attempt + 1}, {(scanOnly ? "scan codes only" : "virtual keys")}, {(shifted ? "after Shift" : "without Shift")}: got {string.Join(' ', got.Select(c => $"U+{(int)c:X4}"))}, has the keyboard {MainWindow.Focus().Window == box}");
                 if (got != Expected) continue;
-                if (attempt == 1) Tap(0x10);
+                if (shifted) Tap(0x10);
                 return true;
             }
-            Tap(0x10);
+            scanOnly = false;
+            if (shifted) Tap(0x10);
+            State($"{when} the runs, after the keys", activate: false);
+            foreach (ProcessModule module in Process.GetCurrentProcess().Modules)
+                if (module.ModuleName.StartsWith("IMT", StringComparison.OrdinalIgnoreCase) || module.ModuleName.Contains("ime", StringComparison.OrdinalIgnoreCase))
+                    fact($"plain edit box, library {module.FileName}");
             return false;
         }
         finally
@@ -285,6 +361,36 @@ internal static unsafe partial class Ime
             PostThreadMessageW(thread, 0x12, 0, 0);
             runner.Join(5000);
         }
+    }
+
+    /// <summary>
+    /// The profile that the Text Services Framework has active for the keyboard. With <paramref name="activate"/>, Microsoft
+    /// Bopomofo is first made the active one for the session. The numbers are those of msctf.h.
+    /// </summary>
+    private static string Profile(bool activate)
+    {
+        var managerClass = new Guid("33C53A50-F456-4884-B049-85FD643ECFED");
+        var managerInterface = new Guid("71C6E74C-0F28-11D8-A82A-00065B84435C");
+        void* manager;
+        var answer = CoCreateInstance(&managerClass, 0, 1, &managerInterface, &manager);
+        if (answer < 0) return $"no manager of profiles, 0x{answer:X8}";
+        var table = *(void***)manager;
+        var said = "";
+        if (activate)
+        {
+            var service = new Guid("B115690A-EA02-48D5-A231-E3578D2FDF80");
+            var profile = new Guid("B2F9C502-1742-11D4-9790-0080C882687E");
+            // ActivateProfile: a text service, for the session, enabled, whatever the language is now.
+            answer = ((delegate* unmanaged<void*, uint, ushort, Guid*, Guid*, nint, uint, int>)table[3])(manager, 1, 0x0404, &service, &profile, 0, 0x20000000 | 0x1 | 0x4);
+            said = $"ActivateProfile 0x{answer:X8}, ";
+        }
+        // GetActiveProfile of GUID_TFCAT_TIP_KEYBOARD, into a TF_INPUTPROCESSORPROFILE of 88 bytes.
+        var keyboard = new Guid("34745C63-B2F0-4784-8B67-5E12C8701A31");
+        var active = stackalloc byte[88];
+        new Span<byte>(active, 88).Clear();
+        answer = ((delegate* unmanaged<void*, Guid*, byte*, int>)table[10])(manager, &keyboard, active);
+        ((delegate* unmanaged<void*, uint>)table[2])(manager);
+        return $"{said}active profile 0x{answer:X8}: type {*(uint*)active}, language 0x{*(ushort*)(active + 4):X4}, service {*(Guid*)(active + 8):B}, profile {*(Guid*)(active + 24):B}";
     }
 
     /// <summary>INPUT of Windows on 64 bits: 40 bytes, with the keyboard and the mouse in the same place.</summary>
@@ -307,6 +413,14 @@ internal static unsafe partial class Ime
         public int X, Y;
     }
 
+    [LibraryImport("ole32")] private static partial int CoCreateInstance(Guid* classId, nint outer, uint context, Guid* interfaceId, void** result);
+    [LibraryImport("user32")] private static partial nint GetKeyboardLayout(uint thread);
+    [LibraryImport("imm32")] private static partial int ImmIsIME(nint layout);
+    [LibraryImport("imm32")] private static partial nint ImmGetContext(nint window);
+    [LibraryImport("imm32")] private static partial int ImmReleaseContext(nint window, nint context);
+    [LibraryImport("imm32")] private static partial int ImmGetOpenStatus(nint context);
+    [LibraryImport("imm32")] private static partial int ImmSetOpenStatus(nint context, int open);
+    [LibraryImport("imm32")] private static partial int ImmGetConversionStatus(nint context, uint* conversion, uint* sentence);
     [LibraryImport("user32")] private static partial nint LoadKeyboardLayoutW(char* id, uint flags);
     [LibraryImport("user32")] private static partial int SystemParametersInfoW(uint action, uint number, void* value, uint flags);
     [LibraryImport("imm32")] private static partial nint ImmInstallIMEW(char* file, char* text);

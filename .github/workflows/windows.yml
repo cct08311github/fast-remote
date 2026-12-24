@@ -70,7 +70,7 @@ jobs:
   # Typing Chinese with an input method. A job of its own, so that the others do not get slower.
   ime:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

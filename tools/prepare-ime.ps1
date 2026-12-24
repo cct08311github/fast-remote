@@ -14,23 +14,51 @@ function Get-Bopomofo {
     if ($file -and (Test-Path -LiteralPath $file)) { $file }
 }
 
+# The files of the input method and its dictionaries: how many there are and how large they are.
+function Show-Files {
+    foreach ($folder in "$env:windir\System32\IME\IMETC", "$env:windir\IME\IMETC", "$env:windir\System32\InputMethod\CHT", "$env:windir\InputMethod\CHT") {
+        $files = @(Get-ChildItem -LiteralPath $folder -File -Recurse -ErrorAction SilentlyContinue)
+        "  $folder : $($files.Count) files, $([long]($files | Measure-Object Length -Sum).Sum) bytes"
+    }
+}
+
 "Windows: $([Environment]::OSVersion.Version), $((Get-CimInstance Win32_OperatingSystem).Caption)"
 "PowerShell $($PSVersionTable.PSVersion), session $((Get-Process -Id $PID).SessionId), user $env:USERNAME"
 "Bopomofo library before: $(Get-Bopomofo)"
 "CHT folder: $(Test-Path "$env:windir\System32\InputMethod\CHT")"
+Show-Files
 "Legacy .ime files in System32: $((Get-ChildItem "$env:windir\System32\*.ime" -ErrorAction SilentlyContinue).Name -join ', ')"
 
-if (-not (Get-Bopomofo) -or -not (Test-Path "$env:windir\System32\InputMethod\CHT")) {
-    'Installing the basic language feature for zh-TW, at most 10 minutes'
-    $job = Start-Job { Add-WindowsCapability -Online -Name 'Language.Basic~~~zh-TW~0.0.1.0' }
-    if (Wait-Job $job -Timeout 600) {
+# Without this service ctfmon cannot start the input methods, says Microsoft. TabletInputService is its older name.
+$services = @(Get-Service TextInputManagementService, TabletInputService -ErrorAction SilentlyContinue)
+if (-not $services) { 'Text Input Management Service: not on this computer' }
+foreach ($service in $services) {
+    "Service $($service.Name) before: $($service.Status), $($service.StartType)"
+    try {
+        if ($service.StartType -eq 'Disabled') { Set-Service $service.Name -StartupType Manual }
+        if ($service.Status -ne 'Running') { Start-Service $service.Name }
+    } catch { "The service could not be started: $_" }
+    $after = Get-Service $service.Name
+    "Service $($after.Name) after: $($after.Status), $($after.StartType)"
+}
+
+# The library can be there without the language feature that belongs to it, so the feature itself is asked.
+foreach ($feature in 'Language.Basic~~~zh-TW~0.0.1.0', 'Language.Fonts.Hant~~~und-HANT~0.0.1.0') {
+    try { $state = (Get-WindowsCapability -Online -Name $feature).State } catch { $state = "unknown: $_" }
+    "Feature $feature before: $state"
+    if ("$state" -eq 'Installed') { continue }
+    "Installing $feature, at most 8 minutes"
+    $job = Start-Job { param($name) Add-WindowsCapability -Online -Name $name } -ArgumentList $feature
+    if (Wait-Job $job -Timeout 480) {
         try { Receive-Job $job | Out-String } catch { "The installation failed: $_" }
     } else {
         'The installation did not finish in time.'
         Stop-Job $job
     }
-    "Bopomofo library after: $(Get-Bopomofo)"
+    try { "Feature $feature after: $((Get-WindowsCapability -Online -Name $feature).State)" } catch { "No state of the feature: $_" }
 }
+"Bopomofo library after: $(Get-Bopomofo)"
+Show-Files
 
 try {
     # Added to the languages that are there, so that the others stay.
@@ -43,7 +71,12 @@ try {
     Set-WinDefaultInputMethodOverride $tip
 } catch { "The language list could not be changed: $_" }
 
-if (-not (Get-Process ctfmon -ErrorAction SilentlyContinue)) { Start-Process "$env:windir\System32\ctfmon.exe"; Start-Sleep 3 }
+# Started again, so that it sees what was installed and set.
+Get-Process ctfmon -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep 1
+if (-not (Get-Process ctfmon -ErrorAction SilentlyContinue)) { Start-Process "$env:windir\System32\ctfmon.exe" }
+Start-Sleep 3
+Get-Process ctfmon, TextInputHost, ChtIME -ErrorAction SilentlyContinue | ForEach-Object { "Process $($_.Name), session $($_.SessionId)" }
 "ctfmon running: $([bool](Get-Process ctfmon -ErrorAction SilentlyContinue))"
 
 try { Get-WinUserLanguageList | ForEach-Object { "Language $($_.LanguageTag): $($_.InputMethodTips -join ', ')" } } catch { "No language list: $_" }
