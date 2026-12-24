@@ -15,6 +15,10 @@
     <ProjectReference Include="../../../src/FastRemote.Core/FastRemote.Core.csproj" />
     <Compile Include="../../../src/FastRemote.App/ProcessHardening.cs" />
   </ItemGroup>
+  <!-- Taken out while the project is read, not in the target below: there the path did not match on Windows. -->
+  <ItemGroup Condition="'$(SandboxNegotiate)' == 'true'">
+    <Compile Remove="../../../src/FastRemote.Rdp/RdpControl.cs" />
+  </ItemGroup>
   <!-- Only with -p:SandboxNegotiate=true, for the server that wants the negotiation first: a copy of RdpControl.cs that
        differs in one value is compiled in the place of the product's file. The build stops if the line is not found. -->
   <PropertyGroup Condition="'$(SandboxNegotiate)' == 'true'">
@@ -30,7 +34,6 @@
     <Error Condition="!$(Original.Contains($(NegotiateFrom)))" Text="The line to change is not in RdpControl.cs" />
     <WriteLinesToFile File="$(IntermediateOutputPath)RdpControl.negotiate.cs" Lines="$(Changed)" Overwrite="true" />
     <ItemGroup>
-      <Compile Remove="../../../src/FastRemote.Rdp/RdpControl.cs" />
       <Compile Include="$(IntermediateOutputPath)RdpControl.negotiate.cs" />
     </ItemGroup>
   </Target>
