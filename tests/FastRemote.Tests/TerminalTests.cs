@@ -149,9 +149,21 @@ public sealed class TerminalTests
     {
         var (screen, parser) = New(200, 50);
         var line = Encoding.UTF8.GetBytes(new string('x', 150) + "主機資料\r\n");
+        var busy = ThreadSeconds();
         var clock = System.Diagnostics.Stopwatch.StartNew();
         for (var i = 0; i < 50_000; i++) parser.Take(line);
-        Assert.True(clock.Elapsed.TotalSeconds < 5, $"{clock.Elapsed.TotalSeconds} s for {50_000 * line.Length / 1e6} MB");
+        // Much less than the time that passed means that the computer was busy, not that the program got slower.
+        Assert.True(clock.Elapsed.TotalSeconds < 5, $"{clock.Elapsed.TotalSeconds} s for {50_000 * line.Length / 1e6} MB, {ThreadSeconds() - busy} s of CPU time in this thread");
         Assert.InRange(screen.HistoryCount, 9_000, 11_000);
     }
+
+    private static double ThreadSeconds()
+    {
+        if (OperatingSystem.IsWindows()) return GetThreadTimes(-2, out _, out _, out var kernel, out var user) == 0 ? double.NaN : (kernel + user) / 1e7;
+        var time = new long[2];
+        return clock_gettime(OperatingSystem.IsMacOS() ? 16 : 3, time) != 0 ? double.NaN : time[0] + time[1] / 1e9;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32")] private static extern int GetThreadTimes(nint thread, out long created, out long ended, out long kernel, out long user);
+    [System.Runtime.InteropServices.DllImport("libc")] private static extern int clock_gettime(int clock, [System.Runtime.InteropServices.Out] long[] time);
 }

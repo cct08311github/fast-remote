@@ -9,7 +9,7 @@ using FastRemote.WindowsCheck;
 var program = Path.GetFullPath(args[0]);
 var results = Directory.CreateDirectory(args[1]).FullName;
 // A host without Network Level Authentication is measured after all other checks, see NoNla.cs.
-if (args is [_, _, "--no-nla", var setting, var demand]) return NoNla.Run(program, results, setting, demand == "require");
+if (args is [_, _, "--no-nla", var setting, var demand]) return NoNla.Run(program, results, setting, demand);
 // Typing with an input method is a check of its own, see Ime.cs.
 if (args is [_, _, "--ime"]) return Ime.Run(program, results);
 var host = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_HOST") ?? "127.0.0.2";

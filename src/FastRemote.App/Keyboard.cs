@@ -24,7 +24,13 @@ internal static unsafe partial class Keyboard
     private const nint NeverActive = 0x08000000;
     // Without a new size or place, without activating, and without waiting for the other process.
     private const uint OnlyRaise = 0x1 | 0x2 | 0x10 | 0x4000;
-    private static readonly LookGuard Guard = new(problem => Note($"a move of the keyboard failed in a look: {problem.GetType().Name}"));
+    private static readonly LookGuard Guard = new(problem => Note($"a move of the keyboard failed in a look: {problem.GetType().Name}"),
+        // Posted, so that the message opens after the look.
+        problem => Dispatcher.UIThread.Post(() =>
+        {
+            if ((Application.Current as FastRemoteApp)?.Window is { } main)
+                _ = Ask.Tell(main, "鍵盤沒有切換成功", $"打字前請先確認游標在哪個視窗。如果一直如此，請重新啟動 FastRemote。錯誤類型：{problem.GetType().Name}");
+        }));
     private static readonly HeldRequest<RdpProcess> Held = new();
     private static readonly DispatcherTimer Look = new(TimeSpan.FromMilliseconds(Often), DispatcherPriority.Input, (_, _) => Guard.During(Check));
     private static nint _window;
@@ -153,6 +159,8 @@ internal static unsafe partial class Keyboard
         if (window.TryGetPlatformHandle() is not { } handle) return;
         Note($"Here, {window.GetType().Name}");
         (_window, _connection, _isInPicture, _return) = (handle.Handle, null, false, null);
+        // A request from before must not take the keyboard from this window later.
+        Held.Drop();
         SetFocus(_window);
         Watch();
     }

@@ -185,13 +185,15 @@ public sealed class Moves
 
 /// <summary>
 /// The regular look at the keyboard also has to see to the prompts of Windows. A move of the keyboard that fails inside a
-/// look is noted, once for each look, and the look goes on. Elsewhere its error goes on to the caller. All on one thread.
+/// look is noted, once for each look, and the look goes on. The person is told of the first one only, because a move that
+/// keeps failing would otherwise be silent. Elsewhere the error goes on to the caller. All on one thread.
 /// </summary>
 /// <param name="note">Takes the first failure of a look.</param>
-public sealed class LookGuard(Action<Exception> note)
+/// <param name="tell">Takes the first failure of all looks.</param>
+public sealed class LookGuard(Action<Exception> note, Action<Exception> tell)
 {
     private int _depth;
-    private bool _isNoted;
+    private bool _isNoted, _isTold;
 
     public void During(Action look)
     {
@@ -207,6 +209,9 @@ public sealed class LookGuard(Action<Exception> note)
         {
             if (!_isNoted) note(problem);
             _isNoted = true;
+            if (_isTold) return;
+            _isTold = true;
+            tell(problem);
         }
     }
 }
@@ -236,6 +241,9 @@ public sealed class HeldRequest<T> where T : class
         _held = null;
         return held is not null && isStillWanted(held) ? held : null;
     }
+
+    /// <summary>The keyboard was given to a window of this program: nothing waits for it any more.</summary>
+    public void Drop() => _held = null;
 
     public void Forget(T to)
     {

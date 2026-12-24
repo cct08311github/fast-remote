@@ -315,7 +315,8 @@ public sealed class ReviewTests : IDisposable
     public void AMoveThatFailsInALookDoesNotEndTheLook()
     {
         var noted = new List<string>();
-        var guard = new LookGuard(problem => noted.Add(problem.Message));
+        var told = new List<string>();
+        var guard = new LookGuard(problem => noted.Add(problem.Message), problem => told.Add(problem.Message));
         var seen = 0;
         void Look()
         {
@@ -330,6 +331,8 @@ public sealed class ReviewTests : IDisposable
         // Once for each look.
         guard.During(Look);
         Assert.Equal(["first", "first"], noted);
+        // The person is told once only.
+        Assert.Equal(["first"], told);
         // Outside a look the error goes on.
         Assert.Throws<InvalidOperationException>(() => guard.Move(() => throw new InvalidOperationException()));
         Assert.Equal(2, noted.Count);
@@ -376,6 +379,18 @@ public sealed class ReviewTests : IDisposable
         held.Keep("ended");
         held.Forget("ended");
         Assert.Null(held.Take(_ => true));
+    }
+
+    [Fact]
+    public void ARequestThatWaitsIsDroppedWhenTheKeyboardIsGivenElsewhere()
+    {
+        var held = new HeldRequest<string>();
+        held.Keep("behind the dialog");
+        held.Drop();
+        Assert.Null(held.Take(_ => true));
+        // The next one is kept again.
+        held.Keep("next");
+        Assert.Equal("next", held.Take(_ => true));
     }
 
     [Fact]

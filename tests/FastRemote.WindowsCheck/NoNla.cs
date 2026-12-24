@@ -20,9 +20,13 @@ internal static class NoNla
     /// <param name="program">The program.</param>
     /// <param name="results">The folder for the facts and the pictures.</param>
     /// <param name="setting">How the server is set, for the output.</param>
-    /// <param name="isRequired">Whether this is the setting in which nothing of the sign-in may happen.</param>
-    public static int Run(string program, string results, string setting, bool isRequired)
+    /// <param name="demand">
+    /// "require" for the setting in which nothing of the sign-in may happen. "control" with the server as it was, where the
+    /// failed sign-in must be found in the Security log, or a count of zero elsewhere says nothing. Else it only prints.
+    /// </param>
+    public static int Run(string program, string results, string setting, string demand)
     {
+        var (isRequired, isControl) = (demand == "require", demand == "control");
         var host = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_HOST") ?? "127.0.0.2";
         var wrong = new List<string>();
         void Fact(string text)
@@ -65,30 +69,32 @@ internal static class NoNla
                     Host = host, Port = relay.Port, User = name, Domain = Environment.MachineName,
                     AccountId = "test account", ProtectedPassword = Secrets.Protect(secret, "test account"),
                 };
-                var label = $"nla-{new string([.. setting.Where(char.IsAsciiDigit)])}-{turn}";
+                var label = $"nla-{(isControl ? "control" : new string([.. setting.Where(char.IsAsciiDigit)]))}-{turn}";
                 result = DialogWatch.Follow(session, main, () => session.Send(new SessionCommand("connect") { Settings = settings }), label, results, line => Fact($"{turn}: {line}"));
             }
             var (sent, answered) = relay.Stop();
             // Windows writes its log a little later.
             Thread.Sleep(4000);
-            var entries = SignIns(since, name, line => Fact($"{turn}: {line}"));
+            var (entries, failures) = SignIns(since, name, line => Fact($"{turn}: {line}"));
             var (hasName, hasSecret) = (Holds(sent, name), Holds(sent, secret));
             Fact($"{turn}: {sent.Length} bytes to the server{First(sent)}, {answered.Length} from it{First(answered)}; the user name {(hasName ? "WAS" : "was not")} readable in what was sent, the password {(hasSecret ? "WAS" : "was not")}");
             Fact($"{turn}: {entries} entries 4624 or 4625 for the made-up name; a window of CredentialUIBroker {(result.Asked ? "APPEARED" : "never appeared")}; dialogs of the control: {(result.Dialogs.Length == 0 ? "none" : result.Dialogs)}");
-            if (!isRequired) return;
+            if (answered.Length == 0) Fact($"{turn}: the server answered NOTHING");
             if (sent.Length == 0) throw new InvalidOperationException("Nothing was sent to the server, so nothing was measured.");
+            if (hasName || hasSecret) wrong.Add($"{turn}: the user name or the password was readable");
+            if (isControl && failures == 0) throw new InvalidOperationException("The failed sign-in of the made-up user was not found in the Security log, so finding none says nothing.");
+            if (!isRequired) return;
             if (result.End?.Kind != "disconnected") wrong.Add($"{turn}: the connection did not end by itself");
             if (!result.IsGone) wrong.Add($"{turn}: the connection was not gone 5 s after closing");
             if (result.Asked || result.PasswordField || result.Dialogs.Length > 0) wrong.Add($"{turn}: a window or a dialog appeared");
             if (entries > 0) wrong.Add($"{turn}: there was a sign-in attempt");
-            if (hasName || hasSecret) wrong.Add($"{turn}: the user name or the password was readable");
         }
     }
 
     private static string First(byte[] bytes) => bytes.Length == 0 ? "" : $" (from {Convert.ToHexString(bytes, 0, Math.Min(bytes.Length, 32))})";
 
-    /// <summary>Successful and failed sign-ins in the Security log that name this user.</summary>
-    private static int SignIns(DateTime since, string name, Action<string> show)
+    /// <summary>Successful and failed sign-ins in the Security log that name this user, and how many of them failed.</summary>
+    private static (int All, int Failed) SignIns(DateTime since, string name, Action<string> show)
     {
         var milliseconds = ((int)(DateTime.Now - since).TotalSeconds + 1) * 1000;
         using var query = Process.Start(new ProcessStartInfo("wevtutil",
@@ -102,7 +108,7 @@ internal static class NoNla
         show($"the Security log has {entries.Length} entries 4624 or 4625 in this time, {named.Length} of them name the made-up user");
         foreach (var line in named.SelectMany(e => e.Split('\n')).Where(l => l.Contains("Event ID") || l.Contains("tatus:") || l.Contains("Reason:") || l.Contains("Account Name:") || l.Contains("Logon Type") || l.Contains("Package")))
             show($"  log: {line.Trim()}");
-        return named.Length;
+        return (named.Length, named.Count(entry => entry.Contains("Event ID: 4625")));
     }
 
     /// <summary>Passes what comes to a port on loopback on to the Remote Desktop server, and keeps the bytes of both sides.</summary>

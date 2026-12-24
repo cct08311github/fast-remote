@@ -69,6 +69,16 @@ $old = Read-Values
 "Present values: $(Show-Values $old)"
 try { "Present answer: $((Get-ServerAnswer).Text)" } catch { "Present answer: none, $($_.Exception.Message)" }
 $failed = $false
+# A count of no sign-ins only says something when a failed one is found: one with the server as it is, with NLA.
+try {
+    if ($old.UserAuthentication -ne 1) { throw "UserAuthentication is $($old.UserAuthentication), so this is not the server with NLA." }
+    & $Check $Program $Results --no-nla 'the present settings (control)' control
+    if ($LASTEXITCODE -ne 0) { "::error::NOT TESTED: the control failed."; $failed = $true }
+}
+catch {
+    "::error::NOT TESTED control: $($_.Exception.Message)"
+    $failed = $true
+}
 try {
     foreach ($case in @{ Layer = 0; Demand = 'require' }, @{ Layer = 1; Demand = 'print' }, @{ Layer = 2; Demand = 'print' }) {
         $setting = "SecurityLayer $($case.Layer), UserAuthentication 0"
