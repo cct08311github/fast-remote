@@ -60,7 +60,21 @@ internal static class LiveTest
         await Stage("ssh");
         Require(window.Book.Now.Servers.Any(s => s.Host == address), "The accepted server is not in the list.");
 
-        for (var i = 0; i < 20; i++) { window.Select(i % 2 == 0 ? remote : terminal); await Task.Delay(50); }
+        // What is typed goes to the tab in front, also when the other one takes the keyboard late.
+        var wrongPlace = 0;
+        for (var i = 0; i < 100; i++)
+        {
+            var (tab, owner) = i % 2 == 0 ? ((Tab)remote, remote.ProcessId) : (terminal, Environment.ProcessId);
+            window.Select(tab);
+            var time = Stopwatch.StartNew();
+            while (Keyboard.Owner() != owner && time.ElapsedMilliseconds < 1000) await Task.Delay(5);
+            await Task.Delay(i % 10 * 12);
+            if (Keyboard.Owner() == owner) continue;
+            await Task.Delay(80);
+            if (Keyboard.Owner() != owner) { wrongPlace++; Console.WriteLine($"fact turn {i}: the keyboard is with {Keyboard.Owner()} instead of {owner}"); }
+        }
+        Console.WriteLine($"fact the keyboard was in the wrong place {wrongPlace} of 100 times, taken back {Keyboard.TakenBack} times");
+        Require(wrongPlace == 0, "The keyboard was in the wrong place.");
         window.Select(remote);
         await Task.Delay(500);
         Require(remote.State == TabState.Connected, "Switching ended the connection.");

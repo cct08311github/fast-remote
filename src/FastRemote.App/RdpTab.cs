@@ -21,7 +21,7 @@ internal sealed class RdpTab : Tab
         Content.Children.Insert(0, _view);
         _view.Made += Start;
         _view.Sized += Place;
-        _view.GotKeyboard += () => _process?.Send("focus");
+        _view.GotKeyboard += () => { if (Window.Current == this) TakeKeyboard(); };
     }
 
     protected override Control Screen => _view;
@@ -130,15 +130,22 @@ internal sealed class RdpTab : Tab
         }
     }
 
-    public override void TakeKeyboard() => _process?.Send("focus");
+    public override void TakeKeyboard()
+    {
+        if (_process is { } process) Keyboard.There(process);
+    }
+
+    public int ProcessId => _process?.Id ?? 0;
 
     /// <summary>For the self-test.</summary>
     public void Send(SessionCommand command) => _process?.Send(command);
 
     private void EndProcess()
     {
-        _process?.Dispose();
+        if (_process is null) return;
+        _process.Dispose();
         _process = null;
+        if (Window.Current == this && Window.IsActive) Window.TakeKeyboardBack();
     }
 
     public override void Close()

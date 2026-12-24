@@ -21,6 +21,7 @@ internal abstract class SmallWindow : Window
         var row = Look.Row(8, buttons);
         row.HorizontalAlignment = HorizontalAlignment.Right;
         Content = new Border { Padding = new Thickness(24, 20), Child = Look.Column(14, body, Problem, row) };
+        Opened += (_, _) => { if (OperatingSystem.IsWindows()) Keyboard.Here(this); };
         KeyDown += (_, e) => { if (e.Key == Key.Escape && !e.Handled) Close(); };
     }
 

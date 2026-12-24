@@ -166,6 +166,9 @@ internal static class Watchdog
         lock (Watched) Watched.Remove(process);
     }
 
+    public static bool HasAny { get { lock (Watched) return Watched.Count > 0; } }
+    public static bool Has(int process) { lock (Watched) return Watched.Exists(p => p.Id == process); }
+
     private static void Run()
     {
         // Steps are counted instead of time, so a computer that wakes from sleep does not look like one that stood still.

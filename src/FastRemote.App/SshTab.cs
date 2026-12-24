@@ -297,7 +297,11 @@ internal sealed class SshTab : Tab
         link.Resize.Start();
     }
 
-    public override void TakeKeyboard() => _view.Focus();
+    public override void TakeKeyboard()
+    {
+        Window.TakeKeyboardBack();
+        _view.Focus();
+    }
 
     private void End()
     {

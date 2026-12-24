@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -12,7 +11,7 @@ using FastRemote.Core;
 
 namespace FastRemote.App;
 
-internal sealed partial class MainWindow : Window
+internal sealed class MainWindow : Window
 {
     private readonly StackPanel _heads = new() { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Bottom };
     private readonly Panel _contents = new() { Background = Look.Panel };
@@ -110,6 +109,8 @@ internal sealed partial class MainWindow : Window
         Current = tab;
         foreach (var other in _tabs) other.Content.IsVisible = other == tab;
         ShowTabs();
+        // Away from the last connection in any case, so that nothing typed now still goes there.
+        TakeKeyboardBack();
         if (tab.State == TabState.Connected) tab.TakeKeyboard();
         if (isSwitch) Dispatcher.UIThread.Post(() => Trial.Note(Trial.Switches, clock.Elapsed.TotalMilliseconds), DispatcherPriority.Background);
     }
@@ -126,6 +127,7 @@ internal sealed partial class MainWindow : Window
         if (Current == tab)
         {
             Current = null;
+            TakeKeyboardBack();
             if (_tabs.Count > 0) { Select(_tabs[Math.Min(at, _tabs.Count - 1)]); return; }
         }
         ShowTabs();
@@ -226,9 +228,9 @@ internal sealed partial class MainWindow : Window
         }
     }
 
-    private void TakeKeyboardBack()
+    public void TakeKeyboardBack()
     {
-        if (OperatingSystem.IsWindows() && TryGetPlatformHandle() is { } handle) SetFocus(handle.Handle);
+        if (OperatingSystem.IsWindows()) Keyboard.Here(this);
     }
 
     public void ComeForward()
@@ -320,6 +322,4 @@ internal sealed partial class MainWindow : Window
         await Change(() => { if (added > 0) Book.Change(_ => next); });
         await Ask.Tell(this, $"匯入了 {added} 台主機", $"{(known > 0 ? $"{known} 台已經在清單中，沒有變更。" : "")}{(unreadable > 0 ? $"{unreadable} 筆讀不出位址或連線方式，已略過。" : "")}密碼不會匯入。第一次連線時會請您確認位址與帳號。");
     }
-
-    [LibraryImport("user32")] private static partial nint SetFocus(nint window);
 }

@@ -72,6 +72,7 @@ internal sealed class FirstInstance : IDisposable
 internal sealed class FastRemoteApp(string? selfTest, FirstInstance? first) : Application
 {
     private bool _telling;
+    public MainWindow? Window { get; private set; }
 
     private async Task Tell(MainWindow window, string title, string text)
     {
@@ -102,7 +103,7 @@ internal sealed class FastRemoteApp(string? selfTest, FirstInstance? first) : Ap
                 _telling = true;
                 _ = Tell(window, "發生沒有預期的錯誤", $"剛才的動作沒有完成，其他連線不受影響。錯誤類型：{e.Exception.GetType().Name}");
             };
-            desktop.MainWindow = window;
+            desktop.MainWindow = Window = window;
             if (selfTest is not null) SelfTest.Run(window, selfTest, desktop);
         }
         base.OnFrameworkInitializationCompleted();
