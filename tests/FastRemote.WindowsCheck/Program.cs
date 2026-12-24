@@ -89,6 +89,12 @@ Check("The control of Windows loads in the natively compiled program", () =>
     Fact($"control version {ready.Text}, ready {session.Clock.ElapsedMilliseconds} ms after the start of the process");
 });
 
+Check("A connection process gets no handle of this program but its pipes", () => Isolation.Handles(program, Fact));
+
+Check("A connection process cannot start a process", () => Isolation.NoChildren(program, Fact));
+
+Check("Each connection has a Job of its own, and ending one leaves the other", () => Isolation.Jobs(program, Fact));
+
 Check("Signs in and shows the desktop", () =>
 {
     using var session = new Session(program, "sign-in", width: 900, height: 650);

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 using System.Threading.Channels;
@@ -17,7 +16,7 @@ internal sealed partial class RdpProcess : IDisposable
     /// <summary>The report, made here and never read from the process, that it was ended for what it sent.</summary>
     public const string Misbehaved = "misbehaved";
     private readonly ReportLimit _limit = new();
-    private readonly Process _process;
+    private readonly ConnectionProcess _process;
     private readonly Channel<SessionCommand> _commands = Channel.CreateUnbounded<SessionCommand>(new UnboundedChannelOptions { SingleReader = true });
     private readonly Action<SessionEvent> _happened;
     private volatile bool _closed;
@@ -37,13 +36,8 @@ internal sealed partial class RdpProcess : IDisposable
     public RdpProcess(SessionCommand open, Action<SessionEvent> happened)
     {
         _happened = happened;
-        _process = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, ForTests ? ["--rdp-session", "--for-tests"] : ["--rdp-session"])
-        {
-            RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, StandardOutputEncoding = Encoding.UTF8,
-            WorkingDirectory = Environment.SystemDirectory,
-        }) ?? throw new InvalidOperationException("No process.");
+        _process = ConnectionProcess.Start(Environment.ProcessPath!, ForTests ? ["--rdp-session", "--for-tests"] : ["--rdp-session"]);
         Id = _process.Id;
-        Leash.Hold(_process.Handle);
         Send(open);
         if (ForTests && AlsoSend is { } also) Send(also);
         _ = Task.Run(WriteCommands);
@@ -58,9 +52,13 @@ internal sealed partial class RdpProcess : IDisposable
     {
         try
         {
-            await using var writer = new StreamWriter(_process.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
+            using var pipe = _process.Input;
             await foreach (var command in _commands.Reader.ReadAllAsync().ConfigureAwait(false))
-                await writer.WriteLineAsync(ProtocolJson.Write(command)).ConfigureAwait(false);
+            {
+                // A tab that is closed by now needs its password nowhere.
+                if (_closed && command.Settings is not null) continue;
+                if (CommandPipe.Write(pipe, command, Secrets.Unprotect) is { } refused) Dispatcher.UIThread.Post(() => Tell(refused));
+            }
         }
         catch (Exception problem) when (problem is IOException or ObjectDisposedException or InvalidOperationException) { /* The process is gone, and the reader says so. */ }
     }
@@ -70,7 +68,8 @@ internal sealed partial class RdpProcess : IDisposable
         var last = "ended";
         try
         {
-            while (ReadLine(_process.StandardOutput) is { } line)
+            using var reports = new StreamReader(_process.Output, Encoding.UTF8);
+            while (ReadLine(reports) is { } line)
             {
                 if (!_limit.Came(Environment.TickCount64) || ProtocolJson.ReadEvent(line) is not { } report || !ReportLimit.IsKnown(report.Kind)) throw new InvalidDataException();
                 // Only the answer to a question says that the process still answers. Others could be sent without end.
@@ -116,11 +115,7 @@ internal sealed partial class RdpProcess : IDisposable
     }
 
     /// <summary>For a process that stopped answering. The reader notices the end.</summary>
-    public void Kill()
-    {
-        try { _process.Kill(); }
-        catch (Exception problem) when (problem is InvalidOperationException or System.ComponentModel.Win32Exception) { /* It has ended already. */ }
-    }
+    public void Kill() => _process.Kill();
 
     public void Dispose()
     {
@@ -128,37 +123,12 @@ internal sealed partial class RdpProcess : IDisposable
         _closed = true;
         Send("exit");
         _commands.Writer.TryComplete();
-        _ = Task.Run(async () =>
+        _ = Task.Run(() =>
         {
-            using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            try { await _process.WaitForExitAsync(patience.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) { Kill(); }
+            if (!_process.WaitForExit(3000)) Kill();
+            // Closing the Job ends whatever would still be left in it.
+            _process.Dispose();
         });
-    }
-
-    /// <summary>Windows ends the connections when the main window ends, however that happens.</summary>
-    private static unsafe partial class Leash
-    {
-        private static readonly nint Job = Make();
-
-        private static nint Make()
-        {
-            const int extendedLimits = 9;
-            const uint endWithJob = 0x2000;
-            var job = CreateJobObjectW(0, 0);
-            // JOBOBJECT_EXTENDED_LIMIT_INFORMATION has 144 bytes, with the flags at 16.
-            var limits = stackalloc byte[144];
-            new Span<byte>(limits, 144).Clear();
-            *(uint*)(limits + 16) = endWithJob;
-            SetInformationJobObject(job, extendedLimits, limits, 144);
-            return job;
-        }
-
-        public static void Hold(nint process) => AssignProcessToJobObject(Job, process);
-
-        [LibraryImport("kernel32")] private static partial nint CreateJobObjectW(nint security, nint name);
-        [LibraryImport("kernel32")] private static partial int SetInformationJobObject(nint job, int kind, void* data, uint size);
-        [LibraryImport("kernel32")] private static partial int AssignProcessToJobObject(nint job, nint process);
     }
 }
 

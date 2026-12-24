@@ -41,12 +41,11 @@ public static unsafe class SessionHost
         }
 
         // The first command says where the window goes, so the window can be made in its final place.
-        using var lines = new StreamReader(commands, Encoding.UTF8);
-        if (Read(lines) is not { Do: "open" } open) return 2;
+        if (CommandPipe.Read(commands) is not { Do: "open" } open) return 2;
         Open(open);
         var reader = new Thread(() =>
         {
-            while (Read(lines) is { } command)
+            while (CommandPipe.Read(commands) is { } command)
             {
                 Commands.Enqueue(command);
                 Win32.PostMessage(_window, Win32.WM_APP, 0, 0);
@@ -67,8 +66,6 @@ public static unsafe class SessionHost
         }
         return 0;
     }
-
-    private static SessionCommand? Read(StreamReader lines) => lines.ReadLine() is { } line ? ProtocolJson.ReadCommand(line) : null;
 
     private static void Report(string kind, int code = 0, int extended = 0, string? text = null)
     {
@@ -311,7 +308,12 @@ public static unsafe class SessionHost
             switch (message)
             {
                 case Win32.WM_APP:
-                    while (Commands.TryDequeue(out var command)) Obey(command);
+                    while (Commands.TryDequeue(out var command))
+                    {
+                        // Also when the connection failed before the control got the password.
+                        try { Obey(command); }
+                        finally { command.Settings?.Wipe(); }
+                    }
                     return 0;
                 case Win32.WM_SIZE when _control is not null:
                     (_width, _height) = ((short)(l & 0xFFFF), (short)(l >> 16 & 0xFFFF));

@@ -40,18 +40,24 @@ public static unsafe partial class Secrets
         finally { CryptographicOperations.ZeroMemory(plain); }
     }
 
+    /// <summary>The password in UTF-16, as it goes to a connection process. Whoever asks for it wipes it after use.</summary>
+    public static byte[] Unprotect(byte[] secret, string accountId) => Run(secret, accountId, protect: false);
+
     /// <summary>Encrypts something that is not a password. <paramref name="purpose"/> has to be the same to open it.</summary>
     public static byte[] ProtectBytes(byte[] data, string purpose) => Run(data, "\0" + purpose, protect: true);
     public static byte[] OpenBytes(byte[] secret, string purpose) => Run(secret, "\0" + purpose, protect: false);
 
-    /// <summary>Hands the password to <paramref name="use"/> as a BSTR, and wipes every copy made here afterwards.</summary>
-    public static void Use(byte[] secret, string accountId, Action<nint> use)
+    /// <summary>
+    /// Hands a password in UTF-16 to <paramref name="use"/> as a BSTR. The bytes are wiped as soon as the BSTR has them, the
+    /// BSTR right after use.
+    /// </summary>
+    public static void Use(byte[] password, Action<nint> use)
     {
-        var plain = Run(secret, accountId, protect: false);
         nint text = 0;
         try
         {
-            fixed (byte* start = plain) text = SysAllocStringLen((char*)start, (uint)plain.Length / 2);
+            fixed (byte* start = password) text = SysAllocStringLen((char*)start, (uint)password.Length / 2);
+            CryptographicOperations.ZeroMemory(password);
             if (text == 0) throw new OutOfMemoryException();
             use(text);
         }
@@ -59,10 +65,10 @@ public static unsafe partial class Secrets
         {
             if (text != 0)
             {
-                CryptographicOperations.ZeroMemory(new Span<byte>((void*)text, plain.Length));
+                CryptographicOperations.ZeroMemory(new Span<byte>((void*)text, password.Length));
                 SysFreeString(text);
             }
-            CryptographicOperations.ZeroMemory(plain);
+            CryptographicOperations.ZeroMemory(password);
         }
     }
 
@@ -81,7 +87,13 @@ public static unsafe partial class Secrets
                 ? CryptProtectData(&from, null, &entropy, 0, 0, NoPrompts, &to)
                 : CryptUnprotectData(&from, null, &entropy, 0, 0, NoPrompts, &to);
             if (done == 0) throw new Win32Exception();
-            try { return new Span<byte>(to.Data, to.Size).ToArray(); }
+            try
+            {
+                // Pinned, so that the garbage collector leaves no copy of an opened password behind.
+                var result = GC.AllocateArray<byte>(to.Size, pinned: true);
+                new Span<byte>(to.Data, to.Size).CopyTo(result);
+                return result;
+            }
             finally
             {
                 CryptographicOperations.ZeroMemory(new Span<byte>(to.Data, to.Size));

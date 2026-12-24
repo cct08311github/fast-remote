@@ -104,11 +104,11 @@ internal sealed unsafe partial class RdpControl : IDisposable
         }
         // Never without credentials: Windows would ask for them in a window of its own, which comes to the front while the
         // person types somewhere else.
-        if (settings.User.Length == 0 || settings.ProtectedPassword is not { } secret) throw new InvalidOperationException("No user name and password were given.");
+        if (settings.User.Length == 0 || settings.Password is not { } password) throw new InvalidOperationException("No user name and password were given.");
         var target = Dispatch.Query(_client.Pointer, NonScriptable);
         try
         {
-            Secrets.Use(secret, settings.AccountId, text =>
+            Secrets.Use(password, text =>
                 Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, nint, int>)(*(nint**)target)[PutPassword])(target, text)));
             // Windows would ask for another password in a window of its own, and could send that as often as it likes.
             // A refusal has to come back here instead.

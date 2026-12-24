@@ -1,16 +1,17 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
+using FastRemote.Core;
 using FastRemote.Rdp;
 
 namespace FastRemote.WindowsCheck;
 
-/// <summary>One session process of the real, natively compiled program, driven like the main window will drive it.</summary>
+/// <summary>One session process of the real, natively compiled program, started and driven as the main window does it.</summary>
 internal sealed class Session : IDisposable
 {
     private readonly BlockingCollection<SessionEvent> _events = [];
-    private readonly StreamWriter _commands;
     private readonly string _name;
+    public ConnectionProcess Child { get; }
     public Process Process { get; }
     public List<SessionEvent> Seen { get; } = [];
     public Stopwatch Clock { get; } = Stopwatch.StartNew();
@@ -21,23 +22,32 @@ internal sealed class Session : IDisposable
     public Session(string program, string name, nint parent = 0, int x = 0, int y = 0, int width = 800, int height = 600)
     {
         _name = name;
-        Process = Process.Start(new ProcessStartInfo(program, ["--rdp-session", "--for-tests"])
-        {
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
-            StandardOutputEncoding = Encoding.UTF8,
-        })!;
-        _commands = new StreamWriter(Process.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
-        Process.ErrorDataReceived += (_, line) => { if (line.Data is { Length: > 0 } text) Console.WriteLine($"    {_name} error: {text}"); };
-        Process.BeginErrorReadLine();
+        Child = ConnectionProcess.Start(program, ["--rdp-session", "--for-tests"], errors: true);
+        Process = Process.GetProcessById(Child.Id);
         new Thread(() =>
         {
-            while (Process.StandardOutput.ReadLine() is { } line)
-                if (ProtocolJson.ReadEvent(line) is { } report)
-                {
-                    Console.WriteLine($"    {_name} +{Clock.ElapsedMilliseconds,6} ms: {report.Kind} {report.Code} {report.Extended} {report.Text}");
-                    if (report is { Kind: "focus", Code: 0 }) Interlocked.Increment(ref NotGot);
-                    _events.Add(report);
-                }
+            using var errors = new StreamReader(Child.Errors);
+            try
+            {
+                while (errors.ReadLine() is { } text)
+                    if (text.Length > 0) Console.WriteLine($"    {_name} error: {text}");
+            }
+            catch (Exception problem) when (problem is IOException or ObjectDisposedException) { }
+        }) { IsBackground = true }.Start();
+        new Thread(() =>
+        {
+            using var reports = new StreamReader(Child.Output, Encoding.UTF8);
+            try
+            {
+                while (reports.ReadLine() is { } line)
+                    if (ProtocolJson.ReadEvent(line) is { } report)
+                    {
+                        Console.WriteLine($"    {_name} +{Clock.ElapsedMilliseconds,6} ms: {report.Kind} {report.Code} {report.Extended} {report.Text}");
+                        if (report is { Kind: "focus", Code: 0 }) Interlocked.Increment(ref NotGot);
+                        _events.Add(report);
+                    }
+            }
+            catch (Exception problem) when (problem is IOException or ObjectDisposedException) { }
             _events.CompleteAdding();
         }) { IsBackground = true }.Start();
         Send(new SessionCommand("open") { Parent = parent, X = x, Y = y, Width = width, Height = height });
@@ -50,7 +60,13 @@ internal sealed class Session : IDisposable
         return ready;
     }
 
-    public void Send(SessionCommand command) => _commands.WriteLine(ProtocolJson.Write(command));
+    public void Send(SessionCommand command)
+    {
+        // A password that does not open never leaves this process, and the report of that is made here, as in the program.
+        if (CommandPipe.Write(Child.Input, command, Secrets.Unprotect) is not { } refused) return;
+        Console.WriteLine($"    {_name} +{Clock.ElapsedMilliseconds,6} ms: {refused.Kind} {refused.Code} {refused.Text}");
+        _events.Add(refused);
+    }
     public void Send(string what) => Send(new SessionCommand(what));
 
     /// <summary>Waits for one of these reports. A report of any other kind is kept in <see cref="Seen"/>.</summary>
@@ -81,8 +97,9 @@ internal sealed class Session : IDisposable
     public void Dispose()
     {
         try { Send("exit"); }
-        catch (IOException) { }
+        catch (Exception problem) when (problem is IOException or ObjectDisposedException) { }
         if (!Process.WaitForExit(5000)) Process.Kill();
         Process.Dispose();
+        Child.Dispose();
     }
 }

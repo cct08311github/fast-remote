@@ -12,5 +12,8 @@
   <ItemGroup>
     <!-- The accepted SSH servers need no SSH library, so this one file is enough and the tests bring no packages of it. -->
     <Compile Include="../../src/FastRemote.Ssh/HostKeys.cs" />
+    <!-- Likewise for what goes to a connection process: these two files need nothing of Windows. -->
+    <Compile Include="../../src/FastRemote.Rdp/Protocol.cs" />
+    <Compile Include="../../src/FastRemote.Rdp/CommandLine.cs" />
   </ItemGroup>
 </Project>
