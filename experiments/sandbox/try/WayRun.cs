@@ -56,7 +56,7 @@ internal sealed class WayRun
         Step("start", 30, () =>
         {
             if (!_main.Give(_holder)) throw new InvalidOperationException("the parent could not open its place for the child");
-            _link = Start(_way.MoveIn ? 0 : _holder);
+            _link = Start();
             var link = _link;
             if (Until(15_000, () => { lock (link.Errors) return link.Errors.Contains("main reached"); })) return "the program of the process runs";
             throw new InvalidOperationException($"the program did not come to run, {State(link)}");
@@ -65,17 +65,13 @@ internal sealed class WayRun
         {
             var link = Live();
             if (link.TryReady()) return $"ready after {link.Clock.ElapsedMilliseconds} ms";
-            var facts = $"no \"ready\" within 25 s, {State(link)}";
-            // Tells "the control is not made" from "no window inside another process".
-            using var own = Start(0);
-            throw new InvalidOperationException($"{facts}; with a window of its own instead: {(own.TryReady() ? "READY" : "not ready, " + State(own))}");
+            throw new InvalidOperationException($"no \"ready\" within 25 s, {State(link)}");
         });
         if (_stopped is null) Report.Result(name, "token", "READ", Tokens.Describe(_link!.Process.Handle));
         Step("move-in", 30, () =>
         {
             var link = Live();
-            if (!_way.MoveIn) return "not needed: the process made its window inside the parent's";
-            var (inside, facts) = Windowing.Adopt(link.Window, _holder, _main.Handle);
+            var (inside, facts) = Windowing.Adopt(link.Window, link.Process.Id, _holder);
             Report.Fact(facts);
             Activate();
             return inside ? facts : throw new InvalidOperationException(facts);
@@ -100,8 +96,7 @@ internal sealed class WayRun
             return end?.Kind == "signed in" || end?.Kind == "connected" && _events is not null ? $"{end.Kind} after {link.Clock.ElapsedMilliseconds} ms from the start"
                 : throw new InvalidOperationException($"{expected}ended with \"{end?.Kind ?? "nothing in time"}\" {end?.Code}/{end?.Extended} {end?.Text}; {State(link)}");
         });
-        var goOn = _way.MoveIn && signedIn;
-        var picture = Step("picture", 100, () =>
+        Step("picture", 100, () =>
         {
             var link = Live();
             var agent = _events is null && Until(60_000, AgentAlive);
@@ -111,33 +106,21 @@ internal sealed class WayRun
             var facts = $"{share:P0} of the child's place has the color of the remote window; {(_events is not null ? "no helper on this target" : agent ? "the helper in the remote session answers" : "the helper in the remote session does NOT answer")}";
             return found ? facts : throw new InvalidOperationException(facts);
         });
-        var embedded = Step("embedding", 60, () =>
+        Step("embedding", 60, () =>
         {
             var link = Live();
             var parent = GetAncestor(link.Window, 1);
             if (parent != _holder || IsWindowVisible(link.Window) == 0) throw new InvalidOperationException($"parent of the child's window is {parent}, expected {_holder}");
-            using var other = Start(0);
+            using var other = Start();
             if (!other.TryReady()) throw new InvalidOperationException($"a second process did not become ready, {State(other)}");
             var place = _main.AddHolder(0, 0, 901, 650);
             _main.Give(place);
-            if (_way.MoveIn)
-            {
-                var (inside, facts) = Windowing.Adopt(other.Window, place, _main.Handle);
-                other.Send("ping");
-                var answers = other.TryWait(5, "pong") is not null;
-                SetParent(other.Window, 0);
-                _main.Give(_holder);
-                return inside && answers ? $"the parent moved a second window in; {facts}" : throw new InvalidOperationException($"child answers {answers}; {facts}");
-            }
-            var was = SetParent(other.Window, place);
-            var error = Marshal.GetLastPInvokeError();
-            var moved = GetAncestor(other.Window, 1) == place;
+            var (inside, facts) = Windowing.Adopt(other.Window, other.Process.Id, place);
             other.Send("ping");
-            var alive = other.TryWait(5, "pong") is not null;
+            var answers = other.TryWait(5, "pong") is not null;
             SetParent(other.Window, 0);
             _main.Give(_holder);
-            return was != 0 && moved && alive ? "the child made its window in the parent's, and the parent moved another one in with SetParent"
-                : throw new InvalidOperationException($"SetParent returned {was}, error {error}, moved {moved}, child answers {alive}");
+            return inside && answers ? $"the first window is in its place, and a second one was moved in beside it; {facts}" : throw new InvalidOperationException($"child answers {answers}; {facts}");
         });
         Step("mouse", 30, () =>
         {
@@ -210,7 +193,7 @@ internal sealed class WayRun
         _link = null;
 
         // For the ways with labels the probes say something even without a sign-in: they are about the made-up data.
-        if (signedIn && (goOn || picture && embedded) || _way.Labels) Gains(name);
+        if (signedIn || _way.Labels) Gains(name);
         else
             foreach (var (item, _) in Report.Probes.Append(("uipi", "")))
                 Report.Result(name, item, "NOT TESTED", $"not tried: the way stopped at {_stopped}");
@@ -224,7 +207,7 @@ internal sealed class WayRun
                 for (var i = 0; i < 6; i++)
                 {
                     var clock = Stopwatch.StartNew();
-                    using var link = Start(_way.MoveIn ? 0 : _holder);
+                    using var link = Start();
                     if (!link.TryReady()) throw new InvalidOperationException("no ready");
                     if (i > 0) times.Add(clock.Elapsed.TotalMilliseconds);
                 }
@@ -244,14 +227,14 @@ internal sealed class WayRun
             return false;
         }
         var good = Report.Item(_way.Name, item, seconds, check);
-        // A way whose window was moved in goes through all the steps after the sign-in, to show each thing that fails.
-        if (!good && !(_way.MoveIn && item is not ("start" or "control" or "move-in" or "signin")) && item != "clip-out") _stopped = item;
+        // After the sign-in every step is tried, to show each thing that fails.
+        if (!good && item is "start" or "control" or "move-in" or "signin") _stopped = item;
         return good;
     }
 
     // The password goes first on the pipe, for this one process.
-    private Link Start(nint parent) => new(Started.As(_way, _connection, ["--for-tests"]), parent,
-        password: Encoding.Unicode.GetBytes(_way.WrongPassword ? "made-up wrong password" : Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? ""), hidden: _way.MoveIn);
+    private Link Start() => new(Started.As(_way, _connection, ["--for-tests"]),
+        password: Encoding.Unicode.GetBytes(_way.WrongPassword ? "made-up wrong password" : Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? ""));
 
     private static string State(Link link)
     {

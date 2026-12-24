@@ -12,7 +12,7 @@ internal static class Report
     [
         ("start", "process starts"),
         ("control", "mstscax is created and the process reports ready"),
-        ("move-in", "the parent moves a window that the process made for itself in"),
+        ("move-in", "the parent moves the hidden window of the process into its place"),
         ("signin", "NLA sign-in, password over the pipe"),
         ("picture", "picture is really drawn"),
         ("embedding", "window inside the main window, from both sides"),

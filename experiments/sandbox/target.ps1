@@ -45,7 +45,7 @@ foreach ($i in 1..30) {
     try { $probe.Connect($address, 3390); $listening = $true } catch { } finally { $probe.Dispose() }
     if ($listening) { break }
 }
-if (-not $listening) { Get-Content "$dir\server.log" -Tail 20; throw "no server on ${address}:3390" }
+if (-not $listening) { Get-Content "$dir\server.log" | Where-Object { $_ -notmatch '^\s+[/+-]' } | Select-Object -Last 20; throw "no server on ${address}:3390" }
 "the server listens on ${address}:3390"
 
 "FASTREMOTE_TEST_USER=fr-target" >> $env:GITHUB_ENV

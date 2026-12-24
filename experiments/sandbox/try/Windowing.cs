@@ -1,34 +1,22 @@
 using System.Runtime.InteropServices;
+using FastRemote.Rdp;
 using static SandboxTry.Native;
 
 namespace SandboxTry;
 
-/// <summary>Moving a window of another process in, what a process may do to the parent's window, and what a dialog says.</summary>
+/// <summary>Moving the window of a connection process in, what a process may do to the parent's window, and what a dialog says.</summary>
 internal static unsafe partial class Windowing
 {
     /// <summary>
-    /// For a process that may not make a child of a window with higher integrity: it made a window of its own, out of
-    /// sight, and the parent makes it a child and moves it in. Every call is named with its result and error code.
+    /// The process made a hidden window of its own, as the product's connection process does. It is checked and moved in
+    /// with the product's own functions, as the program does it.
     /// </summary>
-    public static (bool In, string Facts) Adopt(nint window, nint holder, nint main)
+    public static (bool In, string Facts) Adopt(nint window, int process, nint holder)
     {
-        const uint child = 0x40000000, visible = 0x10000000, clipChildren = 0x02000000;
-        var was = SetWindowLongPtrW(window, -16, unchecked((nint)(child | visible | clipChildren)));
-        var styled = $"SetWindowLongPtr(WS_CHILD) {(was == 0 ? "failed" : "done")}, error {Marshal.GetLastPInvokeError()}";
-        var before = SetParentChecked(window, holder);
-        var parented = $"SetParent returned {(before == 0 ? "0" : "the former parent")}, error {Marshal.GetLastPInvokeError()}";
-        // No activation, no change of order, and the frame is computed again.
-        var sized = MoveWindowChecked(window, 0, 0, 0, 900, 650, 0x10 | 0x4 | 0x20);
-        var moved = $"SetWindowPos to the place returned {sized}, error {Marshal.GetLastPInvokeError()}";
-        var inside = GetAncestor(window, 1) == holder;
-
-        uint process = 0;
-        var theirs = GetWindowThreadProcessId(window, &process);
-        var ours = GetWindowThreadProcessId(main, &process);
-        var attached = AttachThreadInput(ours, theirs, 1);
-        var attach = $"AttachThreadInput(parent, child) returned {attached}, error {Marshal.GetLastPInvokeError()}";
-        if (attached != 0) AttachThreadInput(ours, theirs, 0);
-        return (inside, $"{styled}; {parented}; {moved}; parent of the window is {(inside ? "the place" : "NOT the place")}; {attach}");
+        if (!ConnectionWindow.IsOf(window, process)) return (false, "the reported handle is not the process's own window as it makes it");
+        var error = ConnectionWindow.MoveIn(window, holder, 0, 0, 900, 650);
+        var inside = GetAncestor(window, 1) == holder && IsWindowVisible(window) != 0;
+        return (error == 0 && inside, $"ConnectionWindow.MoveIn returned {error}; the window is {(inside ? "in its place and shown" : "NOT in its place or not shown")}");
     }
 
     /// <summary>Run by the probe, so from the child's side and with the rights of the way.</summary>
@@ -89,9 +77,6 @@ internal static unsafe partial class Windowing
         return new string(text, 0, (int)Math.Clamp(length, 0, 511));
     }
 
-    [LibraryImport("user32", SetLastError = true)] private static partial nint SetWindowLongPtrW(nint window, int index, nint value);
-    [LibraryImport("user32", SetLastError = true, EntryPoint = "SetParent")] private static partial nint SetParentChecked(nint window, nint parent);
-    [LibraryImport("user32", SetLastError = true, EntryPoint = "SetWindowPos")] private static partial int MoveWindowChecked(nint window, nint after, int x, int y, int width, int height, uint flags);
     [LibraryImport("user32", SetLastError = true)] private static partial int AttachThreadInput(uint thread, uint to, int attach);
     [LibraryImport("user32", SetLastError = true)] private static partial nint SetFocus(nint window);
     [LibraryImport("user32", SetLastError = true)] private static partial nint SendMessageTimeoutW(nint window, uint message, nint w, nint l, uint flags, uint timeout, nint* result);

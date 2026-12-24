@@ -17,8 +17,6 @@ internal sealed record Way(string Name, string What)
     public bool OneProcess { get; init; }
     /// <summary>Signs in with a wrong password, to show that the target checks it.</summary>
     public bool WrongPassword { get; init; }
-    /// <summary>The process cannot make a child of the parent's window, so the parent moves its window in.</summary>
-    public bool MoveIn => Low;
 
     public static readonly Way[] All =
     [
