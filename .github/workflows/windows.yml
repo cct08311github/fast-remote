@@ -1,9 +1,13 @@
 name: Windows build
 
+# Documents alone start no run. For a pull request GitHub compares the whole pull request with its base, so a push of
+# documents alone to one that has code still runs, unless the message of its head commit has [skip ci].
 on:
   pull_request:
+    paths-ignore: ["docs/**", "**/*.md"]
   push:
     branches: [main]
+    paths-ignore: ["docs/**", "**/*.md"]
   workflow_dispatch:
 
 permissions:
@@ -84,6 +88,7 @@ jobs:
   # Typing Chinese with an input method. A job of its own, so that the others do not get slower. Where the input method
   # does not work on the computer at all, as in run 51571997308, the job is green and says that nothing was decided.
   ime:
+    needs: build
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
