@@ -133,6 +133,115 @@ public sealed class SavedSendTests
     }
 }
 
+public sealed class ApprovalTests
+{
+    private static readonly Account Account = new() { Id = Guid.NewGuid(), Name = "維運", User = "ops", Domain = "EXAMPLE", Secret = [1] };
+    private static readonly Host Host = new() { Id = Guid.NewGuid(), Name = "h", Address = "192.0.2.1", Account = Account.Id };
+    private static readonly Inventory List = new() { Accounts = [Account], Hosts = [Host] };
+
+    private static Inventory With(Account account) => List with { Accounts = [account] };
+
+    [Fact]
+    public void AnotherUserOrDomainVoidsTheApprovalAndAnotherPasswordDoesNot()
+    {
+        var approved = Host with { Allowed = List.AllowanceFor(Host) };
+        Assert.True(List.MaySendPassword(approved));
+        Assert.True(With(Account with { Secret = [2] }).MaySendPassword(approved));
+        Assert.True(With(Account with { User = "OPS" }).MaySendPassword(approved));
+        Assert.False(With(Account with { User = "other" }).MaySendPassword(approved));
+        Assert.False(With(Account with { Domain = "OTHER" }).MaySendPassword(approved));
+        Assert.False(List.MaySendPassword(approved with { Address = "192.0.2.2" }));
+        Assert.False(List.MaySendPassword(approved with { Port = 3390 }));
+    }
+
+    [Fact]
+    public void ValuesCannotRunIntoEachOther() =>
+        Assert.NotEqual(With(Account with { User = "a 1:b", Domain = "c" }).AllowanceFor(Host), With(Account with { User = "a", Domain = "b 1:c" }).AllowanceFor(Host));
+
+    [Fact]
+    public void AnApprovalFromBeforeIsAskedAgain() =>
+        Assert.False(List.MaySendPassword(Host with { Allowed = $"Rdp 192.0.2.1 3389 {Account.Id}" }));
+
+    [Fact]
+    public void ATypedPasswordStillTakesTheApprovalFromTheOtherHosts()
+    {
+        var other = Host with { Id = Guid.NewGuid() };
+        var list = List with { Hosts = [Host, other with { Allowed = List.AllowanceFor(other) }] };
+        var after = list.WithTypedPassword(Account with { Secret = [2] }, Host.Id);
+        Assert.True(after.MaySendPassword(after.Hosts[0]));
+        Assert.Null(after.Hosts[1].Allowed);
+    }
+
+    [Fact]
+    public void AnAttemptIsNoLongerAsItWasWhenSomethingThatMattersChanges()
+    {
+        Assert.True(List.IsAsItWas(Host, Account));
+        Assert.True(With(Account with { Name = "改名", Secret = [2] }).IsAsItWas(Host, Account));
+        Assert.False((List with { Hosts = [] }).IsAsItWas(Host, Account));
+        foreach (var changed in new[] { Host with { Address = "192.0.2.2" }, Host with { Port = 3390 }, Host with { Protocol = Protocol.Ssh }, Host with { Account = null } })
+            Assert.False((List with { Hosts = [changed] }).IsAsItWas(Host, Account));
+        Assert.False(With(Account with { User = "other" }).IsAsItWas(Host, Account));
+        Assert.False(With(Account with { Domain = "OTHER" }).IsAsItWas(Host, Account));
+        // Also an account that comes from the group.
+        var group = new Group { Id = Guid.NewGuid(), Name = "g", Account = Account.Id };
+        var grouped = Host with { Account = null, Group = group.Id };
+        Assert.False((List with { Hosts = [grouped], Groups = [group with { Account = null }] }).IsAsItWas(grouped, Account));
+    }
+
+    [Fact]
+    public void TheQuestionShowsWhereAndAsWhomThePasswordGoes()
+    {
+        var text = List.PasswordQuestion(Host with { Port = 3390 });
+        foreach (var part in new[] { "RDP", "192.0.2.1", "3390", "維運", "ops", "EXAMPLE" }) Assert.Contains(part, text);
+        Assert.Equal("192.0.2.1", Inventory.PlaceText(Host));
+        Assert.Equal("192.0.2.1，連接埠 3390", Inventory.PlaceText(Host with { Port = 3390 }));
+    }
+}
+
+public sealed class ShortcutPressesTests
+{
+    private const int Tab = 9;
+    private readonly ShortcutPresses _presses = new();
+
+    [Fact]
+    public void AReportWithoutThePressIsRefused()
+    {
+        Assert.False(_presses.Take(Tab, false, isDown: false, control: false, isShiftDown: false, 0));
+        // Ctrl alone, as for a copy in the remote screen.
+        Assert.False(_presses.Take(Tab, false, isDown: false, control: true, isShiftDown: false, 0));
+        Assert.False(_presses.Take(Tab, false, isDown: true, control: false, isShiftDown: false, 0));
+        Assert.False(_presses.Take(Tab, true, isDown: true, control: true, isShiftDown: false, 0));
+    }
+
+    [Fact]
+    public void OnePressSwitchesOnce()
+    {
+        Assert.True(_presses.Take(Tab, false, true, true, false, 0));
+        Assert.False(_presses.Take(Tab, false, true, true, false, 10));
+        _presses.Look(Tab, true, true, false, 40);
+        Assert.False(_presses.Take(Tab, false, true, true, false, 50));
+        _presses.Look(Tab, false, true, false, 80);
+        Assert.True(_presses.Take(Tab, false, true, true, false, 120));
+    }
+
+    [Fact]
+    public void ATapThatALookSawCountsForAMomentAndOnce()
+    {
+        _presses.Look(Tab, true, true, true, 0);
+        Assert.True(_presses.Take(Tab, true, false, false, false, 200));
+        Assert.False(_presses.Take(Tab, true, false, false, false, 210));
+        _presses.Look(Tab, true, true, false, 1000);
+        Assert.False(_presses.Take(Tab, false, false, false, false, 1000 + ShortcutPresses.Remembered + 1));
+    }
+
+    [Fact]
+    public void APressThatTheMainWindowGotIsNotReportedAgain()
+    {
+        _presses.Used(Tab);
+        Assert.False(_presses.Take(Tab, false, true, true, false, 0));
+    }
+}
+
 public sealed class ConnectLimitTests
 {
     private bool _prompt;

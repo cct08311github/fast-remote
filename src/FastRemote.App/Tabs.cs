@@ -16,6 +16,8 @@ internal abstract class Tab
     private (Guid Account, byte[] Secret)? _sent;
     // Success only shows that the password is right when nothing else can have signed in.
     private bool _proving;
+    // What an attempt with a saved password was started with, while it is under way.
+    private (Host Host, Account Account)? _attempt;
 
     /// <summary>No server can have seen the password. A tab says so when it ends before that point.</summary>
     public bool NothingSent { get; protected set; } = true;
@@ -44,10 +46,22 @@ internal abstract class Tab
         if (now.Protocol != Host.Protocol) { Window.Close(this); Window.Open(now, byPerson: false); return; }
         Host = now;
         NothingSent = true;
-        (_sent, _proving) = (null, false);
+        (_sent, _proving, _attempt) = (null, false, null);
         ConnectNow();
     }
 
+    /// <summary>After each change of the list. A tab that is signed in already stays as it is.</summary>
+    public void ListChanged()
+    {
+        if (_attempt is not { } attempt || State != TabState.Connecting || Book.Now.IsAsItWas(attempt.Host, attempt.Account)) return;
+        _attempt = null;
+        CancelAttempt();
+        ShowCard("已取消連線", "清單裡這台主機的位址、連接埠、連線方式或登入帳號改過了，或主機已刪除，所以取消了這次使用儲存密碼的連線。", Again("連線"));
+        Set(TabState.Ended, "已取消");
+    }
+
+    /// <summary>Stops what is under way. Nothing is shown here.</summary>
+    protected virtual void CancelAttempt() { }
     protected abstract void ConnectNow();
     public abstract void TakeKeyboard();
     public abstract void Close();
@@ -64,7 +78,7 @@ internal abstract class Tab
             else Window.SignIns.Over(this, true);
         }
         if (state == TabState.Ended) Window.SignIns.Over(this, NothingSent);
-        if (state != TabState.Connecting) (_sent, _proving) = (null, false);
+        if (state != TabState.Connecting) (_sent, _proving, _attempt) = (null, false, null);
         Changed?.Invoke();
     }
 
@@ -110,7 +124,9 @@ internal abstract class Tab
         }
     }
 
-    private void SayDeleted()
+    protected bool IsListed => Book.Now.Hosts.Any(h => h.Id == Host.Id);
+
+    protected void SayDeleted()
     {
         NothingSent = true;
         ShowCard("沒有送出密碼", "這台主機已經從清單刪除。");
@@ -155,30 +171,30 @@ internal abstract class Tab
     /// </summary>
     protected async Task<(Account? Account, bool SavedPassword)?> Credentials()
     {
+        // The host as it is now: it can have been changed since the attempt began. The caller says that it was deleted.
+        if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } listed) return null;
+        // A tab speaks one protocol, so another one takes its place.
+        if (listed.Protocol != Host.Protocol) { Connect(); return null; }
+        Host = listed;
         var account = Book.Now.AccountOf(Host);
         // A remote desktop takes no password without a user name, so there is nothing to ask about then.
         if (account?.Secret is null || Host.Protocol == Protocol.Rdp && account.User.Length == 0) return (account, false);
         if (account.Refused || Window.SignIns.IsRefused(account.Id))
         {
             if (!await Window.EditAccount(account, "主機上次拒絕了這組密碼。為了避免帳號被鎖，請輸入新的密碼。")) return null;
-            // The host can have been changed or deleted while the window was open.
-            if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } host) return null;
-            // A tab speaks one protocol, so another one takes its place.
-            if (host.Protocol != Host.Protocol) { Connect(); return null; }
-            Host = host;
             return await Credentials();
         }
         if (Book.Now.MaySendPassword(Host)) return (account, true);
 
         // What the person sees now is all that a yes is for, even when the list changes while the question is open.
         var shown = Book.Now.AllowanceFor(Host);
-        var others = Book.Now.Hosts.Where(h => h.Id != Host.Id && h.Group == Host.Group && h.Group is not null && Book.Now.AccountOf(h)?.Id == account.Id && !Book.Now.MaySendPassword(h)).Select(h => (h.Id, h.Name, h.Address, Allowance: Book.Now.AllowanceFor(h))).ToArray();
+        var others = Book.Now.Hosts.Where(h => h.Id != Host.Id && h.Group == Host.Group && h.Group is not null && Book.Now.AccountOf(h)?.Id == account.Id && !Book.Now.MaySendPassword(h)).Select(h => (h.Id, h.Name, Address: Inventory.PlaceText(h), Allowance: Book.Now.AllowanceFor(h))).ToArray();
         var all = new CheckBox { Content = $"同一群組的另外 {others.Length} 台也可以：" };
         // Every address that the yes is for can be read.
         var list = new ScrollViewer { MaxHeight = 150, Content = new SelectableTextBlock { Text = string.Join('\n', others.Select(h => $"{h.Address}　{h.Name}")), Foreground = Look.Quiet, Margin = new Thickness(28, 0, 0, 0) } };
         var more = Look.Column(6, all, list);
         more.IsVisible = others.Length > 0;
-        if (!await Ask.Show(Window, "把儲存的密碼送到這台主機？", $"帳號「{account.Name}」還沒有用在 {Host.Address}。請確認位址正確。", "送出並連線", careful: true, more: more)) return null;
+        if (!await Ask.Show(Window, "把儲存的密碼送到這台主機？", Book.Now.PasswordQuestion(Host), "送出並連線", careful: true, more: more)) return null;
         var yes = others.Where(_ => all.IsChecked == true).Select(h => (h.Id, h.Allowance)).Append((Host.Id, shown)).ToDictionary(p => p.Item1, p => p.Item2);
         // When it cannot be saved the list stays as it was, so the check below says that the saved password is not sent.
         await Window.Change(() => Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => yes.TryGetValue(h.Id, out var allowed) && allowed == i.AllowanceFor(h) ? h with { Allowed = allowed } : h)] }));
@@ -223,11 +239,12 @@ internal abstract class Tab
             // The account was edited in the meantime.
             if (!ReferenceEquals(now, account)) { Connect(); return false; }
         }
-        // Another tab can have heard a refusal while the question whether to send the password was open.
-        if (!MayStillSend(account)) return false;
+        // The list can have changed, and another tab can have heard a refusal, since the question about the password.
+        if (!MayStillSendHere(account)) return false;
         // A sign-in with a key file says nothing about the password.
         (_sent, _proving) = ((account.Id, account.Secret!), Host.KeyFile is null);
         NothingSent = false;
+        _attempt = (Host, account);
         return true;
     }
 }

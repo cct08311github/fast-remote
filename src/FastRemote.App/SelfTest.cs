@@ -119,6 +119,19 @@ internal static class SelfTest
         var next = tabs[1].Try(account);
         require(await Task.WhenAny(next, Task.Delay(2000)) == next && !await next, "The tab after one with a refused password is left waiting.");
 
+        // An address that was changed since the tab was made gets no saved password, also when no other tab is waited for.
+        (account, tabs) = Make();
+        window.Book.Put(tabs[0].Host with { Address = "192.0.2.3" });
+        require(!await GoesOn(tabs[0].Try(account)), "A saved password goes to the address from before.");
+
+        // A change while the attempt is under way cancels it.
+        (account, tabs) = Make();
+        require(await GoesOn(tabs[0].Try(account)), "The first tab may not sign in.");
+        tabs[0].Is(TabState.Connecting);
+        window.Book.Put(account with { User = "other" });
+        tabs[0].ListChanged();
+        require(tabs[0].State == TabState.Ended, "An attempt goes on although the user name of its account was changed.");
+
         // A sign-in ends without a clear answer. Only a really new password is tried without the person.
         foreach (var (what, change, connects) in new (string, Action<Account, Host>, int)[]
         {

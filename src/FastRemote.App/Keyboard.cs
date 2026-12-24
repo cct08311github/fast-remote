@@ -332,8 +332,31 @@ internal static unsafe partial class Keyboard
         Expect();
     }
 
+    private const int ControlKey = 0x11, ShiftKey = 0x10, TabKey = 0x09, LetterK = 0x4B;
+    private static readonly ShortcutPresses Shortcuts = new();
+
+    private static bool IsDown(int key) => GetAsyncKeyState(key) < 0;
+
+    /// <summary>Whether the shortcut that a connection reports was really pressed. True once for each press.</summary>
+    public static bool TakeShortcut(int key, bool shift)
+    {
+        if (key is not (TabKey or LetterK) || !Shortcuts.Take(key, shift, IsDown(key), IsDown(ControlKey), IsDown(ShiftKey), Environment.TickCount64)) return false;
+        // To see soon that the key is let go.
+        Expect();
+        return true;
+    }
+
+    /// <summary>The main window has acted on this key itself, so a report about the same press does nothing.</summary>
+    public static void ShortcutUsed(int key)
+    {
+        Shortcuts.Used(key);
+        Expect();
+    }
+
     private static void Check()
     {
+        var control = IsDown(ControlKey);
+        foreach (var key in (ReadOnlySpan<int>)[TabKey, LetterK]) Shortcuts.Look(key, IsDown(key), control, IsDown(ShiftKey), Environment.TickCount64);
         // Before the buttons are read: what is in this list was there before any press that the next look finds.
         Collect();
         // Before the buttons: a press that brought a window to the front is then among what they say.
@@ -370,7 +393,7 @@ internal static unsafe partial class Keyboard
         }
         // Prompts of Windows appear while a connection signs in, and one that was not clicked must not have the keyboard long.
         // Often while the search is open or the keyboard is held, so that the pointer is read close to where a press was.
-        var isBusy = isFresh || _isStuck || hasPrompt || box is not null || Rule.IsHeld || _hadPrompt && _connection is null || _prompt != 0 && Clicks.Answering != _prompt || main?.Tabs.Any(t => t is RdpTab { ProcessId: not 0 } tab && (tab.State == TabState.Connecting || tab.IsAsking)) == true;
+        var isBusy = control || Shortcuts.IsWaitingForRelease || isFresh || _isStuck || hasPrompt || box is not null || Rule.IsHeld || _hadPrompt && _connection is null || _prompt != 0 && Clicks.Answering != _prompt || main?.Tabs.Any(t => t is RdpTab { ProcessId: not 0 } tab && (tab.State == TabState.Connecting || tab.IsAsking)) == true;
         LookEvery(isBusy ? Often : Rarely);
 
         var wasSearching = box is not null;

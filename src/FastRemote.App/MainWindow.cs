@@ -62,7 +62,13 @@ internal sealed class MainWindow : Window
         Place(foot, 2, 0, columns: 2);
         Content = new Grid { ColumnDefinitions = [new ColumnDefinition(252, GridUnitType.Pixel), new ColumnDefinition(1, GridUnitType.Star)], RowDefinitions = [new RowDefinition(GridLength.Auto), new RowDefinition(1, GridUnitType.Star), new RowDefinition(GridLength.Auto)], Children = { top, _sidebar, middle, foot } };
 
-        book.Changed += () => { ShowBanner(); ShowStatus(); };
+        book.Changed += () =>
+        {
+            ShowBanner();
+            ShowStatus();
+            // An attempt with a saved password does not outlive the details that it was started with.
+            foreach (var tab in _tabs.ToArray()) tab.ListChanged();
+        };
         ShowBanner();
         ShowStatus();
         AddHandler(KeyDownEvent, Keys, RoutingStrategies.Tunnel);
@@ -291,8 +297,14 @@ internal sealed class MainWindow : Window
         switch (e.Key)
         {
             // Ctrl+K alone means something in a shell.
-            case Key.K when shift || FocusManager?.GetFocusedElement() is not TerminalView: Find(); break;
-            case Key.Tab: Next(shift ? -1 : 1); break;
+            case Key.K when shift || FocusManager?.GetFocusedElement() is not TerminalView:
+                if (OperatingSystem.IsWindows()) Keyboard.ShortcutUsed(0x4B);
+                Find();
+                break;
+            case Key.Tab:
+                if (OperatingSystem.IsWindows()) Keyboard.ShortcutUsed(0x09);
+                Next(shift ? -1 : 1);
+                break;
             case Key.W when shift && Current is { } tab: Close(tab); break;
             default: e.Handled = false; break;
         }

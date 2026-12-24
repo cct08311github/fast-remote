@@ -55,6 +55,7 @@ internal sealed class RdpTab : Tab
             if (turn != _turn) return;
             if (answer is not { } sign)
             {
+                if (!IsListed) { SayDeleted(); return; }
                 ShowCard("尚未連線", "沒有送出任何帳號或密碼。", Again("連線"));
                 Set(TabState.Ended, "尚未連線");
                 return;
@@ -149,6 +150,14 @@ internal sealed class RdpTab : Tab
         return next;
     }
 
+    protected override void CancelAttempt()
+    {
+        _turn++;
+        (_wanted, _next, _account) = (false, null, null);
+        EndProcess();
+        if (_trial is not null) _trial.End = "已取消";
+    }
+
     private void Fail(string text)
     {
         ShowCard("無法連線", text, Again());
@@ -159,7 +168,9 @@ internal sealed class RdpTab : Tab
     private void Start()
     {
         if (!_wanted || _view.Window == 0 || _process is not null || _next is not { } settings) return;
-        _wanted = false;
+        (_wanted, _next) = (false, null);
+        // This can run later than the sign-in was decided on, when the view is made. So the list is looked at once more.
+        if (_savedPassword && !MayStillSendHere(_account!)) return;
         try
         {
             var (width, height) = LaidOut() ?? WorkingArea();
@@ -172,8 +183,6 @@ internal sealed class RdpTab : Tab
             Keyboard.Expect();
             _trial!.ProcessId = mine.Id;
             mine.Send(new SessionCommand("connect") { Settings = settings });
-            // The encrypted password is not needed here any more.
-            _next = null;
         }
         catch (Exception problem) when (problem is System.ComponentModel.Win32Exception or InvalidOperationException) { Fail(problem.Message); }
     }
@@ -243,7 +252,8 @@ internal sealed class RdpTab : Tab
                 if (OperatingSystem.IsWindows() && _process is { } asked) Keyboard.FocusReported(asked, report.Code != 0, report.Text);
                 break;
             case "shortcut":
-                if (OperatingSystem.IsWindows() && ReportRule.Shortcut(Window.Current == this, Keyboard.Owner() == ProcessId)) Window.Shortcut(report.Code, report.Extended != 0);
+                if (OperatingSystem.IsWindows() && ReportRule.Shortcut(Window.Current == this, Keyboard.Owner() == ProcessId)
+                    && Keyboard.TakeShortcut(report.Code, report.Extended != 0)) Window.Shortcut(report.Code, report.Extended != 0);
                 break;
             case "disconnected":
                 var wasConnecting = State == TabState.Connecting;

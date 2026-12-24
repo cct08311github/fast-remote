@@ -104,7 +104,12 @@ internal sealed class SshTab : Tab
         }
         var answer = await Credentials();
         stop.ThrowIfCancellationRequested();
-        if (answer is not { } sign) { NotConnected("沒有送出任何帳號或密碼。"); return; }
+        if (answer is not { } sign)
+        {
+            if (!IsListed) SayDeleted();
+            else NotConnected("沒有送出任何帳號或密碼。");
+            return;
+        }
         var (account, saved) = sign;
         if (saved && !await MayTry(account!, () => !stop.IsCancellationRequested)) return;
         string? passphrase = null;
@@ -127,6 +132,8 @@ internal sealed class SshTab : Tab
             {
                 int columns, rows;
                 using (_view.Enter()) (columns, rows) = (_view.Text.Columns, _view.Text.Rows);
+                // Each time round, directly before the password is handed over.
+                if (saved && !MayStillSendHere(account!)) return;
                 var settings = new SshSettings
                 {
                     Host = Host.Address, Port = Host.RealPort, User = user!, Password = password is { Length: > 0 } ? password : null, KeyFile = Host.KeyFile, KeyPassphrase = passphrase,
@@ -151,7 +158,6 @@ internal sealed class SshTab : Tab
                     if (state == ServerState.Changed) throw new SshFailure(SshProblem.ServerChanged, "Another key is known for this address.");
                     if (state == ServerState.New) { NotConnected("沒有接受這台主機的身分，也沒有送出密碼。"); return; }
                     stop.ThrowIfCancellationRequested();
-                    if (saved && !MayStillSendHere(account!)) return;
                 }
                 catch (SshFailure failure) when (failure.Problem == SshProblem.KeyFileLocked)
                 {
@@ -159,7 +165,6 @@ internal sealed class SshTab : Tab
                     if (await PasswordWindow.Passphrase(Window, Host, again: passphrase is not null) is not { } typed) { NotConnected("金鑰檔沒有開啟。"); return; }
                     passphrase = typed;
                     stop.ThrowIfCancellationRequested();
-                    if (saved && !MayStillSendHere(account!)) return;
                 }
                 catch (SshFailure failure) when (failure.Problem == SshProblem.WrongSignIn && saved)
                 {
@@ -347,6 +352,12 @@ internal sealed class SshTab : Tab
         link.Out.Writer.TryComplete();
         // Saying goodbye can take a while when the server is gone.
         Task.Run(link.Terminal.Dispose);
+    }
+
+    protected override void CancelAttempt()
+    {
+        End();
+        if (_trial is not null) _trial.End = "已取消";
     }
 
     public override void Close() => End();

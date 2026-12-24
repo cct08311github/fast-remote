@@ -100,7 +100,23 @@ public sealed record Inventory
     /// </summary>
     public bool MaySendPassword(Host host) => host.Allowed is { } allowed && allowed == AllowanceFor(host);
 
-    public string? AllowanceFor(Host host) => AccountOf(host) is { } account ? $"{host.Protocol} {host.Address.ToLowerInvariant()} {host.RealPort} {account.Id}" : null;
+    public string? AllowanceFor(Host host) =>
+        AccountOf(host) is { } account ? $"{host.Protocol} {Counted(host.Address)} {host.RealPort} {Counted(account.User)} {Counted(account.Domain)} {account.Id}" : null;
+
+    // The length in front tells where a value ends, whatever is in it. The account id stays last.
+    private static string Counted(string value) => $"{value.Length}:{value.ToLowerInvariant()}";
+
+    /// <summary>What the person reads before a saved password is sent to this host for the first time.</summary>
+    public string PasswordQuestion(Host host)
+    {
+        var account = AccountOf(host)!;
+        var user = account.User.Length > 0 ? account.User : "（未填）";
+        var domain = account.Domain.Length > 0 ? account.Domain : "（無）";
+        return $"帳號「{account.Name}」的密碼還沒有送到下面這台主機。請確認內容正確。\n連線方式：{host.Protocol.ToString().ToUpperInvariant()}\n位址：{host.Address}\n連接埠：{host.RealPort}\n使用者：{user}\n網域：{domain}";
+    }
+
+    /// <summary>The address, and the port when it is not the usual one.</summary>
+    public static string PlaceText(Host host) => host.RealPort == (host with { Port = 0 }).RealPort ? host.Address : $"{host.Address}，連接埠 {host.RealPort}";
 
     /// <summary>
     /// Stores a password that was typed for one host, with its account, and allows that host. Nobody was asked about this
@@ -146,9 +162,17 @@ public sealed record Inventory
     public SavedSend StillSend(Host then, Account account)
     {
         if (Hosts.FirstOrDefault(h => h.Id == then.Id) is not { } now) return SavedSend.Gone;
-        return now.Protocol == then.Protocol && now.Address == then.Address && now.RealPort == then.RealPort && AccountOf(now)?.Id == account.Id && MaySendPassword(now)
-            ? SavedSend.Go : SavedSend.StartAgain;
+        return IsAsItWas(then, account) && MaySendPassword(now) ? SavedSend.Go : SavedSend.StartAgain;
     }
+
+    /// <summary>
+    /// Whether the host is still listed and leads to the same place with the same sign-in as when an attempt began. An
+    /// attempt with a saved password is cancelled when not.
+    /// </summary>
+    public bool IsAsItWas(Host then, Account account) =>
+        Hosts.FirstOrDefault(h => h.Id == then.Id) is { } now && now.Protocol == then.Protocol && now.RealPort == then.RealPort
+        && string.Equals(now.Address, then.Address, StringComparison.OrdinalIgnoreCase) && AccountOf(now) is { } used && used.Id == account.Id
+        && string.Equals(used.User, account.User, StringComparison.OrdinalIgnoreCase) && string.Equals(used.Domain, account.Domain, StringComparison.OrdinalIgnoreCase);
 
     public Place PlaceOf(Host host) => GroupsOf(host).Select(g => g.Place).FirstOrDefault(p => p != Place.None);
 
