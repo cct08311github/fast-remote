@@ -183,6 +183,66 @@ public sealed class Moves
     }
 }
 
+/// <summary>
+/// The regular look at the keyboard also has to see to the prompts of Windows. A move of the keyboard that fails inside a
+/// look is noted, once for each look, and the look goes on. Elsewhere its error goes on to the caller. All on one thread.
+/// </summary>
+/// <param name="note">Takes the first failure of a look.</param>
+public sealed class LookGuard(Action<Exception> note)
+{
+    private int _depth;
+    private bool _isNoted;
+
+    public void During(Action look)
+    {
+        if (_depth++ == 0) _isNoted = false;
+        try { look(); }
+        finally { _depth--; }
+    }
+
+    public void Move(Action move)
+    {
+        try { move(); }
+        catch (Exception problem) when (_depth > 0 && problem is not OutOfMemoryException)
+        {
+            if (!_isNoted) note(problem);
+            _isNoted = true;
+        }
+    }
+}
+
+/// <summary>
+/// A request for the keyboard can wait for the moves that run. While the keyboard is stuck, after a move that failed or
+/// did not get it back, none is sent: the newest is kept for when a move has succeeded. All on one thread.
+/// </summary>
+public sealed class HeldRequest<T> where T : class
+{
+    private T? _held;
+
+    /// <summary>Keeps this one, which could not even be asked for now.</summary>
+    public void Keep(T to) => _held = to;
+
+    public void Send(T to, bool isWanted, bool isStuck, Action<T> send)
+    {
+        if (!isWanted) return;
+        if (isStuck) _held = to;
+        else send(to);
+    }
+
+    /// <summary>The one that was kept, once, if it is still the one that should have the keyboard.</summary>
+    public T? Take(Func<T, bool> isStillWanted)
+    {
+        var held = _held;
+        _held = null;
+        return held is not null && isStillWanted(held) ? held : null;
+    }
+
+    public void Forget(T to)
+    {
+        if (_held == to) _held = null;
+    }
+}
+
 /// <summary>The order in which the keyboard moves from one window of a connection to another.</summary>
 public static class HandOver
 {

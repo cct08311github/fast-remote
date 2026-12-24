@@ -24,7 +24,9 @@ internal static unsafe partial class Keyboard
     private const nint NeverActive = 0x08000000;
     // Without a new size or place, without activating, and without waiting for the other process.
     private const uint OnlyRaise = 0x1 | 0x2 | 0x10 | 0x4000;
-    private static readonly DispatcherTimer Look = new(TimeSpan.FromMilliseconds(Often), DispatcherPriority.Input, (_, _) => Check());
+    private static readonly LookGuard Guard = new(problem => Note($"a move of the keyboard failed in a look: {problem.GetType().Name}"));
+    private static readonly HeldRequest<RdpProcess> Held = new();
+    private static readonly DispatcherTimer Look = new(TimeSpan.FromMilliseconds(Often), DispatcherPriority.Input, (_, _) => Guard.During(Check));
     private static nint _window;
     // The top window that had the keyboard when the prompts were last collected.
     private static nint _focusRoot;
@@ -162,6 +164,7 @@ internal static unsafe partial class Keyboard
         if (_isStuck || !MayOpen() || HasPrompt())
         {
             Note("There, refused");
+            if (_isStuck) Held.Keep(connection);
             Expect();
             return;
         }
@@ -240,7 +243,7 @@ internal static unsafe partial class Keyboard
     public static void Allow(IReadOnlyList<Tab> tabs, Tab? open)
     {
         var shell = (Application.Current as FastRemoteApp)?.Window?.TryGetPlatformHandle()?.Handle ?? 0;
-        KeyboardMove.Do(shell, open is RdpTab rdp ? rdp.Holder : 0, isOvertaken =>
+        Guard.Move(() => KeyboardMove.Do(shell, open is RdpTab rdp ? rdp.Holder : 0, isOvertaken =>
             {
                 // A copy: a message that is handed over meanwhile can close a tab.
                 foreach (var tab in tabs.ToArray())
@@ -252,8 +255,14 @@ internal static unsafe partial class Keyboard
             () => open?.MayHaveKeyboard(true), () => Usable(shell), Note, (moved, wasRetried) =>
             {
                 if (wasRetried) Retried++;
+                var wasStuck = _isStuck;
                 _isStuck = moved == Moved.Kept;
-                if (!_isStuck) return;
+                if (!_isStuck)
+                {
+                    // What waited for the keyboard while it was stuck is asked for now, if it is still in front.
+                    if (wasStuck && Held.Take(IsInFront) is { } waiting) There(waiting);
+                    return;
+                }
                 open?.MayHaveKeyboard(false);
                 Stuck++;
                 Note("a connection kept the keyboard although its window is closed to input");
@@ -266,13 +275,16 @@ internal static unsafe partial class Keyboard
             {
                 _isStuck = true;
                 Expect();
-            });
+            }));
     }
+
+    private static bool IsInFront(RdpProcess connection) =>
+        (Application.Current as FastRemoteApp)?.Window?.Current is RdpTab tab && tab.ProcessId == connection.Id;
 
     // While a move of the keyboard runs, the window of the connection can still be closed to input, so it is asked after it.
     private static void AskForFocus(RdpProcess connection) => KeyboardMove.After(() =>
     {
-        if (_connection == connection) connection.Send("focus");
+        Held.Send(connection, _connection == connection, _isStuck, to => to.Send("focus"));
     });
 
     /// <summary>A connection has ended. Nothing must be sent to it any more.</summary>
@@ -280,6 +292,7 @@ internal static unsafe partial class Keyboard
     {
         if (_connection == connection) _connection = null;
         if (_return == connection) _return = null;
+        Held.Forget(connection);
         // It can have been the one that was clicked into.
         _isInPicture = false;
     }

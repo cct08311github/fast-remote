@@ -312,6 +312,73 @@ public sealed class ReviewTests : IDisposable
     }
 
     [Fact]
+    public void AMoveThatFailsInALookDoesNotEndTheLook()
+    {
+        var noted = new List<string>();
+        var guard = new LookGuard(problem => noted.Add(problem.Message));
+        var seen = 0;
+        void Look()
+        {
+            guard.Move(() => throw new InvalidOperationException("first"));
+            // The second move of a look is still tried.
+            guard.Move(() => { seen++; throw new InvalidOperationException("second"); });
+            seen++;
+        }
+        guard.During(Look);
+        Assert.Equal(2, seen);
+        Assert.Equal(["first"], noted);
+        // Once for each look.
+        guard.During(Look);
+        Assert.Equal(["first", "first"], noted);
+        // Outside a look the error goes on.
+        Assert.Throws<InvalidOperationException>(() => guard.Move(() => throw new InvalidOperationException()));
+        Assert.Equal(2, noted.Count);
+    }
+
+    [Fact]
+    public void ARequestThatWaitsIsNotSentAfterAFailedMoveAndIsAskedForAgainAfterASuccessfulOne()
+    {
+        var moves = new Moves();
+        var held = new HeldRequest<string>();
+        var sent = new List<string>();
+        var isStuck = false;
+        Assert.Throws<InvalidOperationException>(() => moves.Run(_ =>
+        {
+            moves.Then(() => held.Send("front", true, isStuck, sent.Add));
+            throw new InvalidOperationException();
+        }, () => isStuck = true));
+        Assert.Empty(sent);
+        // The next look makes the move again.
+        moves.Run(_ => isStuck = false);
+        Assert.Equal("front", held.Take(_ => true));
+        // Once only.
+        Assert.Null(held.Take(_ => true));
+    }
+
+    [Fact]
+    public void ARequestForTheKeyboardIsOnlyKeptWhileItIsStuckAndWanted()
+    {
+        var held = new HeldRequest<string>();
+        var sent = new List<string>();
+        held.Send("now", true, false, sent.Add);
+        held.Send("unwanted", false, false, sent.Add);
+        held.Send("unwanted and stuck", false, true, sent.Add);
+        Assert.Equal(["now"], sent);
+        Assert.Null(held.Take(_ => true));
+        // The newest one counts.
+        held.Send("older", true, true, sent.Add);
+        held.Keep("newer");
+        Assert.Equal("newer", held.Take(_ => true));
+        // Not one that is not in front any more, and not one that has ended.
+        held.Keep("behind");
+        Assert.Null(held.Take(_ => false));
+        Assert.Null(held.Take(_ => true));
+        held.Keep("ended");
+        held.Forget("ended");
+        Assert.Null(held.Take(_ => true));
+    }
+
+    [Fact]
     public void NoTextAdvisesAnAccountWithoutASavedPassword()
     {
         var (_, text, _) = RdpReasons.Explain(99999, 0, false, saved: true);
