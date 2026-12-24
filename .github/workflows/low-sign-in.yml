@@ -1,0 +1,70 @@
+name: low-sign-in
+
+# Before every release, started by hand: the published program with its whole main window signs in at low integrity, as
+# the person gets it, against a server in WSL that does not share the accounts of the computer.
+# See tests/FastRemote.WindowsCheck/LowSignIn.cs. The label is for a branch: a workflow can be started by hand only once
+# its file is on main. Take the label off and put it on again for another run. GitHub starts nothing while the head
+# commit's message has [skip ci].
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  # With the label in it, so that putting another label on does not cancel a run that is going.
+  group: low-sign-in-${{ github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  AVALONIA_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  check:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'run-low-sign-in'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore FastRemote.slnx --locked-mode
+      - name: Build the program and the check
+        shell: pwsh
+        run: |
+          dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build tests/FastRemote.WindowsCheck -c Release -o artifacts/check
+      - name: Set up the server
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./tools/prepare-nla-server.ps1
+      - name: Sign in at low integrity
+        shell: pwsh
+        timeout-minutes: 18
+        run: |
+          artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote/FastRemote.exe artifacts/results/unchanged --low-sign-in
+          # 3: the unchanged product cannot sign in to this server. Then the product that differs in one value.
+          if ($LASTEXITCODE -ne 3) { exit $LASTEXITCODE }
+          dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote-changed --artifacts-path artifacts/build-changed `
+            "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/FastRemote.WindowsCheck/LowSignIn.targets" -p:LowSignInChanged=true
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote-changed/FastRemote.exe artifacts/results/changed --low-sign-in --changed
+          exit $LASTEXITCODE
+      - name: The end of the server's log
+        if: failure()
+        shell: pwsh
+        run: Get-Content C:\target\server.log -ErrorAction Ignore | Where-Object { $_ -notmatch '^\s+[/+-]' } | Select-Object -Last 60
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: low-sign-in-results
+          path: artifacts/results
+          retention-days: 14

@@ -1,0 +1,269 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.Versioning;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.VisualTree;
+using FastRemote.Core;
+
+namespace FastRemote.App;
+
+/// <summary>
+/// Drives the main window for the check that signs in at low integrity, as the person gets it, against a server that does
+/// not share the accounts of this computer: tests/FastRemote.WindowsCheck, LowSignIn.cs. The list is made up, and
+/// RdpProcess.SignsInHere and ForTests stay as they are, false. It writes "stage ..." when the program that started it has
+/// to look or to use the mouse or the keyboard, and goes on at its answer. What it sees itself it writes as
+/// "result item pass|fail facts", with tabs in between.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal static class LowSignInTest
+{
+    public static void Run(MainWindow window, IClassicDesktopStyleApplicationLifetime desktop) => window.Opened += async (_, _) =>
+    {
+        var code = 1;
+        try
+        {
+            // The texts are Chinese, and the other side reads UTF-8.
+            Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+            code = await Steps(window, desktop);
+        }
+        catch (Exception problem) when (problem is not OutOfMemoryException)
+        {
+            Result("steps", false, $"{problem.GetType().Name}: {problem.Message}");
+        }
+        finally
+        {
+            foreach (var tab in window.Tabs.ToArray()) window.Close(tab);
+            // The connection processes get their normal time to end.
+            await Task.Delay(4000);
+            desktop.Shutdown(code);
+        }
+    };
+
+    private static void Result(string item, bool passed, string facts) =>
+        Console.WriteLine($"result\t{item}\t{(passed ? "pass" : "fail")}\t{facts.ReplaceLineEndings(" ")}");
+
+    private static async Task<string> Stage(string what)
+    {
+        await Task.Delay(300);
+        Console.WriteLine($"stage {what}");
+        return await Task.Run(Console.ReadLine) ?? "";
+    }
+
+    private static async Task<bool> Until(int seconds, Func<bool> done)
+    {
+        for (var time = Stopwatch.StartNew(); !done(); await Task.Delay(20))
+            if (time.Elapsed.TotalSeconds > seconds) return false;
+        return true;
+    }
+
+    private static async Task<int> Steps(MainWindow window, IClassicDesktopStyleApplicationLifetime desktop)
+    {
+#if NEGOTIATE_FOR_TEST
+        Console.WriteLine("note this program differs from the product in one value: PutNegotiateSecurity is true");
+#endif
+        var user = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_USER") ?? "";
+        var password = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? "";
+        var address = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_HOST") ?? "";
+        var port = int.Parse(Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PORT") ?? "0");
+        // A connection process gets the environment of this one, and a person's has no password in it.
+        Environment.SetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD", null);
+        Account Make(string name, string secret)
+        {
+            var id = Guid.NewGuid();
+            return new Account { Id = id, Name = name, User = user, Domain = "TARGET", Secret = Secrets.Protect(secret, id.ToString()) };
+        }
+        var (right, wrong) = (Make("測試帳號", password), Make("錯誤密碼", "wrong" + Guid.NewGuid()));
+        Host desk = new() { Id = Guid.NewGuid(), Name = "測試主機", Address = address, Port = port, Account = right.Id },
+            refused = desk with { Id = Guid.NewGuid(), Name = "密碼錯誤", Account = wrong.Id },
+            // Without an account the tab shows its card with text boxes, inside the main window.
+            bare = desk with { Id = Guid.NewGuid(), Name = "沒有帳號", Account = null };
+        window.Book.Change(i => i with { Accounts = [.. i.Accounts, right, wrong], Hosts = [desk, refused, bare, .. i.Hosts] });
+        // So that every place that is clicked is on the screen.
+        window.WindowState = WindowState.Maximized;
+        window.Activate();
+        await Task.Delay(1000);
+        // A click on the status line, where it does nothing but put the window in front, as a person has it.
+        var foot = ((Grid)window.Content!).Children.Single(c => Grid.GetRow(c) == 2);
+        var place = foot.PointToScreen(new Point(foot.Bounds.Width / 2, foot.Bounds.Height / 2));
+        await Stage($"click {place.X} {place.Y}");
+
+        // The question, answered with the mouse.
+        window.Open(desk);
+        var remote = (RdpTab)window.Current!;
+        if (!await Answer("question")) return 1;
+        await Until(90, () => remote.State != TabState.Connecting);
+        if (remote.State != TabState.Connected)
+        {
+            Result("signin", false, $"the tab ended with \"{remote.Detail}\": {remote.CardText}");
+            return 3;
+        }
+        await Stage("activated signin");
+        await Stage($"integrity integrity {remote.ProcessId}");
+
+        // Up 15 s later, and the process answers what it is asked all the time.
+        await Task.Delay(15_000);
+        var process = typeof(RdpTab).GetField("_process", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(remote) as RdpProcess;
+        var mostOpen = 0;
+        for (var i = 0; i < 40 && process is not null; i++, await Task.Delay(100))
+            mostOpen = Math.Max(mostOpen, Volatile.Read(ref process.Unanswered));
+        // A question goes out every 250 ms, so a process that answers never has many of them open.
+        Result("up", remote.State == TabState.Connected && process is not null && mostOpen <= 4,
+            $"15 s after the sign-in the tab is {remote.State}; in 4 s at most {mostOpen} questions were without an answer");
+        await Stage($"picture {(long)remote.Holder}");
+
+        // Real keys: to the server from the remote desktop, and not from the main window, the search or a text box.
+        async Task<bool> OnRemote()
+        {
+            if (window.SearchBox.IsVisible) window.SearchBox.Hide();
+            window.Activate();
+            window.Select(remote);
+            return await Until(5, () => Keyboard.Owner() == remote.ProcessId);
+        }
+        bool IsHere() => Keyboard.Owner() == Environment.ProcessId;
+        Result("keys-reach", await Until(5, () => Keyboard.Owner() == remote.ProcessId), "after the sign-in the remote desktop has the keyboard");
+        await Stage("keys-reach keys-reach");
+
+        await Stage($"click {place.X} {place.Y}");
+        Result("keys-main", await Until(3, IsHere), "after a click on the status line the keyboard is with the main window");
+        await Stage("keys-stay keys-main");
+        if (window.SearchBox.IsVisible) window.SearchBox.Hide();
+        Result("keys-main", await OnRemote(), "back in the remote desktop");
+        await Stage("keys-reach keys-main");
+
+        window.Find("zzzz");
+        Result("keys-search", await Until(3, () => window.SearchBox is { IsVisible: true, IsActive: true } && IsHere()), "the search is open and has the keyboard");
+        await Stage("keys-stay keys-search");
+        Result("keys-search", window.SearchBox.Typed.Equals("zzzzqxz", StringComparison.OrdinalIgnoreCase), $"the search box has \"{window.SearchBox.Typed}\"");
+        Result("keys-search", await OnRemote(), "back in the remote desktop");
+
+        window.Open(bare);
+        var other = (RdpTab)window.Current!;
+        if (!await Until(10, () => other.Asking is not null)) { Result("switches", false, $"no card with text boxes: {other.Detail}"); return 1; }
+        var box = other.Asking!.User;
+        async Task ToBox()
+        {
+            if (window.SearchBox.IsVisible) window.SearchBox.Hide();
+            window.Activate();
+            window.Select(other);
+            await Task.Yield();
+            box.Focus();
+        }
+        bool InBox() => IsHere() && window.IsActive && window.FocusManager?.GetFocusedElement() == box;
+        await OnRemote();
+        await ToBox();
+        await Until(3, InBox);
+        box.Text = "";
+        await Stage("keys-stay keys-box");
+        Result("keys-box", InBox() && string.Equals(box.Text, "qxz", StringComparison.OrdinalIgnoreCase), $"the text box of the main window has \"{box.Text}\"");
+
+        // 50 changes between the remote desktop, the search and the text box.
+        var (wrongPlace, turns) = (0, new[] { 0, 1, 2, 0, 2, 1 });
+        for (var i = 0; i < 50; i++)
+        {
+            var to = turns[i % turns.Length];
+            if (to == 0)
+            {
+                if (window.SearchBox.IsVisible) window.SearchBox.Hide();
+                window.Activate();
+                window.Select(remote);
+            }
+            else if (to == 1) window.Find();
+            else await ToBox();
+            bool Right() => to switch
+            {
+                0 => Keyboard.Owner() == remote.ProcessId,
+                1 => window.SearchBox is { IsVisible: true, IsActive: true } && IsHere(),
+                _ => InBox(),
+            };
+            await Until(1, Right);
+            await Task.Delay(i % 10 * 12);
+            if (Right()) continue;
+            await Task.Delay(80);
+            if (Right()) continue;
+            wrongPlace++;
+            Console.WriteLine($"fact change {i}: meant for the {(to == 0 ? "remote desktop" : to == 1 ? "search" : "text box")}, the keyboard is with process {Keyboard.Owner()}");
+        }
+        Result("switches", wrongPlace == 0 && remote.State == TabState.Connected,
+            $"50 changes, the keyboard in the wrong place {wrongPlace} times, taken back {Keyboard.TakenBack} times; the tab is {remote.State}");
+        if (window.SearchBox.IsVisible) window.SearchBox.Hide();
+        window.Close(other);
+        Result("keys-after", await OnRemote(), "the remote desktop has the keyboard after the changes");
+        await Stage("keys-reach keys-after");
+
+        // A new size of the window. Whether the server takes one, the program that started this asks the server.
+        await Stage("size-before");
+        window.WindowState = WindowState.Normal;
+        (window.Width, window.Height) = (900, 640);
+        await Task.Delay(7000);
+        await Stage($"size-after {remote.HolderSize.Width} {remote.HolderSize.Height}");
+        Result("up-after-resize", remote.State == TabState.Connected, $"after a new size of the window the tab is {remote.State}");
+        window.WindowState = WindowState.Maximized;
+        await Task.Delay(1000);
+
+        // Closing the tab ends its process, and the main window stays.
+        await Stage($"watch {remote.ProcessId}");
+        window.Close(remote);
+        await Stage("gone close");
+        Result("close", window.IsVisible && window.Tabs.Count == 0, $"the main window is {(window.IsVisible ? "there" : "gone")}, with {window.Tabs.Count} tabs");
+
+        // Again. The yes was kept, so there is no question.
+        window.Open(window.Book.Now.Hosts.Single(h => h.Id == desk.Id));
+        remote = (RdpTab)window.Current!;
+        await Until(90, () => remote.State != TabState.Connecting);
+        Result("again", remote.State == TabState.Connected, $"the tab is {remote.State}: {remote.Detail}");
+        await Stage("activated again");
+        await Stage($"integrity again {remote.ProcessId}");
+
+        // A wrong password goes out once.
+        await Stage("wrong-mark");
+        window.Open(refused);
+        var bad = (RdpTab)window.Current!;
+        if (await Answer("wrong"))
+        {
+            await Until(90, () => bad.State != TabState.Connecting);
+            await Task.Delay(15_000);
+            Result("wrong", bad.State == TabState.Ended && bad.Detail == "登入被拒絕" && window.Book.Now.Accounts.Single(a => a.Id == wrong.Id).Refused,
+                $"15 s later the tab is {bad.State}: \"{bad.Detail}\"");
+            await Stage("wrong-once");
+            // Asking again opens the account instead of sending the same password.
+            bad.Connect();
+            Result("wrong", await Until(5, () => desktop.Windows.Any(w => w is AccountWindow)), "connecting once more asks for a new password");
+            await Task.Delay(3000);
+            await Stage("wrong-once");
+            foreach (var open in desktop.Windows.OfType<AccountWindow>().ToArray()) open.Close();
+        }
+        window.Close(bad);
+
+        // A connection process that dies.
+        window.Select(remote);
+        await Task.Delay(1000);
+        await Stage($"kill {remote.ProcessId}");
+        await Until(20, () => remote.State == TabState.Ended);
+        Result("crash", remote.State == TabState.Ended && remote.Detail == "停止運作" && remote.CardText.StartsWith("這條連線停止運作", StringComparison.Ordinal),
+            $"the tab is {remote.State}: \"{remote.Detail}\", its card: {remote.CardText}");
+        window.Find();
+        Result("crash", await Until(3, () => window.SearchBox is { IsVisible: true, IsActive: true }), "and the main window still opens its search");
+        window.SearchBox.Hide();
+
+        Result("low-as-the-person", !RdpProcess.SignsInHere && !RdpProcess.ForTests,
+            $"RdpProcess.SignsInHere is {RdpProcess.SignsInHere}, ForTests {RdpProcess.ForTests}");
+        return 0;
+
+        // The question about a saved password: it is there, nothing has happened without it, and a real click says yes.
+        async Task<bool> Answer(string item)
+        {
+            Button? Yes() => desktop.Windows.OfType<SmallWindow>().SelectMany(w => w.GetVisualDescendants()).OfType<Button>().FirstOrDefault(b => b.Content as string == "送出並連線");
+            if (!await Until(15, () => Yes() is { Bounds.Width: > 0 })) { Result(item, false, "the question about sending the saved password did not appear"); return false; }
+            // A question of this kind takes no click in its first moment.
+            await Task.Delay(1500);
+            var yes = Yes()!;
+            var middle = yes.PointToScreen(new Point(yes.Bounds.Width / 2, yes.Bounds.Height / 2));
+            await Stage($"click {middle.X} {middle.Y}");
+            var gone = await Until(5, () => Yes() is null);
+            Result(item, gone, gone ? "the question appeared, and a real click on its button answered it" : "the question stayed after a click on its button");
+            return gone;
+        }
+    }
+}

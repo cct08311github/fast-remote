@@ -28,7 +28,7 @@ internal static partial class Program
         if (OperatingSystem.IsWindows() && arguments is ["--selftest-ime", _, "--block-legacy-ime"]) ProcessHardening.BlockExtensionPoints();
 
         // The self-tests show made-up hosts, and neither read nor write the person's own.
-        var selfTest = arguments is ["--selftest" or "--selftest-ime" or "--selftest-silent", var folder, ..] ? Directory.CreateDirectory(folder).FullName : null;
+        var selfTest = arguments is ["--selftest" or "--selftest-ime" or "--selftest-silent" or "--selftest-low", var folder, ..] ? Directory.CreateDirectory(folder).FullName : null;
         var forInput = arguments is ["--selftest-ime", ..];
         var forSilence = arguments is ["--selftest-silent", ..];
         using var first = selfTest is null ? FirstInstance.Become() : null;
@@ -114,6 +114,7 @@ internal sealed class FastRemoteApp(string? selfTest, bool forInput, bool forSil
             };
             desktop.MainWindow = Window = window;
             if (forSilence && OperatingSystem.IsWindows()) SilentHostTest.Run(window, desktop);
+            else if (selfTest is not null && OperatingSystem.IsWindows() && Environment.GetCommandLineArgs().Contains("--selftest-low")) LowSignInTest.Run(window, desktop);
             else if (selfTest is not null && !forInput && !forSilence) SelfTest.Run(window, selfTest, desktop);
             else if (selfTest is not null && OperatingSystem.IsWindows()) ImeTest.Run(window, selfTest, desktop);
             else if (selfTest is not null) window.Opened += (_, _) => desktop.Shutdown(1);

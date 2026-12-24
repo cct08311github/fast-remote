@@ -59,6 +59,10 @@ internal sealed unsafe partial class MainProgram : IDisposable
 
     public void Run() => Require(ResumeThread(_thread) != uint.MaxValue, "ResumeThread");
 
+    /// <summary>Its standard input, and its standard output together with its standard error.</summary>
+    public Stream Input => _input;
+    public Stream Output => _output;
+
     /// <summary>The mandatory label of the process as Windows has it now, in the form of SDDL.</summary>
     public string Label()
     {

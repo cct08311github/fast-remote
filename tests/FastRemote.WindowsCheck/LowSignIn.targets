@@ -1,0 +1,30 @@
+<Project>
+  <!-- Only for the check at low integrity, never for a release. The server of that check wants the X.224 negotiation before
+       TLS, which the product leaves out. This file is in no build unless a command names it:
+
+         dotnet publish src/FastRemote.App ... -p:CustomAfterMicrosoftCommonTargets=(full path of this file)
+             -p:LowSignInChanged=true (and a folder of its own for what is built, with the artifacts-path switch)
+
+       Then a copy of RdpControl.cs that differs in one value is compiled in the place of the product's file, and the
+       program says so when the check runs it. The build stops if the line is not found. -->
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'FastRemote.App' And '$(LowSignInChanged)' == 'true'">
+    <DefineConstants>$(DefineConstants);NEGOTIATE_FOR_TEST</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'FastRemote.Rdp' And '$(LowSignInChanged)' == 'true'">
+    <Compile Remove="RdpControl.cs" />
+  </ItemGroup>
+  <Target Name="LowSignInNegotiate" BeforeTargets="CoreCompile" Condition="'$(MSBuildProjectName)' == 'FastRemote.Rdp' And '$(LowSignInChanged)' == 'true'">
+    <PropertyGroup>
+      <NegotiateFrom>Set(target, PutNegotiateSecurity, false)</NegotiateFrom>
+      <NegotiateTo>Set(target, PutNegotiateSecurity, true)</NegotiateTo>
+      <Original>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/RdpControl.cs'))</Original>
+      <Changed>$([MSBuild]::Escape($(Original.Replace($(NegotiateFrom), $(NegotiateTo)))))</Changed>
+    </PropertyGroup>
+    <Error Condition="!$(Original.Contains($(NegotiateFrom)))" Text="The line to change is not in RdpControl.cs" />
+    <Message Importance="high" Text="NOT THE PRODUCT: built with PutNegotiateSecurity true, for the check at low integrity only" />
+    <WriteLinesToFile File="$(IntermediateOutputPath)RdpControl.negotiate.cs" Lines="$(Changed)" Overwrite="true" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)RdpControl.negotiate.cs" />
+    </ItemGroup>
+  </Target>
+</Project>

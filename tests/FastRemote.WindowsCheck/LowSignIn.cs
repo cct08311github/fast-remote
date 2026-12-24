@@ -1,0 +1,291 @@
+using System.Diagnostics;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using FastRemote.Core;
+
+namespace FastRemote.WindowsCheck;
+
+/// <summary>
+/// The sign-in at low integrity, as the person gets it: the published program with its whole main window, started as a
+/// person who is no administrator, against the server that tools/prepare-nla-server.ps1 sets up, which does not share the
+/// accounts of this computer. To be run before every release, by the workflow low-sign-in. The program drives its main
+/// window (src/FastRemote.App/LowSignInTest.cs); from here come the mouse and the keys, and what can be seen from outside:
+/// the server's log and its keys, the integrity and the label of the connection process, and the screen.
+///
+/// First the unchanged product, with a relay that does the X.224 negotiation. Exit 3: it cannot sign in that way, and the
+/// product has to be published again with tests/FastRemote.WindowsCheck/LowSignIn.targets and given here with --changed.
+/// </summary>
+internal static unsafe partial class LowSignIn
+{
+    // Each of these has to be there, and passed.
+    private static readonly string[] Required =
+    [
+        "question", "signin", "integrity", "up", "picture", "keys-reach", "keys-main", "keys-search", "keys-box", "switches",
+        "keys-after", "up-after-resize", "close", "again", "wrong", "crash", "low-as-the-person", "nothing-left",
+    ];
+    private const string Note = "note this program differs from the product in one value";
+
+    public static int Run(string program, string results, bool isChanged)
+    {
+        if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
+        {
+            Console.WriteLine("This presses keys and clicks, and signs in to a server that only a throwaway computer has. It only runs on GitHub.");
+            return 2;
+        }
+        Console.OutputEncoding = Encoding.UTF8;
+        var target = IPEndPoint.Parse(Setting("FASTREMOTE_NLA_SERVER"));
+        var events = Setting("FASTREMOTE_NLA_EVENTS");
+        var serverLog = Setting("FASTREMOTE_NLA_LOG");
+        var relay = new LowSignInRelay(target, negotiates: !isChanged);
+        Environment.SetEnvironmentVariable("FASTREMOTE_TEST_PORT", relay.Port.ToString());
+        Console.WriteLine(isChanged
+            ? "The program here differs from the product in one value: PutNegotiateSecurity is true, so that it does the X.224 negotiation itself. Everything else is the product."
+            : "The unchanged product; the relay does the X.224 negotiation with the server.");
+
+        var said = new Dictionary<string, List<(bool Passed, string Facts)>>();
+        var notTested = new List<(string Item, string Why)>
+        {
+            ("clipboard", "freerdp-shadow 3.33.1 opens no clipboard channel (server/shadow/shadow_channels.c)"),
+        };
+        void Set(string item, bool passed, string facts)
+        {
+            if (!said.TryGetValue(item, out var list)) said[item] = list = [];
+            list.Add((passed, facts));
+            Console.WriteLine($"  = {item}: {(passed ? "pass" : "FAIL")}: {facts}");
+        }
+
+        const string activation = "shadow_client_post_connect]: Client from", refusal = "client authentication failure";
+        var activations = 0;
+        var sawNote = false;
+        var (connectionsBefore, refusalsBefore) = (0, 0);
+        (int Width, int Height) screenBefore = default;
+        Process? watched = null;
+        var folder = Directory.CreateDirectory($"{results}/app").FullName;
+        using var app = new MainProgram(program, "--selftest-low", folder);
+        using var process = Process.GetProcessById(app.Id);
+        _ = process.SafeHandle;
+        using var tooLong = new Timer(_ => { try { process.Kill(true); } catch (Exception) { } }, null, 480_000, Timeout.Infinite);
+        app.Run();
+        using var lines = new StreamReader(app.Output, Encoding.UTF8);
+        var clock = Stopwatch.StartNew();
+        while (lines.ReadLine() is { } line)
+        {
+            Console.WriteLine($"    {clock.ElapsedMilliseconds,6} ms: {line}");
+            if (line.StartsWith(Note, StringComparison.Ordinal)) sawNote = true;
+            if (line.Split('\t') is ["result", var item, var verdict, var facts]) Set(item, verdict == "pass", facts);
+            if (!line.StartsWith("stage ", StringComparison.Ordinal)) continue;
+            var stage = line.Split(' ');
+            try { Stage(stage); }
+            catch (Exception problem) when (problem is not OutOfMemoryException) { Set($"stage {stage[1]}", false, $"{problem.GetType().Name}: {problem.Message}"); }
+            app.Input.Write("ok\n"u8);
+            app.Input.Flush();
+        }
+        var exit = process.WaitForExit(20_000) ? process.ExitCode : -1;
+
+        void Stage(string[] stage)
+        {
+            switch (stage)
+            {
+                case ["stage", "click", var x, var y]:
+                    MainWindow.Click(int.Parse(x), int.Parse(y));
+                    break;
+                case ["stage", "activated", var item]:
+                    var seen = Until(15_000, () => Count(serverLog, activation) > activations);
+                    activations = Count(serverLog, activation);
+                    Set(item == "signin" ? "signin" : "again", seen, seen ? "the server's log says that the client is activated" : "the server's log says nothing of an activated client");
+                    break;
+                case ["stage", "integrity", var item, var id]:
+                    var connection = int.Parse(id);
+                    var (integrity, label) = Look(connection);
+                    Set(item, integrity == 0x1000 && LabelRule.Protects(label, false, true),
+                        $"the connection process {connection} has integrity 0x{integrity:X} and the label \"{label}\"");
+                    break;
+                case ["stage", "picture", var handle]:
+                    var holder = (nint)long.Parse(handle);
+                    var share = 0.0;
+                    var drawn = Until(30_000, () => (share = Green(holder)) > 0.3);
+                    Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/signed-in.png");
+                    Set("picture", drawn, $"{share:P0} of the place of the remote desktop has the colour of the server's screen");
+                    break;
+                case ["stage", "keys-reach", var item]:
+                    Thread.Sleep(700);
+                    var before = Shared(events).Length;
+                    Type();
+                    var codes = "";
+                    var arrived = Until(8000, () => (codes = Keys(events, before)) == "24 53 52");
+                    Set(item, arrived, $"Q X Z typed into the remote desktop; the server noted the key codes \"{codes}\"");
+                    break;
+                case ["stage", "keys-stay", var item]:
+                    var mark = Shared(events).Length;
+                    Type();
+                    Thread.Sleep(4000);
+                    var leaked = Keys(events, mark);
+                    Set(item, leaked == "", leaked == "" ? "Q X Z typed here did not reach the server" : $"Q X Z typed here reached the server: \"{leaked}\"");
+                    break;
+                case ["stage", "size-before"]:
+                    screenBefore = ServerScreen();
+                    break;
+                case ["stage", "size-after", var width, var height]:
+                    var after = ServerScreen();
+                    if (after != default && after != screenBefore)
+                        Set("resize", true, $"the server's screen went from {screenBefore} to {after}");
+                    else notTested.Add(("resize", $"freerdp-shadow keeps its screen: {screenBefore} before, {after} with a place of {width}x{height}"));
+                    break;
+                case ["stage", "watch", var id]:
+                    watched = Process.GetProcessById(int.Parse(id));
+                    _ = watched.SafeHandle;
+                    break;
+                case ["stage", "gone", var item]:
+                    var time = Stopwatch.StartNew();
+                    var ended = watched!.WaitForExit(10_000);
+                    // The program gives it 3 s to end by itself, then ends it.
+                    Set(item, ended && time.ElapsedMilliseconds < 4000,
+                        ended ? $"the process ended {time.ElapsedMilliseconds} ms after the tab was closed, with 0x{watched.ExitCode:X}" : "the process is still there after 10 s");
+                    watched.Dispose();
+                    break;
+                case ["stage", "wrong-mark"]:
+                    Thread.Sleep(1000);
+                    (connectionsBefore, refusalsBefore) = (relay.Connections, Count(serverLog, refusal));
+                    break;
+                case ["stage", "wrong-once"]:
+                    var (connections, refusals) = (relay.Connections - connectionsBefore, Count(serverLog, refusal) - refusalsBefore);
+                    Set("wrong", connections == 1 && refusals == 1, $"the wrong password made {connections} connection(s), and the server refused {refusals} time(s)");
+                    break;
+                case ["stage", "kill", var id]:
+                    using (var dying = Process.GetProcessById(int.Parse(id))) dying.Kill();
+                    break;
+            }
+        }
+
+        if (!isChanged && exit == 3 && relay.Connections > 0 && Passed("question"))
+        {
+            var reason = string.Join("; ", said.GetValueOrDefault("signin", []).Select(s => s.Facts));
+            var errors = Shared(serverLog).Split('\n').Where(l => l.Contains("[ERROR]", StringComparison.Ordinal)).TakeLast(8).ToArray();
+            foreach (var error in errors) Console.WriteLine($"    server: {error.Trim()}");
+            var line = relay.SawTls && Count(serverLog, refusal) == 0
+                // libfreerdp/core/gcc.c, gcc_read_client_core_data, of the server's version. That this is what happened here
+                // is read from the source, not from the server, whose lines follow.
+                ? $"UNCHANGED PRODUCT | not possible with this server: closed after the negotiation that the relay did; FreeRDP closes a client whose serverSelectedProtocol is not the negotiated protocol, and this client did not negotiate. Seen: {reason}"
+                : $"UNCHANGED PRODUCT | did not sign in, not known to be for the negotiation (the program {(relay.SawTls ? "began with TLS" : "did not begin with TLS")}, {Count(serverLog, refusal)} refusals in the server's log): {reason}";
+            Console.WriteLine(line);
+            File.WriteAllText($"{results}/unchanged.txt", line + "\n" + string.Concat(errors.Select(e => e.Trim() + "\n")));
+            return 3;
+        }
+
+        Set("nothing-left", exit == 0 && Until(5000, () => Process.GetProcessesByName(Path.GetFileNameWithoutExtension(program)).Length == 0),
+            $"the program ended with {exit}, and processes of it that stayed: {Process.GetProcessesByName(Path.GetFileNameWithoutExtension(program)).Length}");
+        if (sawNote != isChanged) Set("low-as-the-person", false, isChanged ? "--changed was given, and the program does not say that it is changed" : "the program says that it is changed");
+
+        var table = new List<string> { isChanged ? "THE PRODUCT WITH ONE VALUE CHANGED: PutNegotiateSecurity is true, false in the product" : "THE UNCHANGED PRODUCT, the relay negotiating" };
+        foreach (var item in Required.Concat(said.Keys).Distinct())
+            table.Add($"{(Passed(item) ? "PASS" : "FAIL")} | {item} | {(said.TryGetValue(item, out var list) ? string.Join("; ", list.Select(s => s.Facts)) : "not reached")}");
+        table.AddRange(notTested.Select(n => $"NOT TESTED | {n.Item} | {n.Why}"));
+        Console.WriteLine();
+        foreach (var row in table) Console.WriteLine(row);
+        File.WriteAllLines($"{results}/table.txt", table);
+        return Required.Concat(said.Keys).All(Passed) ? 0 : 1;
+
+        bool Passed(string item) => said.TryGetValue(item, out var list) && list.All(s => s.Passed);
+    }
+
+    private static string Setting(string name) =>
+        Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : throw new InvalidOperationException($"{name} is not set; tools/prepare-nla-server.ps1 sets it.");
+
+    private static bool Until(int milliseconds, Func<bool> done)
+    {
+        for (var clock = Stopwatch.StartNew(); !done(); Thread.Sleep(100))
+            if (clock.ElapsedMilliseconds > milliseconds) return false;
+        return true;
+    }
+
+    private static void Type()
+    {
+        foreach (var key in "QXZ") MainWindow.Press(key);
+    }
+
+    // The files that the server in WSL writes all the time.
+    private static string Shared(string file)
+    {
+        try
+        {
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
+        }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { return ""; }
+    }
+
+    private static int Count(string file, string what) => Shared(file).Split(what).Length - 1;
+
+    // The raw events of the X server name each key by its code: Q is 24, X 53, Z 52.
+    private static string Keys(string events, int from)
+    {
+        var all = Shared(events);
+        var presses = all[Math.Min(from, all.Length)..].Split("(RawKeyPress)").Skip(1)
+            .Select(part => part.Split("detail:") is [_, var rest, ..] ? rest.TrimStart().Split('\n')[0].Trim() : "?");
+        return string.Join(" ", presses.Where(code => code is "24" or "53" or "52"));
+    }
+
+    // The greens of the server's screen, in the place of the picture, which may be larger than that screen of 900x650.
+    private static double Green(nint holder)
+    {
+        var (x, y) = MainWindow.Corner(holder);
+        var (width, height) = MainWindow.Size(holder);
+        if (width < 100 || height < 100) return 0;
+        var picture = Screen.Take(x, y, Math.Min(width, 900), Math.Min(height, 650));
+        var green = picture.Pixels.Count(p => (p >> 16 & 0xFF) < 40 && (p >> 8 & 0xFF) is > 130 and < 190 && (p & 0xFF) is > 66 and < 126);
+        return (double)green / picture.Pixels.Length;
+    }
+
+    private static (int Width, int Height) ServerScreen()
+    {
+        using var asked = Process.Start(new ProcessStartInfo("wsl", ["-d", "target", "-u", "root", "--exec", "bash", "-c", "DISPLAY=:10 xrandr"]) { RedirectStandardOutput = true })!;
+        var text = asked.StandardOutput.ReadToEnd();
+        asked.WaitForExit(10_000);
+        return Regex.Match(text, @"current (\d+) x (\d+)") is { Success: true } size ? (int.Parse(size.Groups[1].Value), int.Parse(size.Groups[2].Value)) : default;
+    }
+
+    /// <summary>The integrity of a process, and its mandatory label as SDDL.</summary>
+    private static (int Integrity, string Label) Look(int id)
+    {
+        const uint queryLimited = 0x1000, readControl = 0x20000, query = 0x8, labelOnly = 0x10;
+        nint process = OpenProcess(queryLimited | readControl, 0, id), token = 0;
+        try
+        {
+            Require(process != 0, "OpenProcess");
+            Require(OpenProcessToken(process, query, &token) != 0, "OpenProcessToken");
+            var told = stackalloc byte[256];
+            uint needed;
+            Require(GetTokenInformation(token, 25, told, 256, &needed) != 0, "GetTokenInformation");
+            var sid = *(byte**)told;
+            var integrity = *(int*)(sid + 8 + 4 * (sid[1] - 1));
+            var data = stackalloc byte[512];
+            Require(GetKernelObjectSecurity(process, labelOnly, data, 512, &needed) != 0, "GetKernelObjectSecurity");
+            char* text;
+            Require(ConvertSecurityDescriptorToStringSecurityDescriptorW(data, 1, labelOnly, &text, 0) != 0, "ConvertSecurityDescriptorToString");
+            var label = new string(text);
+            LocalFree((nint)text);
+            return (integrity, label);
+        }
+        finally
+        {
+            if (token != 0) CloseHandle(token);
+            if (process != 0) CloseHandle(process);
+        }
+
+        static void Require(bool done, string step)
+        {
+            if (!done) throw new InvalidOperationException($"The connection process could not be looked at ({step}, error {Marshal.GetLastPInvokeError()}).");
+        }
+    }
+
+    [LibraryImport("kernel32", SetLastError = true)] private static partial nint OpenProcess(uint access, int inherit, int process);
+    [LibraryImport("kernel32")] private static partial int CloseHandle(nint handle);
+    [LibraryImport("kernel32")] private static partial nint LocalFree(nint memory);
+    [LibraryImport("advapi32", SetLastError = true)] private static partial int OpenProcessToken(nint process, uint access, nint* token);
+    [LibraryImport("advapi32", SetLastError = true)] private static partial int GetTokenInformation(nint token, int kind, void* data, uint size, uint* needed);
+    [LibraryImport("advapi32", SetLastError = true)] private static partial int GetKernelObjectSecurity(nint handle, uint information, void* descriptor, uint size, uint* needed);
+    [LibraryImport("advapi32", SetLastError = true)] private static partial int ConvertSecurityDescriptorToStringSecurityDescriptorW(void* descriptor, uint revision, uint information, char** text, nint size);
+}
