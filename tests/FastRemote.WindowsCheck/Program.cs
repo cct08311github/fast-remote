@@ -1,0 +1,184 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using FastRemote.Rdp;
+using FastRemote.WindowsCheck;
+
+// Runs the program against this computer itself. Arguments: the program, and a folder for pictures and measurements.
+// The sign-in for the tests is made by tools/prepare-loopback.ps1 and comes in as environment variables.
+var program = Path.GetFullPath(args[0]);
+var results = Directory.CreateDirectory(args[1]).FullName;
+const string host = "127.0.0.2";
+var user = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_USER") ?? "";
+var password = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? "";
+var failed = new List<string>();
+var facts = new List<string>();
+
+ConnectionSettings Settings(string secret, string account = "test account") => new()
+{
+    Host = host, User = user, Domain = Environment.MachineName, AccountId = account, ProtectedPassword = Secrets.Protect(secret, account),
+};
+
+void Fact(string text)
+{
+    facts.Add(text);
+    Console.WriteLine($"  = {text}");
+}
+
+void Check(string name, Action check)
+{
+    Console.WriteLine($"{name}");
+    try
+    {
+        check();
+        Console.WriteLine($"  passed");
+    }
+    catch (Exception problem)
+    {
+        failed.Add($"{name}: {problem.Message}");
+        Console.WriteLine($"  FAILED: {problem}");
+        try { Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/failed-{failed.Count}.png"); }
+        catch (Exception) { }
+    }
+}
+
+static void Require(bool good, string otherwise)
+{
+    if (!good) throw new InvalidOperationException(otherwise);
+}
+
+SessionEvent SignIn(Session session, double seconds = 90)
+{
+    session.Send(new SessionCommand("connect") { Settings = Settings(password) });
+    var end = session.Wait(seconds, "signed in", "disconnected", "problem", "dialog shown", "fatal");
+    Require(end.Kind == "signed in", $"The sign-in ended with \"{end.Kind}\" {end.Code}/{end.Extended}: {end.Text}");
+    return end;
+}
+
+Check("The control of Windows loads in the natively compiled program", () =>
+{
+    using var session = new Session(program, "load");
+    var ready = session.Ready();
+    Fact($"control version {ready.Text}, ready {session.Clock.ElapsedMilliseconds} ms after the start of the process");
+});
+
+Check("Signs in and shows the desktop", () =>
+{
+    using var session = new Session(program, "sign-in", width: 900, height: 650);
+    session.Ready();
+    var before = session.Clock.ElapsedMilliseconds;
+    SignIn(session);
+    Fact($"first sign-in {session.Clock.ElapsedMilliseconds - before} ms");
+    // The first sign-in makes the profile. The desktop has more than a few colors.
+    var picture = Screen.Take(0, 0, 1024, 768);
+    for (var i = 0; i < 60 && picture.Colors < 40; i++)
+    {
+        Thread.Sleep(1000);
+        picture = Screen.Take(0, 0, 1024, 768);
+    }
+    Fact($"{picture.Colors} colors on the screen");
+    Fact($"memory with one connection {session.Process.PrivateMemorySize64 / 1048576} MB");
+    Screen.Save(picture, $"{results}/desktop.png");
+    session.Send("disconnect");
+    session.Wait(15, "disconnected");
+});
+
+Check("A wrong password is sent once and reported", () =>
+{
+    using var session = new Session(program, "wrong password");
+    session.Ready();
+    var since = DateTime.Now;
+    session.Send(new SessionCommand("connect") { Settings = Settings("Wrong-" + Guid.NewGuid()) });
+    var end = session.Wait(40, "disconnected", "signed in", "dialog shown", "sign-in error");
+    Thread.Sleep(5000);
+    var attempts = FailedSignIns(since);
+    Fact($"a wrong password ended with \"{end.Kind}\" {end.Code}/{end.Extended} \"{end.Text}\", {attempts} failed sign-ins in the Windows log");
+    Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/wrong-password.png");
+    Require(attempts == 1, $"{attempts} attempts instead of 1.");
+    Require(end.Kind == "disconnected", $"Ended with \"{end.Kind}\".");
+});
+
+Check("A password of another account does not open", () =>
+{
+    using var session = new Session(program, "moved password");
+    session.Ready();
+    session.Send(new SessionCommand("connect") { Settings = Settings(password) with { AccountId = "another account" } });
+    Require(session.Wait(10, "problem", "connecting").Kind == "problem", "The password opened.");
+});
+
+Check("Two connections inside one window: focus, size, crash and hang", () =>
+{
+    using var main = new MainWindow(960, 640);
+    using var left = new Session(program, "left", main.Handle, 0, 40, 460, 540);
+    using var right = new Session(program, "right", main.Handle, 470, 40, 460, 540);
+    left.Ready();
+    right.Ready();
+    SignIn(left);
+    Thread.Sleep(3000);
+    Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/inside.png");
+
+    var wrong = 0;
+    for (var i = 0; i < 50; i++)
+    {
+        left.Send("focus");
+        if (!Until(1000, () => MainWindow.Focus().Process == left.Process.Id)) wrong++;
+        main.TakeFocus();
+        if (!Until(1000, () => MainWindow.Focus().Window == main.Handle)) wrong++;
+    }
+    Fact($"focus went the wrong way {wrong} of 100 times");
+
+    // A new size reaches the remote desktop without a new sign-in.
+    var clock = Stopwatch.StartNew();
+    left.Send(new SessionCommand("move") { X = 0, Y = 40, Width = 440, Height = 500 });
+    var resized = left.TryWait(10, "resized", "problem", "disconnected");
+    Fact($"new size: {resized?.Kind ?? "nothing"} after {clock.ElapsedMilliseconds} ms {resized?.Text}");
+
+    main.LongestStop();
+    right.Send("crash");
+    Require(right.Process.WaitForExit(15000), "The crash did not end the process.");
+    Thread.Sleep(500);
+    var stop = main.LongestStop();
+    Fact($"the main window stood still for {stop} ms when a connection crashed");
+    left.Send("ping");
+    left.Wait(5, "pong");
+    Require(!left.Process.HasExited, "The other connection went down too.");
+
+    // A connection that has the keyboard and stops answering is the worst case.
+    left.Send("focus");
+    Thread.Sleep(500);
+    main.LongestStop();
+    left.Send(new SessionCommand("hang") { Width = 8000 });
+    Thread.Sleep(200);
+    main.TakeFocus();
+    Thread.Sleep(6000);
+    Fact($"the main window stood still for {main.LongestStop()} ms while a connection hung for 8000 ms, without a watchdog");
+    Require(wrong == 0, "The focus did not follow.");
+    Require(resized is { Kind: "resized" }, "The new size did not reach the remote desktop.");
+});
+
+File.WriteAllLines($"{results}/facts.txt", facts);
+Console.WriteLine();
+Console.WriteLine(failed.Count == 0 ? "Everything passed." : $"{failed.Count} failed:\n  {string.Join("\n  ", failed)}");
+return failed.Count == 0 ? 0 : 1;
+
+static bool Until(int milliseconds, Func<bool> done)
+{
+    var clock = Stopwatch.StartNew();
+    while (!done())
+    {
+        if (clock.ElapsedMilliseconds > milliseconds) return false;
+        Thread.Sleep(2);
+    }
+    return true;
+}
+
+// Event 4625 in the security log is one failed sign-in.
+static int FailedSignIns(DateTime since)
+{
+    var seconds = (int)(DateTime.Now - since).TotalSeconds + 1;
+    using var query = Process.Start(new ProcessStartInfo("wevtutil",
+        ["qe", "Security", $"/q:*[System[(EventID=4625) and TimeCreated[timediff(@SystemTime) <= {seconds * 1000}]]]", "/f:text"])
+        { RedirectStandardOutput = true })!;
+    var text = query.StandardOutput.ReadToEnd();
+    query.WaitForExit();
+    return text.Split("Event[").Length - 1;
+}

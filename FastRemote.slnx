@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/FastRemote.App/FastRemote.App.csproj" />
+  <Project Path="src/FastRemote.Rdp/FastRemote.Rdp.csproj" />
+  <Project Path="tests/FastRemote.WindowsCheck/FastRemote.WindowsCheck.csproj" />
+</Solution>

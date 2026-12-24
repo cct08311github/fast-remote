@@ -1,0 +1,86 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace FastRemote.Rdp;
+
+/// <summary>
+/// Passwords, encrypted by Windows for the signed-in user (DPAPI). Each one is tied to the account it belongs to, so an
+/// encrypted password that is moved to another account in the file does not open there.
+/// </summary>
+public static unsafe partial class Secrets
+{
+    private const uint NoPrompts = 1;
+
+    public static byte[] Protect(ReadOnlySpan<char> password, string accountId)
+    {
+        var plain = new byte[password.Length * 2];
+        try
+        {
+            MemoryMarshal.AsBytes(password).CopyTo(plain);
+            return Run(plain, accountId, protect: true);
+        }
+        finally { CryptographicOperations.ZeroMemory(plain); }
+    }
+
+    /// <summary>Hands the password to <paramref name="use"/> as a BSTR, and wipes every copy made here afterwards.</summary>
+    internal static void Use(byte[] secret, string accountId, Action<nint> use)
+    {
+        var plain = Run(secret, accountId, protect: false);
+        nint text = 0;
+        try
+        {
+            fixed (byte* start = plain) text = SysAllocStringLen((char*)start, (uint)plain.Length / 2);
+            if (text == 0) throw new OutOfMemoryException();
+            use(text);
+        }
+        finally
+        {
+            if (text != 0)
+            {
+                CryptographicOperations.ZeroMemory(new Span<byte>((void*)text, plain.Length));
+                SysFreeString(text);
+            }
+            CryptographicOperations.ZeroMemory(plain);
+        }
+    }
+
+    private static byte[] Run(byte[] input, string accountId, bool protect)
+    {
+        var purpose = Encoding.UTF8.GetBytes("FastRemote password\0" + accountId);
+        fixed (byte* data = input)
+        fixed (byte* extra = purpose)
+        {
+            // An empty array has no address, and Windows refuses a missing one.
+            byte none = 0;
+            var from = new Blob { Size = input.Length, Data = data == null ? &none : data };
+            var entropy = new Blob { Size = purpose.Length, Data = extra };
+            Blob to;
+            var done = protect
+                ? CryptProtectData(&from, null, &entropy, 0, 0, NoPrompts, &to)
+                : CryptUnprotectData(&from, null, &entropy, 0, 0, NoPrompts, &to);
+            if (done == 0) throw new Win32Exception();
+            try { return new Span<byte>(to.Data, to.Size).ToArray(); }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(new Span<byte>(to.Data, to.Size));
+                LocalFree((nint)to.Data);
+            }
+        }
+    }
+
+    private struct Blob
+    {
+        public int Size;
+        public byte* Data;
+    }
+
+    [LibraryImport("crypt32", SetLastError = true)]
+    private static partial int CryptProtectData(Blob* data, char* description, Blob* entropy, nint reserved, nint prompt, uint flags, Blob* result);
+    [LibraryImport("crypt32", SetLastError = true)]
+    private static partial int CryptUnprotectData(Blob* data, char** description, Blob* entropy, nint reserved, nint prompt, uint flags, Blob* result);
+    [LibraryImport("kernel32")] private static partial nint LocalFree(nint memory);
+    [LibraryImport("oleaut32")] private static partial nint SysAllocStringLen(char* text, uint length);
+    [LibraryImport("oleaut32")] private static partial void SysFreeString(nint text);
+}

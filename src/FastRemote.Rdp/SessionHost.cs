@@ -1,0 +1,178 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace FastRemote.Rdp;
+
+/// <summary>
+/// One Remote Desktop connection in a process of its own. The window that shows it can live inside the main window. When
+/// this process stops, the main window and the other connections go on.
+/// </summary>
+public static unsafe class SessionHost
+{
+    private const nint ResizeTimer = 1;
+    private const uint ResizeDelay = 250;
+
+    private static readonly ConcurrentQueue<SessionCommand> Commands = new();
+    private static readonly DateTime Started = Process.GetCurrentProcess().StartTime.ToUniversalTime();
+    private static StreamWriter _reports = StreamWriter.Null;
+    private static bool _forTests;
+    private static nint _window;
+    private static RdpControl? _control;
+    private static int _width, _height;
+    private static bool _signedIn;
+
+    /// <summary>Runs until the main window says so or goes away. Must be called on an STA thread.</summary>
+    public static int Run(Stream commands, Stream reports, bool forTests)
+    {
+        _forTests = forTests;
+        _reports = new StreamWriter(reports, new UTF8Encoding(false)) { AutoFlush = true };
+        Marshal.ThrowExceptionForHR(Win32.OleInitialize(0));
+        fixed (char* name = "FastRemote.Session")
+        {
+            var windowClass = new Win32.WindowClass { Size = (uint)sizeof(Win32.WindowClass), Procedure = &Procedure, Name = name };
+            if (Win32.RegisterClassEx(&windowClass) == 0) throw new InvalidOperationException("The window class was refused.");
+        }
+
+        // The first command says where the window goes, so the window can be made in its final place.
+        using var lines = new StreamReader(commands, Encoding.UTF8);
+        if (Read(lines) is not { Do: "open" } open) return 2;
+        Open(open);
+        var reader = new Thread(() =>
+        {
+            while (Read(lines) is { } command)
+            {
+                Commands.Enqueue(command);
+                Win32.PostMessage(_window, Win32.WM_APP, 0, 0);
+            }
+            // The main window is gone, whether it said goodbye or not.
+            Commands.Enqueue(new SessionCommand("exit"));
+            Win32.PostMessage(_window, Win32.WM_APP, 0, 0);
+        }) { IsBackground = true, Name = "Commands" };
+        reader.Start();
+
+        Win32.Message message;
+        while (Win32.GetMessage(&message, 0, 0, 0) > 0)
+        {
+            if (message.Id is Win32.WM_KEYDOWN or Win32.WM_SYSKEYDOWN && IsReserved((int)message.W))
+            {
+                Report("shortcut", code: (int)message.W);
+                continue;
+            }
+            Win32.TranslateMessage(&message);
+            Win32.DispatchMessage(&message);
+        }
+        return 0;
+    }
+
+    private static SessionCommand? Read(StreamReader lines) => lines.ReadLine() is { } line ? ProtocolJson.ReadCommand(line) : null;
+
+    private static void Report(string kind, int code = 0, int extended = 0, string? text = null) =>
+        _reports.WriteLine(ProtocolJson.Write(new SessionEvent(kind)
+        {
+            At = (long)(DateTime.UtcNow - Started).TotalMilliseconds, Window = _window, Code = code, Extended = extended, Text = text,
+        }));
+
+    private static void Open(SessionCommand open)
+    {
+        const uint child = 0x40000000, clip = 0x02000000, frame = 0x00CF0000, visible = 0x10000000, noParentNotify = 0x4;
+        (_width, _height) = (open.Width, open.Height);
+        fixed (char* name = "FastRemote.Session", title = "FastRemote")
+            _window = Win32.CreateWindowEx(noParentNotify, name, title, clip | visible | (open.Parent != 0 ? child : frame),
+                open.X, open.Y, _width, _height, (nint)open.Parent, 0, 0, 0);
+        if (_window == 0) throw new InvalidOperationException($"No window: {Marshal.GetLastPInvokeError()}.");
+        _control = new RdpControl(_window, _width, _height, Happened);
+        Report("ready", text: $"{_control.Version}; {_control.FileVersion}");
+    }
+
+    private static void Obey(SessionCommand command)
+    {
+        switch (command.Do)
+        {
+            case "connect" when command.Settings is { } settings:
+                _signedIn = false;
+                _control!.Connect(settings, _width, _height);
+                Report("asked");
+                break;
+            case "move":
+                const uint noActivateNoOrder = 0x10 | 0x4;
+                Win32.SetWindowPos(_window, 0, command.X, command.Y, command.Width, command.Height, noActivateNoOrder);
+                break;
+            case "show": Win32.ShowWindow(_window, 8); break;
+            case "hide": Win32.ShowWindow(_window, 0); break;
+            case "focus": Win32.SetFocus(_control!.Window); break;
+            case "ping": Report("pong"); break;
+            case "disconnect" when _control!.State != 0: _control.Disconnect(); break;
+            case "exit": Win32.DestroyWindow(_window); break;
+            // To see what the main window does when a connection stops answering or crashes.
+            case "hang" when _forTests: Thread.Sleep(command.Width); break;
+            case "crash" when _forTests: *(int*)8 = 1; break;
+        }
+    }
+
+    /// <summary>The control reports by number. The numbers are the members of IMsTscAxEvents.</summary>
+    private static void Happened(int member, int value)
+    {
+        switch (member)
+        {
+            case 1: Report("connecting"); break;
+            case 2: Report("connected"); break;
+            case 3: _signedIn = true; Report("signed in"); break;
+            case 4:
+                _signedIn = false;
+                var extended = _control!.ExtendedReason;
+                Report("disconnected", value, extended, _control.Describe(value, extended));
+                break;
+            case 10: Report("fatal", value); break;
+            case 12: Report("resized", value); break;
+            case 18: Report("dialog shown"); break;
+            case 19: Report("dialog closed"); break;
+            case 22: Report("sign-in error", value); break;
+        }
+    }
+
+    /// <summary>The few shortcuts that stay with this program while the remote screen has the keyboard.</summary>
+    private static bool IsReserved(int key)
+    {
+        const int control = 0x11, shift = 0x10, alt = 0x12, k = 0x4B, tab = 0x09;
+        static bool down(int which) => Win32.GetKeyState(which) < 0;
+        return down(control) && !down(alt) && (key == k && down(shift) || key == tab);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
+    private static nint Procedure(nint window, uint message, nint w, nint l)
+    {
+        try
+        {
+            switch (message)
+            {
+                case Win32.WM_APP:
+                    while (Commands.TryDequeue(out var command)) Obey(command);
+                    return 0;
+                case Win32.WM_SIZE when _control is not null:
+                    (_width, _height) = ((short)(l & 0xFFFF), (short)(l >> 16 & 0xFFFF));
+                    if (_width <= 0 || _height <= 0) return 0;
+                    Win32.SetWindowPos(_control.Window, 0, 0, 0, _width, _height, 0x10 | 0x4);
+                    Win32.SetTimer(window, ResizeTimer, ResizeDelay, 0);
+                    return 0;
+                case Win32.WM_TIMER when w == ResizeTimer:
+                    Win32.KillTimer(window, ResizeTimer);
+                    if (_signedIn) _control!.Resize(_width, _height);
+                    return 0;
+                case Win32.WM_SETFOCUS when _control is not null:
+                    Win32.SetFocus(_control.Window);
+                    return 0;
+                case Win32.WM_DESTROY:
+                    Win32.PostQuitMessage(0);
+                    return 0;
+            }
+        }
+        catch (Exception problem) when (problem is not OutOfMemoryException)
+        {
+            Report("problem", problem.HResult, text: $"{problem.GetType().Name}: {problem.Message}");
+            return 0;
+        }
+        return Win32.DefWindowProc(window, message, w, l);
+    }
+}

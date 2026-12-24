@@ -1,0 +1,45 @@
+using System.Runtime.InteropServices;
+
+namespace FastRemote.Rdp;
+
+internal static unsafe partial class Win32
+{
+    public const uint WM_DESTROY = 0x2, WM_SIZE = 0x5, WM_SETFOCUS = 0x7, WM_CLOSE = 0x10, WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104, WM_TIMER = 0x113, WM_APP = 0x8000;
+
+    public struct WindowClass
+    {
+        public uint Size, Style;
+        public delegate* unmanaged[Stdcall]<nint, uint, nint, nint, nint> Procedure;
+        public int ClassExtra, WindowExtra;
+        public nint Instance, Icon, Cursor, Background;
+        public char* Menu, Name;
+        public nint SmallIcon;
+    }
+
+    public struct Message
+    {
+        public nint Window;
+        public uint Id;
+        public nint W, L;
+        public uint Time;
+        public int X, Y;
+    }
+
+    [LibraryImport("user32", EntryPoint = "RegisterClassExW", SetLastError = true)] public static partial ushort RegisterClassEx(WindowClass* windowClass);
+    [LibraryImport("user32", EntryPoint = "CreateWindowExW", SetLastError = true)]
+    public static partial nint CreateWindowEx(uint extended, char* windowClass, char* title, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint data);
+    [LibraryImport("user32")] public static partial int DestroyWindow(nint window);
+    [LibraryImport("user32", EntryPoint = "DefWindowProcW")] public static partial nint DefWindowProc(nint window, uint message, nint w, nint l);
+    [LibraryImport("user32", EntryPoint = "GetMessageW")] public static partial int GetMessage(Message* message, nint window, uint first, uint last);
+    [LibraryImport("user32")] public static partial int TranslateMessage(Message* message);
+    [LibraryImport("user32", EntryPoint = "DispatchMessageW")] public static partial nint DispatchMessage(Message* message);
+    [LibraryImport("user32", EntryPoint = "PostMessageW")] public static partial int PostMessage(nint window, uint message, nint w, nint l);
+    [LibraryImport("user32")] public static partial void PostQuitMessage(int code);
+    [LibraryImport("user32")] public static partial int SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+    [LibraryImport("user32")] public static partial int ShowWindow(nint window, int how);
+    [LibraryImport("user32")] public static partial nint SetFocus(nint window);
+    [LibraryImport("user32")] public static partial nint SetTimer(nint window, nint id, uint milliseconds, nint callback);
+    [LibraryImport("user32")] public static partial int KillTimer(nint window, nint id);
+    [LibraryImport("user32")] public static partial short GetKeyState(int key);
+    [LibraryImport("ole32")] public static partial int OleInitialize(nint reserved);
+}
