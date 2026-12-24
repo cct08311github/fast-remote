@@ -26,7 +26,6 @@ ConnectionSettings Settings(string secret, string account = "test account") => n
     Host = host, User = user, Domain = Environment.MachineName, AccountId = account, ProtectedPassword = Secrets.Protect(secret, account),
 };
 
-using var crashes = Crashes.Watch(program);
 void Fact(string text)
 {
     facts.Add(text);

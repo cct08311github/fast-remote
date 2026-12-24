@@ -40,6 +40,8 @@ internal static class SilentHosts
         var shownAt = new long[targets.Length];
         var closed = new int[targets.Length];
         var wrong = new List<string>();
+        List<int> crashed = [];
+        List<(int Process, string Text)> errors = [];
         var clock = Stopwatch.StartNew();
         var isDone = false;
         appeared = false;
@@ -57,9 +59,10 @@ internal static class SilentHosts
                     if (part[0] == "report" && line.Contains(": ended ", StringComparison.Ordinal))
                     {
                         wrong.Add($"host {part[1]}: the connection process ended by itself ({line})");
-                        Crashes.Report(processes[int.Parse(part[1])], fact);
+                        crashed.Add(processes[int.Parse(part[1])]);
                     }
-                    if (part[0] == "connection") (processes[int.Parse(part[1])], started[int.Parse(part[1])]) = (int.Parse(part[2]), clock.ElapsedMilliseconds);
+                    if (part[0] == "error") errors.Add((int.Parse(part[1]), part[2]));
+                    else if (part[0] == "connection") (processes[int.Parse(part[1])], started[int.Parse(part[1])]) = (int.Parse(part[2]), clock.ElapsedMilliseconds);
                     else if (part[0] == "ended")
                     {
                         var i = int.Parse(part[1]);
@@ -95,6 +98,8 @@ internal static class SilentHosts
                 appeared |= MainWindow.ShownBy("CredentialUIBroker").Except(brokers).Any();
                 Thread.Sleep(100);
             }
+            // Only now, when all that a crashed process wrote has arrived.
+            foreach (var process in crashed) Crashes.Report(process, [.. errors.Where(e => e.Process == process).Select(e => e.Text)], fact);
             var closing = Stopwatch.StartNew();
             while (processes.Any(p => p != 0 && !IsGone(p)) && closing.Elapsed.TotalSeconds < 8) Thread.Sleep(100);
             for (var i = 0; i < targets.Length; i++)

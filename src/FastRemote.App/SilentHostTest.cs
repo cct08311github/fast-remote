@@ -21,6 +21,8 @@ internal static class SilentHostTest
             Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
             // For the check that relays to this computer itself, see NoNla in the Windows checks. The list is made up.
             RdpProcess.SignsInHere = Environment.GetCommandLineArgs().Contains("--signs-in");
+            // So that the connection processes name a function that they could not load, and it is passed on here.
+            RdpProcess.ForTests = true;
             var tabs = new List<RdpTab>();
             while (await Task.Run(Console.ReadLine) is { Length: > 0 } line)
             {

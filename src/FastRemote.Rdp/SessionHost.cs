@@ -32,6 +32,8 @@ public static unsafe class SessionHost
     public static int Run(Stream commands, Stream reports, bool forTests)
     {
         _forTests = forTests;
+        // Not otherwise: the line is for the checks, and the person's program is better without code that sees each exception.
+        if (forTests) DelayLoadReport.Register();
         _reports = new StreamWriter(reports, new UTF8Encoding(false)) { AutoFlush = true };
         Marshal.ThrowExceptionForHR(Win32.OleInitialize(0));
         fixed (char* name = ConnectionWindow.ClassName)

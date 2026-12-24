@@ -47,12 +47,13 @@ internal sealed partial class RdpProcess : IDisposable
     {
         (_happened, _open) = (happened, open);
         _process = ConnectionProcess.Start(Environment.ProcessPath!, ForTests ? ["--rdp-session", "--for-tests"] : ["--rdp-session"],
-            level: SignsInHere ? ConnectionLevel.Medium : ConnectionLevel.Low);
+            errors: ForTests, level: SignsInHere ? ConnectionLevel.Medium : ConnectionLevel.Low);
         Id = _process.Id;
         Send(open);
         if (ForTests && AlsoSend is { } also) Send(also);
         _ = Task.Run(WriteCommands);
         new Thread(ReadReports) { IsBackground = true, Name = "Reports of a connection" }.Start();
+        if (ForTests) new Thread(PassErrorsOn) { IsBackground = true, Name = "Errors of a connection" }.Start();
         Watchdog.Watch(this);
     }
 
@@ -113,6 +114,18 @@ internal sealed partial class RdpProcess : IDisposable
         var end = new SessionEvent(last);
         if (last == "ended" && _process.ExitCode(2000) is { } code) end = end with { Code = unchecked((int)code), Text = $"0x{code:X8}" };
         Dispatcher.UIThread.Post(() => Tell(end));
+    }
+
+    /// <summary>For the checks, which read what this program writes.</summary>
+    private void PassErrorsOn()
+    {
+        try
+        {
+            using var errors = new StreamReader(_process.Errors);
+            while (ReadLine(errors) is { } line)
+                if (line.TrimEnd() is { Length: > 0 } text) Console.WriteLine($"error {Id} {text}");
+        }
+        catch (Exception problem) when (problem is IOException or ObjectDisposedException or InvalidDataException) { }
     }
 
     /// <summary>A session that a server has taken over could send a line without an end.</summary>
