@@ -109,7 +109,9 @@ Check("A connection process runs at low integrity, without administrator rights"
 
 Check("A connection process is refused the list, the key, the program's memory and the person's folders", () => Probe.Check(program, results, Fact));
 
-Check("A connection process cannot open another one, and what it sees of typed keys", () => Probe.Siblings(program, Fact));
+Check("A connection process cannot open another one", () => Probe.Siblings(program, Fact));
+
+Check("What a low process learns of the keys of the main window is measured", () => KeysCheck.Run(Fact));
 
 Check("A disk without labels is told apart and nothing is lost", () => Probe.NoLabels(results, Fact));
 
@@ -380,6 +382,7 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
 File.WriteAllLines($"{results}/facts.txt", facts);
 Console.WriteLine();
 Console.WriteLine(failed.Count == 0 ? "Everything passed." : $"{failed.Count} failed:\n  {string.Join("\n  ", failed)}");
+Console.WriteLine(KeysCheck.Summary);
 return failed.Count == 0 ? 0 : 1;
 
 static bool Until(int milliseconds, Func<bool> done)

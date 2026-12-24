@@ -20,6 +20,7 @@ internal sealed unsafe partial class MainWindow : IDisposable
     public nint Handle { get; private set; }
     public uint ThreadId { get; private set; }
     public int KeysSeen;
+    public int CharsSeen;
     /// <summary>At how many changes the keyboard had to be taken back more than once.</summary>
     public volatile int Retried;
     public volatile string LastTake = "";
@@ -60,6 +61,18 @@ internal sealed unsafe partial class MainWindow : IDisposable
         SendMessageW(Handle, 0x8005, edit, 0);
     }
 
+    public static void Clear(nint edit)
+    {
+        fixed (char* nothing = "") SendMessageW(edit, 0xC, 0, (nint)nothing);
+    }
+
+    /// <summary>A window for one connection as the program leaves it for a tab behind: closed to input and hidden.</summary>
+    public static void Behind(nint place)
+    {
+        EnableWindow(place, 0);
+        ShowWindow(place, 0);
+    }
+
     public static string TextOf(nint window)
     {
         var text = stackalloc char[200];
@@ -96,6 +109,8 @@ internal sealed unsafe partial class MainWindow : IDisposable
         while (GetMessageW(&message, 0, 0, 0) > 0)
         {
             Beat();
+            // So that what is typed reaches an edit box as characters.
+            TranslateMessage(&message);
             DispatchMessageW(&message);
             Beat();
         }
@@ -122,6 +137,7 @@ internal sealed unsafe partial class MainWindow : IDisposable
             case 0x8004: return _current!.MakeEdit(window, (int)w, (int)(w >> 32), (int)l, (int)(l >> 32));
             case 0x8005: SetFocus(w); return 0;
             case 0x100: Interlocked.Increment(ref _current!.KeysSeen); return 0;
+            case 0x102: Interlocked.Increment(ref _current!.CharsSeen); break;
             case 0x2: PostQuitMessage(0); return 0;
         }
         return DefWindowProcW(window, message, w, l);
@@ -406,6 +422,8 @@ internal sealed unsafe partial class MainWindow : IDisposable
     [LibraryImport("user32")] private static partial nint DefWindowProcW(nint window, uint message, nint w, nint l);
     [LibraryImport("user32")] private static partial int GetMessageW(Message* message, nint window, uint first, uint last);
     [LibraryImport("user32")] private static partial nint DispatchMessageW(Message* message);
+    [LibraryImport("user32")] private static partial int TranslateMessage(Message* message);
+    [LibraryImport("user32")] private static partial int ShowWindow(nint window, int how);
     [LibraryImport("user32")] public static partial int PostMessageW(nint window, uint message, nint w, nint l);
     [LibraryImport("user32")] private static partial void PostQuitMessage(int code);
     [LibraryImport("user32")] private static partial nint SetTimer(nint window, nint id, uint milliseconds, nint callback);
