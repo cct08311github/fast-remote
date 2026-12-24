@@ -76,6 +76,28 @@ internal abstract class Tab
 
     private bool IsStillSaved(Guid account, byte[]? secret) => Book.Now.Accounts.FirstOrDefault(a => a.Id == account) is { } now && now.Secret.AsSpan().SequenceEqual(secret);
 
+    /// <summary>
+    /// False, with a card that says why, when the saved password of this account must not be sent any more: a wait or a
+    /// question can have been open for a long time. Only for before an attempt signs in, so nothing has been sent.
+    /// </summary>
+    protected bool MayStillSend(Account account)
+    {
+        var now = Book.Now.Accounts.FirstOrDefault(a => a.Id == account.Id);
+        if (now?.Refused == true || Window.SignIns.IsRefused(account.Id)) SayRefused(account);
+        else if (!IsStillSaved(account.Id, account.Secret)) NotSent($"帳號「{account.Name}」儲存的密碼在這段時間改過或移除了，所以沒有送出原本的密碼。", Again("連線"));
+        else return true;
+        return false;
+    }
+
+    private void SayRefused(Account account) => NotSent($"另一台主機剛拒絕了帳號「{account.Name}」的密碼，所以這台沒有嘗試。", Again("更新密碼並連線"));
+
+    private void NotSent(string text, Button again)
+    {
+        NothingSent = true;
+        ShowCard("沒有送出密碼", text, again);
+        Set(TabState.Ended, "沒有送出密碼");
+    }
+
     protected void ShowScreen()
     {
         _card.IsVisible = false;
@@ -150,23 +172,25 @@ internal abstract class Tab
                 Set(TabState.Ended, "已刪除");
                 return false;
             }
+            // Nobody knows about this password. Neither the account dialog saved again nor an edited host sends it by itself.
+            if (!isSure && Book.Now.AccountOf(host) is { } same && same.Id == account.Id && same.Secret.AsSpan().SequenceEqual(account.Secret))
+            {
+                if (same.Refused || Window.SignIns.IsRefused(account.Id)) SayRefused(account);
+                else NotSent($"另一台主機的登入沒有明確結果，不能確定帳號「{account.Name}」的密碼是否正確。為了避免連續失敗而鎖住帳號，這台沒有自動連線。", Again("連線"));
+                return false;
+            }
             if (Book.Now.AllowanceFor(host) != Book.Now.AllowanceFor(Host) || !Book.Now.MaySendPassword(host)) { Connect(); return false; }
             var now = Book.Now.AccountOf(Host);
             if (now?.Refused == true || Window.SignIns.IsRefused(account.Id))
             {
-                ShowCard("沒有送出密碼", $"另一台主機剛拒絕了帳號「{account.Name}」的密碼，所以這台沒有嘗試。", Again("更新密碼並連線"));
-                Set(TabState.Ended, "沒有送出密碼");
+                SayRefused(account);
                 return false;
             }
             // The account was edited in the meantime.
             if (!ReferenceEquals(now, account)) { Connect(); return false; }
-            if (!isSure)
-            {
-                ShowCard("沒有送出密碼", $"另一台主機的登入沒有明確結果，不能確定帳號「{account.Name}」的密碼是否正確。為了避免連續失敗而鎖住帳號，這台沒有自動連線。", Again("連線"));
-                Set(TabState.Ended, "沒有送出密碼");
-                return false;
-            }
         }
+        // Another tab can have heard a refusal while the question whether to send the password was open.
+        if (!MayStillSend(account)) return false;
         // A sign-in with a key file says nothing about the password.
         (_sent, _proving) = ((account.Id, account.Secret!), Host.KeyFile is null);
         NothingSent = false;

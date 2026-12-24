@@ -132,7 +132,7 @@ await Check("says so when nobody answers", async () =>
     Require(!failure.SignInBegan, "It says that the password may have been sent.");
 });
 
-await Check("says that the password may have been sent when the answer gets lost", async () =>
+await Check("says that a sign-in has begun when the server falls silent after it was accepted", async () =>
 {
     // Passes everything on to the real server, until the server has been accepted. From then on nothing arrives.
     using var relay = new TcpListener(IPAddress.Loopback, 0);

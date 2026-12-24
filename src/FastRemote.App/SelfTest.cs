@@ -34,12 +34,14 @@ internal static class SelfTest
     private sealed class Probe(MainWindow window, Host host) : Tab(window, host)
     {
         protected override Control Screen { get; } = new Panel();
-        protected override void ConnectNow() { }
+        public int Connects { get; private set; }
+        protected override void ConnectNow() => Connects++;
         public override void TakeKeyboard() { }
         public override void Close() { }
         public Task<bool> Try(Account account) => MayTry(account, () => true);
         public void Is(TabState state) => Set(state);
         public void IsRefusedWith(Account tried) => Refuse(tried);
+        public bool May(Account account) => MayStillSend(account);
     }
 
     /// <summary>Which tab may send a saved password, and which results count for it.</summary>
@@ -71,10 +73,13 @@ internal static class SelfTest
         var (second, third) = (tabs[1].Try(account), tabs[2].Try(account));
         require(await Waits(second), "The second tab does not wait for the first.");
         tabs[0].Is(TabState.Connected);
-        require(await GoesOn(second), "After a sign-in with a key file the next tab does not get its turn.");
-        require(await Waits(third), "A sign-in with a key file counts as proof of the password.");
-        tabs[1].Is(TabState.Connected);
-        require(await GoesOn(third), "The third tab does not go on.");
+        // Either of the two can get the next turn, but only one of them.
+        var won = await Task.WhenAny(second, third, Task.Delay(2000)) == third ? 2 : 1;
+        var (winner, other) = won == 1 ? (second, third) : (third, second);
+        require(await GoesOn(winner), "After a sign-in with a key file the next tab does not get its turn.");
+        require(await Waits(other), "A sign-in with a key file counts as proof of the password.");
+        tabs[won].Is(TabState.Connected);
+        require(await GoesOn(other), "The last tab does not go on.");
 
         (account, tabs) = Make();
         require(await GoesOn(tabs[0].Try(account)), "The first tab may not sign in.");
@@ -106,6 +111,38 @@ internal static class SelfTest
         tabs[1].IsRefusedWith(changed);
         tabs[1].Is(TabState.Ended);
         require(window.SignIns.IsRefused(account.Id) && window.Book.Now.Accounts.Single(a => a.Id == account.Id).Refused, "A refused password is not marked.");
+
+        // Refused while no tab was first, for example while the question whether to send the password was open.
+        (account, tabs) = Make();
+        window.Refuse(account.Id);
+        require(!await GoesOn(tabs[0].Try(account)) && tabs[0].State == TabState.Ended, "A refused password is sent.");
+        var next = tabs[1].Try(account);
+        require(await Task.WhenAny(next, Task.Delay(2000)) == next && !await next, "The tab after one with a refused password is left waiting.");
+
+        // A sign-in ends without a clear answer. Only a really new password is tried without the person.
+        foreach (var (what, change, connects) in new (string, Action<Account, Host>, int)[]
+        {
+            ("the account was saved again", (a, _) => window.Book.Put(a with { Name = "改名" }), 0),
+            ("the address was edited", (_, h) => window.Book.Put(h with { Address = "192.0.2.2" }), 0),
+            ("the password was changed", (a, _) => window.Book.Put(a with { Secret = [2] }), 1),
+        })
+        {
+            (account, tabs) = Make();
+            require(await GoesOn(tabs[0].Try(account)), "The first tab may not sign in.");
+            second = tabs[1].Try(account);
+            require(await Waits(second), "The second tab does not wait for the first.");
+            change(account, tabs[1].Host);
+            tabs[0].Is(TabState.Ended);
+            require(await Task.WhenAny(second, Task.Delay(2000)) == second && !await second && tabs[1].Connects == connects, $"After an unclear sign-in, when {what}, the waiting tab connects {tabs[1].Connects} times.");
+        }
+
+        (account, tabs) = Make();
+        require(tabs[0].May(account), "An unchanged password may not be sent.");
+        window.Book.Put(account with { Secret = [2] });
+        require(!tabs[1].May(account) && tabs[1] is { State: TabState.Ended, NothingSent: true }, "A password that was changed is still sent.");
+        (account, tabs) = Make();
+        window.Refuse(account.Id);
+        require(!tabs[0].May(account) && tabs[0] is { State: TabState.Ended, NothingSent: true }, "A password that was refused is still sent.");
 
         window.Book.Change(_ => before);
     }

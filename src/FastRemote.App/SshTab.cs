@@ -130,12 +130,15 @@ internal sealed class SshTab : Tab
                     stop.ThrowIfCancellationRequested();
                     if (!await AcceptServer(shown)) { NotConnected("沒有接受這台主機的身分，也沒有送出密碼。"); return; }
                     stop.ThrowIfCancellationRequested();
+                    if (saved && !MayStillSend(account!)) return;
                 }
                 catch (SshFailure failure) when (failure.Problem == SshProblem.KeyFileLocked)
                 {
                     stop.ThrowIfCancellationRequested();
                     if (await PasswordWindow.Passphrase(Window, Host, again: passphrase is not null) is not { } typed) { NotConnected("金鑰檔沒有開啟。"); return; }
                     passphrase = typed;
+                    stop.ThrowIfCancellationRequested();
+                    if (saved && !MayStillSend(account!)) return;
                 }
                 catch (SshFailure failure) when (failure.Problem == SshProblem.WrongSignIn && saved)
                 {

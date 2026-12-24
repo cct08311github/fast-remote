@@ -83,12 +83,17 @@ internal static class LiveTest
         window.Select(terminal);
         await Task.Delay(500);
         await AsksInVain("from behind another tab");
+        // The next two with the connection in front. Behind another tab its window is closed to input anyway.
+        window.Select(remote);
+        await Task.Delay(500);
         window.Find();
         await Task.Delay(500);
         await AsksInVain("with the search open");
         Require(window.SearchBox is { IsVisible: true, IsActive: true }, "The search did not stay in front.");
         window.SearchBox.Hide();
         window.Activate();
+        window.Select(remote);
+        await Task.Delay(500);
         var question = window.ShowTrial();
         await Task.Delay(500);
         await AsksInVain("with a window of the program open");
@@ -104,7 +109,7 @@ internal static class LiveTest
         window.Select(terminal);
         await Task.Delay(500);
         await SignsInBehindTheSearch(terminal, "SSH");
-        await Until(5, () => Keyboard.Owner() == Environment.ProcessId, "After the search the terminal does not get the keyboard.");
+        await Until(5, () => Keyboard.Owner() == Environment.ProcessId && window.IsActive && window.FocusManager?.GetFocusedElement() == terminal.View, "After the search the terminal does not get the keyboard.");
         window.Select(remote);
         await Task.Delay(500);
 
