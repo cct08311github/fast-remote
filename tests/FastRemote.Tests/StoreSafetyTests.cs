@@ -596,6 +596,57 @@ public sealed class StoreSafetyTests : IDisposable
         Assert.True(left is { IsLeft: false, MayRetry: false });
     }
 
+    [Fact]
+    public void WithoutTheFileAndItsBackupNoKeptFileIsDeleted()
+    {
+        Two();
+        var kept = At("hosts.broken-20000101-000000000-000.json");
+        File.WriteAllText(kept, $"{{\"secret\": \"{Removed}\"");
+        File.Delete(At("hosts.json"));
+        File.Delete(At("hosts.backup.json"));
+        var store = New();
+        store.BeforeStep = step => Assert.Fail(step);
+        Assert.Equal(Cleaning.NotLooked, store.Clean(store.Load().Inventory));
+        Assert.True(File.Exists(kept));
+    }
+
+    [Fact]
+    public void AKeptFileThatCannotBeReadKeepsASaveFromBeingClean()
+    {
+        Two();
+        const string name = "hosts.broken-20000101-000000000-000.json";
+        File.WriteAllText(At(name), $"{{\"secret\": \"{Removed}\"");
+        var store = New();
+        store.Load();
+        var list = List("third", password: false);
+        var left = new Leftover();
+        store.BeforeStep = step => { if (step.StartsWith("delete hosts.broken", StringComparison.Ordinal)) throw new UnauthorizedAccessException(); };
+        using (Hold(name))
+        {
+            left.Saved(store.Save(list));
+            // Nothing is forgotten by this one, and it cannot tell what the held file has.
+            left.Saved(store.Save(list));
+            Assert.True(left is { IsLeft: true, MayRetry: true });
+            Assert.Equal(Cleaning.Left, store.Clean(list));
+        }
+        store.BeforeStep = null;
+        Assert.Equal(Cleaning.Done, store.Clean(list));
+        Assert.Empty(Broken());
+    }
+
+    [Fact]
+    public void ATryAtTheStartThatDidNotLookIsMadeAgainWithoutANotice()
+    {
+        var left = new Leftover();
+        left.Tried(Cleaning.NotLooked);
+        Assert.True(left is { IsLeft: false, MayRetry: true });
+        left.Tried(Cleaning.Done);
+        Assert.True(left is { IsLeft: false, MayRetry: false });
+        left = new Leftover();
+        for (var i = 0; i < Leftover.Tries; i++) left.Tried(Cleaning.NotLooked);
+        Assert.True(left is { IsLeft: false, MayRetry: false });
+    }
+
     private FileStream Hold(string name) => new(At(name), FileMode.Open, FileAccess.Read, FileShare.None);
 
     private (string, string)[] Everything() => [.. Directory.GetFiles(_folder).Order().Select(f => (f, Convert.ToBase64String(File.ReadAllBytes(f))))];

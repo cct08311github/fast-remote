@@ -191,7 +191,8 @@ public sealed partial class Store(string folder, IProtection protection)
             _last = Print(bytes);
             // Also after the first save there is a backup to go back to.
             if (before is null && backup is null) Possible(() => Replace(BackupPath, bytes));
-            return clean;
+            // A kept file that cannot be read now may have a removed password, so it is not clean yet.
+            return clean && broken.All(b => b.Bytes is not null);
         }
 
         // The file is written first, so that a cut at any step leaves one whole list. The backup of a file that somebody
@@ -223,7 +224,8 @@ public sealed partial class Store(string folder, IProtection protection)
                 var main = BytesOf(FilePath);
                 var backup = BytesOf(BackupPath);
                 // Only the file that this program signed, as this store knows it, says which passwords are still held.
-                if (main is null ? backup is not null : !IsOurs(main) || _last is not null && Print(main) != _last) return Cleaning.NotLooked;
+                // Without the file nothing is known to be held, and every kept password would look removed.
+                if (main is null || !IsOurs(main) || _last is not null && Print(main) != _last) return Cleaning.NotLooked;
                 var clean = RemoveFresh();
                 var held = Held(inventory);
                 var spare = backup is null ? null : Parse(backup);
