@@ -93,7 +93,10 @@ internal sealed partial class RdpProcess : IDisposable
         }
         catch (Exception problem) when (problem is IOException or ObjectDisposedException or InvalidOperationException) { Kill(); }
         Watchdog.Forget(this);
-        Dispatcher.UIThread.Post(() => Tell(new SessionEvent(last)));
+        // The pipe closes a moment before the process is gone.
+        var end = new SessionEvent(last);
+        if (last == "ended" && _process.ExitCode(2000) is { } code) end = end with { Code = unchecked((int)code), Text = $"0x{code:X8}" };
+        Dispatcher.UIThread.Post(() => Tell(end));
     }
 
     /// <summary>A session that a server has taken over could send a line without an end.</summary>

@@ -34,7 +34,7 @@ internal static class SilentHostTest
                 // None can have arrived yet: they are posted to this thread.
                 var number = tabs.Count;
                 tab.Reported = report => Console.WriteLine($"report {number} at {report.At} ms: {report.Kind} {report.Code}/{report.Extended}"
-                    + (report.Kind is "problem" or "disconnected" ? $" {report.Text?.ReplaceLineEndings(" ")}" : ""));
+                    + (report.Kind is "problem" or "disconnected" or "ended" ? $" {report.Text?.ReplaceLineEndings(" ")}" : ""));
                 // The next one only after this one has its picture, which a tab behind does not get.
                 var made = Stopwatch.StartNew();
                 while (tab.ProcessId == 0 && tab.State != TabState.Ended && made.Elapsed.TotalSeconds < 20) await Task.Delay(50);

@@ -285,7 +285,8 @@ internal sealed class RdpTab : Tab
             case "ended":
                 EndProcess();
                 _trial!.End = "程序中止";
-                ShowCard("這條連線停止運作", "其他連線不受影響。遠端主機上的工作通常還在，重新連線就會看到。", Again());
+                var number = report.Text is { } hex ? $"\n（結束代碼 {hex}）" : "";
+                ShowCard("這條連線停止運作", "其他連線不受影響。遠端主機上的工作通常還在，重新連線就會看到。" + number, Again());
                 Set(TabState.Ended, "停止運作");
                 break;
         }

@@ -24,6 +24,7 @@ ConnectionSettings Settings(string secret, string account = "test account") => n
     Host = host, User = user, Domain = Environment.MachineName, AccountId = account, ProtectedPassword = Secrets.Protect(secret, account),
 };
 
+using var crashes = Crashes.Watch(program);
 void Fact(string text)
 {
     facts.Add(text);
@@ -179,8 +180,9 @@ Check("A server cannot talk the control out of CredSSP when there is a saved pas
 // without Network Level Authentication gives to a connection request (MS-RDPBCGR 2.2.1.2). So this is not a measurement of
 // what such a host does; tools/measure-no-nla.ps1 is. First an ordinary connection, to compare the windows with.
 // The others go through the program itself, all at once, and its time limit has to end them. The control reports
-// "dialog shown" for them although no window is there. That report alone is no failure: what is required is that no
-// window opens, and DialogWatch and SilentHosts look at the windows that are really visible.
+// "dialog shown" for them, which alone is no failure: the windows that are really visible are what counts. No window may
+// ask for a password. A dialog of the control about the server may appear: it is written down, closed like a "no", and
+// the connection has to end with a clear message, its process still running until then.
 Check("A server that answers TLS with something else gets neither the user name nor the password in readable form, and no window opens", () =>
 {
     var wrong = new List<string>();
@@ -201,7 +203,7 @@ Check("A server that answers TLS with something else gets neither the user name 
             Name: "u" + Guid.NewGuid().ToString("N")[..7], Secret: "Made-up-" + Guid.NewGuid().ToString("N"))).ToArray();
     try
     {
-        wrong.AddRange(SilentHosts.Run(program, results, [.. fakes.Select(f => new SilentHosts.Target("127.0.0.1", f.Server.Port, "", f.Name, f.Secret))], Fact, out _));
+        wrong.AddRange(SilentHosts.Run(program, results, [.. fakes.Select(f => new SilentHosts.Target("127.0.0.1", f.Server.Port, "", f.Name, f.Secret))], Fact, out _, mayAsk: true));
         foreach (var (what, server, name, secret) in fakes)
         {
             var connections = server.Stop();

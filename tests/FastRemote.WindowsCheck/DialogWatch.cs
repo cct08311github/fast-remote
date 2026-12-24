@@ -99,20 +99,38 @@ internal static unsafe partial class DialogWatch
             foreach (var window in mine.Concat(others))
             {
                 fact($"  window {Describe(window)}");
-                if (!shown.Contains(window)) continue;
-                foreach (var child in Inside(window))
-                {
-                    var isField = MainWindow.ClassOf(child) == "Edit" && (GetWindowLongPtrW(child, -16) & 0x20) != 0;
-                    hasField |= isField && ProcessOf(child) == process;
-                    fact($"    inside {Describe(child)}{(isField ? ", A FIELD FOR A PASSWORD" : "")}");
-                }
-                foreach (var line in Automation(window)) fact($"    automation {line}");
+                if (shown.Contains(window)) hasField |= Contents(window, process, fact);
             }
             // What is inside the place of the picture.
             foreach (var child in Inside(session.Window)) fact($"  in the place of the picture {Describe(child)}");
             Screen.Save(Screen.Take(0, 0, 1024, 768), $"{folder}/dialog-{picture}.png");
             return hasField;
         }
+    }
+
+    /// <summary>Writes down one window and what is in it. True when the process has a field for a password there.</summary>
+    public static bool Write(nint window, int process, Action<string> fact)
+    {
+        fact($"  window {Describe(window)}");
+        return Contents(window, process, fact);
+    }
+
+    private static bool Contents(nint window, int process, Action<string> fact)
+    {
+        var hasField = false;
+        foreach (var child in Inside(window))
+        {
+            var isField = MainWindow.ClassOf(child) == "Edit" && (GetWindowLongPtrW(child, -16) & 0x20) != 0;
+            hasField |= isField && ProcessOf(child) == process;
+            fact($"    inside {Describe(child)}{(isField ? ", A FIELD FOR A PASSWORD" : "")}");
+        }
+        foreach (var line in Automation(window))
+        {
+            // A dialog that draws its parts itself has no window for a field.
+            hasField |= line.EndsWith("password True", StringComparison.Ordinal);
+            fact($"    automation {line}");
+        }
+        return hasField;
     }
 
     private static List<nint> TopLevel() => Children(0);

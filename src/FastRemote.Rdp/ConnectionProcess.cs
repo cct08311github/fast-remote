@@ -148,6 +148,17 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
 
     public bool WaitForExit(int milliseconds) => WaitForSingleObject(_process, (uint)milliseconds) == 0;
 
+    /// <summary>What the process ended with, which tells a crash from an ordinary end. Null when it cannot be told.</summary>
+    public uint? ExitCode(int milliseconds)
+    {
+        try
+        {
+            uint code;
+            return WaitForExit(milliseconds) && GetExitCodeProcess(_process, &code) != 0 ? code : null;
+        }
+        catch (ObjectDisposedException) { return null; }
+    }
+
     public void Dispose()
     {
         Input.Dispose();
@@ -198,5 +209,6 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
     [LibraryImport("kernel32")] private static partial int TerminateProcess(nint process, uint code);
     [LibraryImport("kernel32")] private static partial int TerminateJobObject(SafeHandle job, uint code);
     [LibraryImport("kernel32")] private static partial uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
+    [LibraryImport("kernel32")] private static partial int GetExitCodeProcess(SafeProcessHandle process, uint* code);
     [LibraryImport("kernel32")] private static partial int CloseHandle(nint handle);
 }
