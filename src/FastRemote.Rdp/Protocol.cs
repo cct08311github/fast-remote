@@ -12,6 +12,8 @@ public sealed record SessionCommand(string Do)
     public int Y { get; init; }
     public int Width { get; init; }
     public int Height { get; init; }
+    /// <summary>The scaling of the screen in percent, or 0 for none.</summary>
+    public int Scale { get; init; }
     public ConnectionSettings? Settings { get; init; }
 }
 

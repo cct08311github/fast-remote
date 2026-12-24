@@ -18,7 +18,7 @@ internal unsafe partial interface IRdpEvents : IDispatchSink;
 
 /// <summary>Receives what the Remote Desktop control of Windows reports.</summary>
 [GeneratedComClass]
-internal sealed unsafe partial class RdpEvents(Action<int, int> report) : IRdpEvents
+internal sealed unsafe partial class RdpEvents(Action<int, int, int> report) : IRdpEvents
 {
     private const int NotImplemented = unchecked((int)0x80004001);
 
@@ -30,13 +30,7 @@ internal sealed unsafe partial class RdpEvents(Action<int, int> report) : IRdpEv
     {
         try
         {
-            var first = 0;
-            if (parameters != null && parameters->Count > 0)
-            {
-                var value = parameters->Values[parameters->Count - 1];
-                if (value.VarType is VarEnum.VT_I4 or VarEnum.VT_UI4 or VarEnum.VT_INT) first = value.GetRawDataRef<int>();
-            }
-            report(member, first);
+            report(member, Number(parameters, 0), Number(parameters, 1));
         }
         catch (Exception problemHere) when (problemHere is not OutOfMemoryException)
         {
@@ -44,5 +38,13 @@ internal sealed unsafe partial class RdpEvents(Action<int, int> report) : IRdpEv
             Console.Error.WriteLine(problemHere.GetType().Name);
         }
         return 0;
+    }
+
+    /// <summary>COM gives the arguments last to first.</summary>
+    private static int Number(Dispatch.Parameters* parameters, int at)
+    {
+        if (parameters == null || parameters->Count <= at) return 0;
+        var value = parameters->Values[parameters->Count - 1 - at];
+        return value.VarType is VarEnum.VT_I4 or VarEnum.VT_UI4 or VarEnum.VT_INT ? value.GetRawDataRef<int>() : 0;
     }
 }

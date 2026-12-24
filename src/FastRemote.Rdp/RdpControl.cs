@@ -17,6 +17,9 @@ internal sealed unsafe partial class RdpControl : IDisposable
     // IMsRdpClientNonScriptable5 holds everything that is not offered by name. The checks compare the places of its
     // members with the description that Windows ships.
     internal static readonly Guid NonScriptable = new("4f6996d5-d7b1-412c-b0ff-063718566907");
+    // IMsRdpExtendedSettings takes settings by their names.
+    internal static readonly Guid Extended = new("302d8188-0052-4807-806a-362b628f9ac5");
+    internal const int PutProperty = 3;
     internal const int PutPassword = 3, PutPromptForCredentials = 19, PutNegotiateSecurity = 21, PutAllowPrompting = 63;
     private static readonly Guid ConnectionPoints = new("b196b284-bab4-101a-b69c-00aa00341d07");
     private static readonly Guid Events = new("336d5562-efa8-482e-8cb3-c5c0fc7a7db6");
@@ -30,7 +33,7 @@ internal sealed unsafe partial class RdpControl : IDisposable
     public nint Window { get; }
     public string Version { get; }
 
-    public RdpControl(nint parent, int width, int height, Action<int, int> report)
+    public RdpControl(nint parent, int width, int height, Action<int, int, int> report)
     {
         if (AtlAxWinInit() == 0) throw new InvalidOperationException("atl.dll has no window class.");
         nint unknown = 0;
@@ -70,13 +73,14 @@ internal sealed unsafe partial class RdpControl : IDisposable
 
     public string FileVersion => _client.GetText("Version");
 
-    public void Connect(ConnectionSettings settings, int width, int height)
+    public void Connect(ConnectionSettings settings, DesktopSize size)
     {
         _client.Set("Server", settings.Host);
         _client.Set("UserName", settings.User);
         _client.Set("Domain", settings.Domain);
-        _client.Set("DesktopWidth", width);
-        _client.Set("DesktopHeight", height);
+        _client.Set("DesktopWidth", size.Width);
+        _client.Set("DesktopHeight", size.Height);
+        SetScale(size);
         _client.Set("ColorDepth", 32);
         using (var advanced = _client.GetObject("AdvancedSettings9"))
         {
@@ -115,6 +119,23 @@ internal sealed unsafe partial class RdpControl : IDisposable
         _client.Call("Connect");
     }
 
+    /// <summary>So the text is as large as on this computer. A control that does not know the setting keeps its own.</summary>
+    private void SetScale(DesktopSize size)
+    {
+        if (Marshal.QueryInterface(_client.Pointer, in Extended, out var target) < 0) return;
+        try
+        {
+            foreach (var (name, percent) in new[] { ("DesktopScaleFactor", size.Scale), ("DeviceScaleFactor", size.DeviceScale) })
+            {
+                var text = Marshal.StringToBSTR(name);
+                var value = ComVariant.Create((uint)percent);
+                _ = ((delegate* unmanaged[Stdcall]<nint, nint, ComVariant*, int>)(*(nint**)target)[PutProperty])(target, text, &value);
+                Marshal.FreeBSTR(text);
+            }
+        }
+        finally { Marshal.Release(target); }
+    }
+
     private static void Set(nint target, int member, bool value) =>
         Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, short, int>)(*(nint**)target)[member])(target, (short)(value ? -1 : 0)));
 
@@ -127,9 +148,9 @@ internal sealed unsafe partial class RdpControl : IDisposable
         _client.GetText("GetErrorDescription", ComVariant.Create((uint)reason), ComVariant.Create((uint)extended));
 
     /// <summary>Tells the remote computer about a new size without signing in again. Old servers refuse it.</summary>
-    public void Resize(int width, int height) => _client.Call("UpdateSessionDisplaySettings",
-        ComVariant.Create((uint)width), ComVariant.Create((uint)height), ComVariant.Create((uint)width), ComVariant.Create((uint)height),
-        ComVariant.Create(0u), ComVariant.Create(100u), ComVariant.Create(100u));
+    public void Resize(DesktopSize size) => _client.Call("UpdateSessionDisplaySettings",
+        ComVariant.Create((uint)size.Width), ComVariant.Create((uint)size.Height), ComVariant.Create((uint)size.Width), ComVariant.Create((uint)size.Height),
+        ComVariant.Create(0u), ComVariant.Create((uint)size.Scale), ComVariant.Create((uint)size.DeviceScale));
 
     public void Disconnect() => _client.Call("Disconnect");
 

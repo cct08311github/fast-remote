@@ -30,6 +30,20 @@ auditpol /set /subcategory:'{0CCE9215-69AE-11D9-BED3-505054503030}' /failure:ena
 # The first sign-in of a user asks about privacy on some versions of Windows.
 New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Force | Set-ItemProperty -Name DisablePrivacyExperience -Value 1
 
+# The checks ask the remote session itself how large its screen is. This runs there from the sign-in on.
+$watch = "$env:ProgramData\fastremote-screen.ps1"
+$screen = "$env:PUBLIC\fastremote-screen.txt"
+@'
+Add-Type -Namespace Check -Name Screen -MemberDefinition '[DllImport("user32.dll")] public static extern int GetSystemMetrics(int index); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
+$null = [Check.Screen]::SetProcessDPIAware()
+while ($true) {
+    "$([Check.Screen]::GetSystemMetrics(0)) $([Check.Screen]::GetSystemMetrics(1))" | Set-Content "$env:PUBLIC\fastremote-screen.txt"
+    Start-Sleep -Milliseconds 500
+}
+'@ | Set-Content $watch
+Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' FastRemoteScreen "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$watch`""
+"FASTREMOTE_TEST_SIZE_FILE=$screen" >> $env:GITHUB_ENV
+
 $listening = $false
 foreach ($i in 1..30) {
     if (Get-NetTCPConnection -LocalPort 3389 -State Listen -ErrorAction SilentlyContinue) { $listening = $true; break }

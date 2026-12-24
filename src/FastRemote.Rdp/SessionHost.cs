@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using FastRemote.Core;
 
 namespace FastRemote.Rdp;
 
@@ -11,8 +12,8 @@ namespace FastRemote.Rdp;
 /// </summary>
 public static unsafe class SessionHost
 {
-    private const nint ResizeTimer = 1;
-    private const uint ResizeDelay = 250;
+    private const nint ResizeTimer = 1, SignInTimer = 2;
+    private const uint ResizeDelay = 250, AgainDelay = 1000;
 
     private static readonly ConcurrentQueue<SessionCommand> Commands = new();
     private static readonly Lock Gate = new();
@@ -23,8 +24,9 @@ public static unsafe class SessionHost
     private static nint _window, _prompt;
     private static bool _promptRegistered;
     private static RdpControl? _control;
-    private static int _width, _height;
-    private static bool _signedIn;
+    private static int _width, _height, _scale, _lateSignIn;
+    private static readonly Resizes Resizes = new();
+    private static bool _signedIn, _keepSize, _refuseSize;
 
     /// <summary>Runs until the main window says so or goes away. Must be called on an STA thread.</summary>
     public static int Run(Stream commands, Stream reports, bool forTests)
@@ -80,7 +82,7 @@ public static unsafe class SessionHost
     private static void Open(SessionCommand open)
     {
         const uint child = 0x40000000, clip = 0x02000000, frame = 0x00CF0000, visible = 0x10000000, noParentNotify = 0x4;
-        (_width, _height) = (open.Width, open.Height);
+        (_width, _height, _scale) = (open.Width, open.Height, open.Scale);
         fixed (char* name = "FastRemote.Session", title = "FastRemote")
             _window = Win32.CreateWindowEx(noParentNotify, name, title, clip | visible | (open.Parent != 0 ? child : frame),
                 open.X, open.Y, _width, _height, (nint)open.Parent, 0, 0, 0);
@@ -95,12 +97,20 @@ public static unsafe class SessionHost
         {
             case "connect" when command.Settings is { } settings:
                 _signedIn = false;
-                _control!.Connect(settings, _width, _height);
+                var size = DesktopSize.Fit(_width, _height, _scale);
+                Resizes.Connecting(size);
+                _control!.Connect(settings, size);
                 Report("asked");
                 break;
             case "move":
                 const uint noActivateNoOrder = 0x10 | 0x4;
                 Win32.SetWindowPos(_window, 0, command.X, command.Y, command.Width, command.Height, noActivateNoOrder);
+                // Another scaling can come with the same size.
+                if (command.Scale != _scale)
+                {
+                    _scale = command.Scale;
+                    Win32.SetTimer(_window, ResizeTimer, ResizeDelay, 0);
+                }
                 break;
             case "show": Win32.ShowWindow(_window, 8); break;
             case "hide": Win32.ShowWindow(_window, 0); break;
@@ -108,6 +118,12 @@ public static unsafe class SessionHost
             case "ping": Report("pong"); break;
             case "disconnect" when _control!.State != 0: _control.Disconnect(); break;
             case "exit": Win32.DestroyWindow(_window); break;
+            // To try out a sign-in that takes longer than a new size needs to settle.
+            case "late" when _forTests: _lateSignIn = command.Width; break;
+            // To see the size that the connection starts with: it is not corrected afterwards.
+            case "keep" when _forTests: _keepSize = true; break;
+            // To see what a server does that takes no new size.
+            case "refuse" when _forTests: (_keepSize, _refuseSize) = (false, true); break;
             // To see what the main window does when a connection stops answering or crashes.
             case "hang" when _forTests: Thread.Sleep(command.Width); break;
             case "crash" when _forTests: *(int*)0x1234567890 = 1; break;
@@ -157,23 +173,57 @@ public static unsafe class SessionHost
     }
 
     /// <summary>The control reports by number. The numbers are the members of IMsTscAxEvents.</summary>
-    private static void Happened(int member, int value)
+    private static void Happened(int member, int value, int second)
     {
         switch (member)
         {
             case 1: Report("connecting"); break;
             case 2: ListenForShortcuts(); Report("connected"); break;
-            case 3: _signedIn = true; ListenForShortcuts(); Report("signed in"); break;
+            case 3 when _lateSignIn > 0: Win32.SetTimer(_window, SignInTimer, (uint)_lateSignIn, 0); break;
+            case 3: SignedIn(); break;
             case 4:
                 _signedIn = false;
                 var extended = _control!.ExtendedReason;
                 Report("disconnected", value, extended, _control.Describe(value, extended));
                 break;
             case 10: Report("fatal", value); break;
-            case 12: Report("resized", value); break;
+            case 12:
+                Resizes.Changed(value, second);
+                Report("resized", value, second);
+                // Not from inside the report of the control.
+                Win32.SetTimer(_window, ResizeTimer, ResizeDelay, 0);
+                break;
             case 18: Report("dialog shown"); break;
             case 19: Report("dialog closed"); break;
             case 22: Report("sign-in error", value); break;
+        }
+    }
+
+    private static void SignedIn()
+    {
+        _signedIn = true;
+        ListenForShortcuts();
+        Report("signed in");
+        // The window can have got its size while the sign-in was under way.
+        Win32.SetTimer(_window, ResizeTimer, ResizeDelay, 0);
+    }
+
+    /// <summary>Gives the remote desktop the size of the window, if it does not have it.</summary>
+    private static void Follow()
+    {
+        if (_keepSize || Resizes.Next(DesktopSize.Fit(_width, _height, _scale)) is not { } size) return;
+        // Right after the sign-in the control can refuse, or take it and do nothing. So look again a little later.
+        Win32.SetTimer(_window, ResizeTimer, AgainDelay, 0);
+        try
+        {
+            // One of the kinds that a refusal can come as.
+            if (_refuseSize) throw new NotImplementedException();
+            _control!.Resize(size);
+            Resizes.Accepted();
+        }
+        catch (Exception problem) when (problem is not OutOfMemoryException)
+        {
+            // Old servers refuse every time. The connection goes on, with the size it has.
         }
     }
 
@@ -238,7 +288,11 @@ public static unsafe class SessionHost
                     return 0;
                 case Win32.WM_TIMER when w == ResizeTimer:
                     Win32.KillTimer(window, ResizeTimer);
-                    if (_signedIn) _control!.Resize(_width, _height);
+                    if (_signedIn) Follow();
+                    return 0;
+                case Win32.WM_TIMER when w == SignInTimer:
+                    Win32.KillTimer(window, SignInTimer);
+                    SignedIn();
                     return 0;
                 case Win32.WM_SETFOCUS when _control is not null:
                     Win32.SetFocus(_control.Window);

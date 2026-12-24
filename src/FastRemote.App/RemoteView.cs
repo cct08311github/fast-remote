@@ -12,6 +12,9 @@ internal sealed unsafe partial class RemoteView : NativeControlHost
     private static readonly Dictionary<nint, RemoteView> All = [];
     private static bool _registered;
 
+    /// <summary>The window is made this wide and high. The layout gives it its real size a moment later.</summary>
+    public const int FirstSize = 100;
+
     public nint Window { get; private set; }
     public (int Width, int Height) Size { get; private set; }
     public event Action? Made, Sized, GotKeyboard;
@@ -32,7 +35,7 @@ internal sealed unsafe partial class RemoteView : NativeControlHost
                 var windowClass = new WindowClass { Size = (uint)sizeof(WindowClass), Procedure = &Procedure, Name = name, Background = CreateSolidBrush(0x1E1812) };
                 _registered = RegisterClassExW(&windowClass) != 0;
             }
-            Window = CreateWindowExW(0, name, name, childClipped, 0, 0, 100, 100, parent.Handle, 0, 0, 0);
+            Window = CreateWindowExW(0, name, name, childClipped, 0, 0, FirstSize, FirstSize, parent.Handle, 0, 0, 0);
         }
         if (Window == 0) throw new InvalidOperationException("Windows gave no place for the connection.");
         All[Window] = this;

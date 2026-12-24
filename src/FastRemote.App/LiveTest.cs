@@ -43,6 +43,42 @@ internal static partial class LiveTest
         await Task.Delay(4000);
         await Stage("remote-desktop");
 
+        // The remote desktop has the size of its place, as the remote session itself sees it.
+        var sizeFile = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_SIZE_FILE") ?? "";
+        await SameSize("on the first connection", default);
+        var normal = remote.HolderSize;
+        window.WindowState = WindowState.Maximized;
+        await SameSize("in the maximized window", normal);
+        window.WindowState = WindowState.Normal;
+        await Until(10, () => remote.HolderSize == normal, "", required: false);
+        (window.Width, window.Height) = (900, 640);
+        await SameSize("after the window changed its size", normal);
+        // Without a question the tab connects as soon as it is made, before its place has a size by itself. The correction
+        // after the sign-in would hide a wrong size at connecting, so this connection has none.
+        var narrow = remote.HolderSize;
+        window.Close(remote);
+        RdpProcess.AlsoSend = new SessionCommand("keep");
+        (window.Width, window.Height) = (1280, 800);
+        await Task.Delay(1000);
+        window.Open(desk);
+        remote = (RdpTab)window.Current!;
+        await Until(90, () => remote.State != TabState.Connecting, "The remote desktop does not sign in again.");
+        Require(remote.State == TabState.Connected, $"The second connection ended with: {remote.Detail}.");
+        await SameSize("on the second connection, as it connected", narrow);
+        RdpProcess.AlsoSend = null;
+
+        // A server that takes no new size keeps the one it has, and the connection stays up.
+        remote.Send(new SessionCommand("refuse"));
+        var (place, screen) = (remote.HolderSize, RemoteScreen(sizeFile));
+        (window.Width, window.Height) = (900, 640);
+        await Task.Delay(7000);
+        var after = RemoteScreen(sizeFile);
+        Console.WriteLine($"fact size refused: the place for it is {remote.HolderSize.Width}x{remote.HolderSize.Height}, the remote desktop {after.Width}x{after.Height}");
+        Require(remote.HolderSize != place && remote.State == TabState.Connected && screen != default && after == screen, $"A refused new size is not harmless: {remote.Detail}.");
+        (window.Width, window.Height) = (1280, 800);
+        await Task.Delay(2000);
+        window.Activate();
+
         await Stage("press-search");
         await Until(5, () => window.SearchBox.IsVisible, "Ctrl+Shift+K in the remote desktop does not open the search.");
         await Stage("search-over-remote");
@@ -189,6 +225,7 @@ internal static partial class LiveTest
         var first = window.Current!;
         window.Open(window.Book.Now.Hosts.Single(h => h.Id == twin.Id));
         var second = window.Current!;
+        await Until(5, () => second.Detail.Length > 0, "The second host does nothing.");
         Require(second != first && second.Detail == "等待中", $"The second host with an unproven password does not wait: {second.Detail}.");
         await Until(30, () => first.State == TabState.Ended && second.State == TabState.Ended, "The wrong password is not reported.");
         Require(second.Detail == "沒有送出密碼", $"The second host ended with: {second.Detail}.");
@@ -203,6 +240,20 @@ internal static partial class LiveTest
         await new TrialWindowOnce(window).Show(() => Stage("trial-live"));
 
         void Require(bool good, string otherwise) { if (!good) problems.Add(otherwise); }
+
+        async Task SameSize(string when, (int Width, int Height) before)
+        {
+            (int Width, int Height) holder = default, far = default;
+            bool Same()
+            {
+                (holder, far) = (remote.HolderSize, RemoteScreen(sizeFile));
+                return holder != before && holder.Width > RemoteView.FirstSize && far == (DesktopSize.Fit(holder.Width, holder.Height) is var fit ? (fit.Width, fit.Height) : default);
+            }
+            await Until(20, Same, "", required: false);
+            var same = Same();
+            Console.WriteLine($"fact size {when}: the place for it is {holder.Width}x{holder.Height}, the remote desktop {far.Width}x{far.Height}");
+            Require(same, $"The remote desktop does not have the size of the window {when}.");
+        }
 
         async Task AsksInVain(string when)
         {
@@ -479,6 +530,20 @@ internal static partial class LiveTest
         [LibraryImport("user32")] private static partial int GetWindowTextW(nint window, char* text, int size);
         [LibraryImport("user32")] private static partial nint WindowFromPoint(Point point);
         [LibraryImport("user32")] public static partial int PostMessageW(nint window, uint message, nint w, nint l);
+    }
+
+    /// <summary>
+    /// The size of the screen inside the remote session, which a script there writes down twice a second. See
+    /// tools/prepare-loopback.ps1. Zero when there is nothing new.
+    /// </summary>
+    private static (int Width, int Height) RemoteScreen(string file)
+    {
+        try
+        {
+            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(file) > TimeSpan.FromSeconds(3)) return default;
+            return File.ReadAllText(file).Split() is [var width, var height, ..] && int.TryParse(width, out var w) && int.TryParse(height, out var h) ? (w, h) : default;
+        }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or ArgumentException) { return default; }
     }
 
     private sealed class TrialWindowOnce(MainWindow owner)

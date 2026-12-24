@@ -48,9 +48,10 @@ static void Require(bool good, string otherwise)
     if (!good) throw new InvalidOperationException(otherwise);
 }
 
-SessionEvent SignIn(Session session, double seconds = 90)
+SessionEvent SignIn(Session session, double seconds = 90, SessionCommand? then = null)
 {
     session.Send(new SessionCommand("connect") { Settings = Settings(password) });
+    if (then is not null) session.Send(then);
     var end = session.Wait(seconds, "signed in", "disconnected", "problem", "fatal", "dialog shown");
     if (end.Kind == "dialog shown")
     {
@@ -73,7 +74,8 @@ Check("The members of the control are where this program expects them", () =>
 {
     var slots = TypeLibrary.Slots("mstscax.dll", RdpControl.NonScriptable);
     Require(slots["put_ClearTextPassword"] == RdpControl.PutPassword && slots["put_PromptForCredentials"] == RdpControl.PutPromptForCredentials
-        && slots["put_NegotiateSecurityLayer"] == RdpControl.PutNegotiateSecurity && slots["put_AllowPromptingForCredentials"] == RdpControl.PutAllowPrompting, "A member is somewhere else.");
+        && slots["put_NegotiateSecurityLayer"] == RdpControl.PutNegotiateSecurity && slots["put_AllowPromptingForCredentials"] == RdpControl.PutAllowPrompting
+        && TypeLibrary.Slots("mstscax.dll", RdpControl.Extended)["put_Property"] == RdpControl.PutProperty, "A member is somewhere else.");
 });
 
 Check("The control of Windows loads in the natively compiled program", () =>
@@ -100,6 +102,33 @@ Check("Signs in and shows the desktop", () =>
     Fact($"{picture.Colors} colors on the screen");
     Fact($"memory with one connection {session.Process.PrivateMemorySize64 / 1048576} MB");
     Screen.Save(picture, $"{results}/desktop.png");
+    session.Send("disconnect");
+    session.Wait(15, "disconnected");
+});
+
+// What happened on a slow network: a place that is still small when the connection starts, and gets its size while the
+// sign-in is under way.
+Check("A small start gets the size of the window after a slow sign-in", () =>
+{
+    using var main = new MainWindow(960, 700);
+    // A window of its own inside the main window, open to input, as for the tab in front.
+    var place = main.AddHolder(0, 0, 901, 650);
+    main.Give(place);
+    using var session = new Session(program, "small start", place, 0, 0, 100, 100);
+    session.Ready();
+    session.Send(new SessionCommand("late") { Width = 1000 });
+    SignIn(session, then: new SessionCommand("move") { Width = 901, Height = 650 });
+    // The width of a remote desktop is even.
+    Require(session.Resized(15, 900, 650), "The remote desktop does not get the size of the window.");
+    var sizeFile = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_SIZE_FILE") ?? "";
+    var seen = "";
+    Require(Until(60_000, () =>
+    {
+        try { seen = DateTime.UtcNow - File.GetLastWriteTimeUtc(sizeFile) < TimeSpan.FromSeconds(3) ? File.ReadAllText(sizeFile).Trim() : ""; }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or ArgumentException) { seen = ""; }
+        return seen == "900 650";
+    }), $"Inside the remote session the screen is \"{seen}\" instead of 900 650.");
+    Fact($"a small start: window 901x650, the screen in the remote session {seen}");
     session.Send("disconnect");
     session.Wait(15, "disconnected");
 });
@@ -184,8 +213,8 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
     // A new size reaches the remote desktop without a new sign-in.
     var clock = Stopwatch.StartNew();
     left.Send(new SessionCommand("move") { X = 0, Y = 0, Width = 440, Height = 500 });
-    var resized = left.TryWait(10, "resized", "problem", "disconnected");
-    Fact($"new size: {resized?.Kind ?? "nothing"} after {clock.ElapsedMilliseconds} ms {resized?.Text}");
+    var resized = left.Resized(10, 440, 500);
+    Fact($"new size: {(resized ? "there" : "not there")} after {clock.ElapsedMilliseconds} ms");
 
     main.LongestStop();
     right.Send("crash");
@@ -209,7 +238,7 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
     Fact($"the main window stood still for {main.LongestStop()} ms while a connection hung for 8000 ms, without a watchdog");
     // The control can take it late. Nothing takes it back here, so this is what the closed windows prevent by themselves.
     Require(wrong == 0, "The focus did not follow.");
-    Require(resized is { Kind: "resized" }, "The new size did not reach the remote desktop.");
+    Require(resized, "The new size did not reach the remote desktop.");
 });
 
 Check("The whole program: connects, switches, and survives a hang and a crash", () =>

@@ -31,7 +31,12 @@ internal sealed class RdpTab : Tab
         try
         {
             EndProcess();
+            (_wanted, _next) = (false, null);
             var turn = ++_turn;
+            // The remote desktop gets the size of its place, which the layout gives a moment after the tab is made. A tab
+            // behind another one or in a minimized window may get none, so this does not wait for long.
+            for (var i = 0; i < 40 && LaidOut() is null; i++) await Task.Delay(50);
+            if (turn != _turn) return;
             var answer = await Credentials();
             // The tab was closed or connected again while the question was open.
             if (turn != _turn) return;
@@ -71,9 +76,9 @@ internal sealed class RdpTab : Tab
         _wanted = false;
         try
         {
-            var (width, height) = _view.Size;
+            var (width, height) = LaidOut() ?? WorkingArea();
             RdpProcess? mine = null;
-            mine = new RdpProcess(new SessionCommand("open") { Parent = _view.Window, Width = Math.Max(width, 200), Height = Math.Max(height, 200) },
+            mine = new RdpProcess(new SessionCommand("open") { Parent = _view.Window, Width = width, Height = height, Scale = Scale },
                 report => { if (ReferenceEquals(mine, _process)) Happened(report); });
             _process = mine;
             Keyboard.Expect();
@@ -85,11 +90,25 @@ internal sealed class RdpTab : Tab
         catch (Exception problem) when (problem is System.ComponentModel.Win32Exception or InvalidOperationException) { Fail(problem.Message); }
     }
 
+    /// <summary>In pixels, the size of the place for the picture. Null until the layout has given it one.</summary>
+    private (int Width, int Height)? LaidOut()
+    {
+        var (width, height) = ((int)Math.Round(Content.Bounds.Width * Window.RenderScaling), (int)Math.Round(Content.Bounds.Height * Window.RenderScaling));
+        return width >= 200 && height >= 200 ? (width, height) : null;
+    }
+
+    private (int Width, int Height) WorkingArea() =>
+        (Window.Screens.ScreenFromWindow(Window) ?? Window.Screens.Primary)?.WorkingArea is { } area ? (area.Width, area.Height) : (1280, 800);
+
+    private int Scale => (int)Math.Round(Window.RenderScaling * 100);
+
     private void Place()
     {
         var (width, height) = _view.Size;
-        // A window that is made small, or hidden, does not change the size of the remote desktop.
-        if (width >= 50 && height >= 50) _process?.Send(new SessionCommand("move") { Width = width, Height = height });
+        // A window that is made small, or hidden, does not change the size of the remote desktop. Nor does a place that
+        // the layout has not reached yet.
+        if (width >= 50 && height >= 50 && (width, height) != (RemoteView.FirstSize, RemoteView.FirstSize))
+            _process?.Send(new SessionCommand("move") { Width = width, Height = height, Scale = Scale });
     }
 
     private void Happened(SessionEvent report)
@@ -156,6 +175,9 @@ internal sealed class RdpTab : Tab
     /// <summary>For the self-test: what the made-up prompt of the connection said last.</summary>
     public SessionEvent? TestPrompt { get; private set; }
 
+    /// <summary>For the self-test, in pixels.</summary>
+    public (int Width, int Height) HolderSize => _view.Size;
+
     /// <summary>For the self-test.</summary>
     public void Send(SessionCommand command) => _process?.Send(command);
 
@@ -171,7 +193,7 @@ internal sealed class RdpTab : Tab
     public override void Close()
     {
         _turn++;
-        _wanted = false;
+        (_wanted, _next) = (false, null);
         EndProcess();
     }
 }

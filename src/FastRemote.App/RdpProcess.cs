@@ -21,6 +21,9 @@ internal sealed partial class RdpProcess : IDisposable
     /// <summary>Lets the self-test make a connection hang or crash.</summary>
     public static bool ForTests { get; set; }
 
+    /// <summary>For the self-test: what a new connection is told before it connects.</summary>
+    public static SessionCommand? AlsoSend { get; set; }
+
     /// <summary>How many questions in a row had no answer. Written by the watchdog and the reader.</summary>
     public int Unanswered;
     public int Id { get; }
@@ -38,6 +41,7 @@ internal sealed partial class RdpProcess : IDisposable
         Id = _process.Id;
         Leash.Hold(_process.Handle);
         Send(open);
+        if (ForTests && AlsoSend is { } also) Send(also);
         _ = Task.Run(WriteCommands);
         new Thread(ReadReports) { IsBackground = true, Name = "Reports of a connection" }.Start();
         Watchdog.Watch(this);

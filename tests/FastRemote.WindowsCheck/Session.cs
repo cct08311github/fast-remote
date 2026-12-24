@@ -54,6 +54,15 @@ internal sealed class Session : IDisposable
     public SessionEvent Wait(double seconds, params string[] kinds) =>
         TryWait(seconds, kinds) ?? throw new TimeoutException($"{_name}: no \"{string.Join("\" or \"", kinds)}\" within {seconds} s. State: {string.Join(", ", Seen.Select(e => e.Kind))}");
 
+    /// <summary>Waits until the remote desktop says that it has this size. Reports of other sizes can come first.</summary>
+    public bool Resized(double seconds, int width, int height)
+    {
+        var until = DateTime.UtcNow.AddSeconds(seconds);
+        while (TryWait((until - DateTime.UtcNow).TotalSeconds, "resized") is { } report)
+            if (report.Code == width && report.Extended == height) return true;
+        return false;
+    }
+
     public SessionEvent? TryWait(double seconds, params string[] kinds)
     {
         var until = DateTime.UtcNow.AddSeconds(seconds);
