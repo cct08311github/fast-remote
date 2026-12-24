@@ -67,10 +67,11 @@ jobs:
           path: artifacts/results
           retention-days: 14
 
-  # Typing Chinese with an input method. A job of its own, so that the others do not get slower.
+  # Typing Chinese with an input method. A job of its own, so that the others do not get slower. Where the input method
+  # does not work on the computer at all, as in run 51571997308, the job is green and says that nothing was decided.
   ime:
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -83,7 +84,7 @@ jobs:
         run: dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote
       - name: Build the checks
         run: dotnet build tests/FastRemote.WindowsCheck -c Release -o artifacts/check
-      - name: Make the Bopomofo input method usable
+      - name: Choose the Bopomofo input method
         # Windows PowerShell, because the commands for languages belong to it.
         shell: powershell
         run: ./tools/prepare-ime.ps1
