@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Throwaway experiment for issue 10. It is not part of the program and not in the solution. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <ApplicationManifest>../../../src/FastRemote.App/app.manifest</ApplicationManifest>
+    <PublishAot>true</PublishAot>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../src/FastRemote.Rdp/FastRemote.Rdp.csproj" />
+    <ProjectReference Include="../../../src/FastRemote.Core/FastRemote.Core.csproj" />
+    <!-- The stand-in for the main window and the reading of the screen are those of the checks. -->
+    <Compile Include="../../../tests/FastRemote.WindowsCheck/MainWindow.cs" />
+    <Compile Include="../../../tests/FastRemote.WindowsCheck/Screen.cs" />
+    <Compile Include="../../../tests/FastRemote.WindowsCheck/AssemblyInfo.cs" />
+  </ItemGroup>
+</Project>
