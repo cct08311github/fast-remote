@@ -746,6 +746,15 @@ internal static partial class LiveTest
             else Require(!connected && tab.State == TabState.Ended, $"After the {about} the connection did not end without a sign-in.");
             window.Close(tab);
             await Task.Delay(500);
+            if (!accepts || level != "medium") return;
+            // That sign-in was to the same computer with the same account as `remote`, so Windows gave the session to it and
+            // the connection of `remote` ended. What comes after needs `remote` connected, in front and with the keyboard.
+            Console.WriteLine($"fact {about}: after its tab was closed, the remote desktop opened before it is {remote.State}, \"{remote.Detail}\"");
+            window.Activate();
+            window.Select(remote);
+            if (remote.State != TabState.Connected) remote.Connect();
+            await Until(90, () => remote.State == TabState.Connected, "The remote desktop does not come back after the accepted certificate warning.");
+            await Until(10, () => window.Current == remote && Keyboard.Owner() == remote.ProcessId, "The remote desktop does not have the keyboard after it came back.");
         }
 
         // Without a saved password the program asks, in the tab. The account window of Windows must never come.
@@ -784,11 +793,14 @@ internal static partial class LiveTest
             window.Select(remote);
             await Until(10, () => tab.Asking is not null, "A tab behind does not ask.");
             await Task.Delay(1000);
-            var quiet = !IsFocusIn(tab) && Keyboard.Owner() == remote.ProcessId;
+            var (hadFocus, owner, far) = (IsFocusIn(tab), Keyboard.Owner(), $"{remote.State} \"{remote.Detail}\", process {remote.ProcessId}");
             window.Select(tab);
             await Task.Delay(500);
-            quiet &= !IsFocusIn(tab);
-            Console.WriteLine($"fact the question of a tab behind {(quiet ? "took no keyboard, also not when its tab was chosen" : "TOOK the keyboard")}");
+            var chosen = IsFocusIn(tab);
+            var quiet = !hadFocus && owner == remote.ProcessId && !chosen;
+            Console.WriteLine($"fact the question of a tab behind {(quiet ? "took no keyboard, also not when its tab was chosen" : "is NOT as it should be")}: "
+                + $"the focus {(hadFocus ? "was" : "was not")} in it before its tab was chosen and {(chosen ? "was" : "was not")} after, the keyboard was then with process {owner} "
+                + $"(main window {Environment.ProcessId}), and the remote desktop was {far}");
             Require(quiet, "The question of a tab behind took the keyboard.");
             window.Close(tab);
 

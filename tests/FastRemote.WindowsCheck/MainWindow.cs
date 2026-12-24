@@ -177,6 +177,48 @@ internal sealed unsafe partial class MainWindow : IDisposable
         return all;
     }
 
+    /// <summary>The visible and enabled buttons anywhere inside a window, also of another process.</summary>
+    public static List<nint> Buttons(nint window)
+    {
+        List<nint> all = [];
+        for (var child = FindWindowExW(window, 0, 0, 0); child != 0; child = FindWindowExW(window, child, 0, 0))
+        {
+            if (ClassOf(child) == "Button" && IsShown(child) && IsOpen(child)) all.Add(child);
+            all.AddRange(Buttons(child));
+        }
+        return all;
+    }
+
+    /// <summary>The text of a control of another process, which GetWindowText does not read.</summary>
+    public static string ReadText(nint window)
+    {
+        var text = stackalloc char[200];
+        nint length = 0;
+        const uint getText = 0x000D, abortIfHung = 2;
+        SendMessageTimeoutW(window, getText, 200, (nint)text, abortIfHung, 1000, &length);
+        return new string(text, 0, (int)length);
+    }
+
+    public static bool IsShown(nint window) => IsWindowVisible(window) != 0;
+
+    public static (int X, int Y) Middle(nint window)
+    {
+        var area = stackalloc int[4];
+        GetWindowRect(window, area);
+        return ((area[0] + area[2]) / 2, (area[1] + area[3]) / 2);
+    }
+
+    /// <summary>Whether this window is what a click at this place of the screen reaches.</summary>
+    public static bool IsAt(nint window, int x, int y) => WindowFromPoint((uint)x | (long)y << 32) == window;
+
+    /// <summary>Puts a window above all others, without activating or moving it.</summary>
+    public static void Raise(nint window)
+    {
+        const nint topmost = -1;
+        const uint noSize = 0x1, noMove = 0x2, noActivate = 0x10;
+        SetWindowPos(window, topmost, 0, 0, 0, 0, noSize | noMove | noActivate);
+    }
+
     /// <summary>The window that has the keyboard, and the process that it belongs to.</summary>
     public static (nint Window, uint Process) Focus()
     {
@@ -361,4 +403,9 @@ internal sealed unsafe partial class MainWindow : IDisposable
     [LibraryImport("kernel32")] private static partial uint GetCurrentThreadId();
     [LibraryImport("user32")] private static partial int PostThreadMessageW(uint thread, uint message, nint w, nint l);
     [LibraryImport("user32")] private static partial int DestroyWindow(nint window);
+    // A POINT is passed in one register, x in its lower half.
+    [LibraryImport("user32")] private static partial nint WindowFromPoint(long point);
+    [LibraryImport("user32")] private static partial int GetWindowRect(nint window, int* area);
+    [LibraryImport("user32")] private static partial int SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+    [LibraryImport("user32")] private static partial nint SendMessageTimeoutW(nint window, uint message, nint w, nint l, uint how, uint milliseconds, nint* result);
 }

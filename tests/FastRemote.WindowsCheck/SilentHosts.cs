@@ -19,8 +19,11 @@ internal static class SilentHosts
     /// <param name="mayAsk">
     /// The control may show a dialog of its own about the server. It is a prompt: it must not get the keyboard, Enter that is
     /// meant for something else must not answer it, the program must see it, and its time limit stands still while it is
-    /// there. It is written down and closed, as by a person who says no, never answered with yes, and the connection then has
-    /// to end with a clear message. Without this, no window may be visible at all.
+    /// there. It has to stay after that Enter. Then it is written down and closed, never answered with yes, and the connection
+    /// has to end with a clear message. A dialog with the one button "OK" is closed by a click on that button, as a person
+    /// does: the task dialog of the control ignores a request to close. Then it is written down who has the keyboard, which the
+    /// dialog of a host that was not clicked must not get, however shortly. Any other dialog is asked to close, which is a no.
+    /// Without this, no window may be visible at all.
     /// </param>
     /// <returns>What is wrong, or nothing. <paramref name="appeared"/> says that a window for a password came up.</returns>
     public static List<string> Run(string program, string results, Target[] targets, Action<string> fact, out bool appeared, bool mayAsk = false, bool signsIn = false)
@@ -43,6 +46,11 @@ internal static class SilentHosts
         var closed = new int[targets.Length];
         var prompts = new bool[targets.Length];
         var pressed = new long[targets.Length];
+        var entered = new bool[targets.Length];
+        var asksPassword = new bool[targets.Length];
+        // The keyboard is with the dialog because of the click here, until it is seen somewhere else.
+        var clicked = new bool[targets.Length];
+        var notBefore = new long[targets.Length];
         // The first dialog stays open for longer than the time limit.
         var held = -1;
         var wrong = new List<string>();
@@ -89,12 +97,15 @@ internal static class SilentHosts
                     var shown = processes[i] == 0 || ends[i] is not null ? [] : MainWindow.ShownOfProcess(processes[i]);
                     if (shown.Count == 0)
                     {
-                        if (held == i && closed[i] == 0) wrong.Add($"host {i}: the dialog went away by itself");
-                        (shownAt[i], pressed[i]) = (0, 0);
+                        // Still set, so nothing here has closed it yet.
+                        if (pressed[i] != 0)
+                            wrong.Add(entered[i] && clock.ElapsedMilliseconds - pressed[i] <= 1000 ? $"host {i}: Enter answered the dialog" : $"host {i}: the dialog went away by itself");
+                        (shownAt[i], pressed[i], clicked[i]) = (0, 0, false);
                         continue;
                     }
                     if (!mayAsk) { visible[i] = true; continue; }
-                    if ((int)MainWindow.Focus().Process == processes[i] && !wrong.Contains($"host {i}: the dialog had the keyboard without a click"))
+                    if ((int)MainWindow.Focus().Process != processes[i]) clicked[i] = false;
+                    else if (!clicked[i] && !wrong.Contains($"host {i}: the dialog had the keyboard without a click"))
                         wrong.Add($"host {i}: the dialog had the keyboard without a click");
                     var now = clock.ElapsedMilliseconds;
                     if (shownAt[i] == 0) shownAt[i] = now;
@@ -104,17 +115,49 @@ internal static class SilentHosts
                         pressed[i] = now;
                         if (held < 0) held = i;
                         fact($"silent host {i}: a dialog of the control is visible, in front {MainWindow.Front()}");
+                        asksPassword[i] = false;
                         foreach (var window in shown)
-                            if (DialogWatch.Write(window, processes[i], line => fact($"silent host {i}: {line}"))) wrong.Add($"host {i}: the dialog asks for a password");
+                            if (DialogWatch.Write(window, processes[i], line => fact($"silent host {i}: {line}")))
+                            {
+                                wrong.Add($"host {i}: the dialog asks for a password");
+                                asksPassword[i] = true;
+                            }
                         Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/dialog-silent-{i}-{closed[i]}.png");
-                        if ((int)MainWindow.Focus().Process == app.Id) MainWindow.PressEnter();
+                        entered[i] = (int)MainWindow.Focus().Process == app.Id;
+                        if (entered[i]) MainWindow.PressEnter();
                         else fact($"silent host {i}: NOT TESTED: Enter, the keyboard was not with the program");
+                        // Writing the dialog down takes long. The second that it has to stay starts after Enter.
+                        pressed[i] = clock.ElapsedMilliseconds;
                     }
-                    else if (pressed[i] != 0 && now - pressed[i] > (held == i && closed[i] == 0 ? ConnectLimit.Milliseconds + 5000 : 1000) && closed[i] < 3)
+                    else if (pressed[i] != 0 && now - pressed[i] > (held == i && closed[i] == 0 ? ConnectLimit.Milliseconds + 5000 : 1000) && now >= notBefore[i] && closed[i] < 3)
                     {
+                        // Only a button that is the one button of its dialog and says "OK" is ever clicked.
+                        nint dialog = 0, button = 0;
+                        foreach (var window in shown)
+                            if (!asksPassword[i] && MainWindow.Buttons(window) is [var only] && MainWindow.ReadText(only).Replace("&", "") == "OK") (dialog, button) = (window, only);
+                        var (x, y) = button == 0 ? default : MainWindow.Middle(button);
+                        if (button != 0 && !MainWindow.IsAt(button, x, y))
+                        {
+                            // Dialogs of two processes can lie exactly on top of each other.
+                            MainWindow.Raise(dialog);
+                            Thread.Sleep(200);
+                            if (!MainWindow.IsAt(button, x, y))
+                            {
+                                fact($"silent host {i}: the button \"OK\" is covered, so it is not clicked in this round");
+                                notBefore[i] = clock.ElapsedMilliseconds + 1000;
+                                continue;
+                            }
+                        }
                         if (!prompts[i]) wrong.Add($"host {i}: the program did not see the dialog as a prompt");
                         if (held == i && closed[i] == 0) fact($"silent host {i}: after {now - shownAt[i]} ms with the dialog the connection {(ends[i] is null ? "was still waiting" : "had ended")}");
-                        foreach (var window in shown) MainWindow.PostMessageW(window, 0x0010, 0, 0);
+                        foreach (var window in shown)
+                            if (window != dialog) MainWindow.PostMessageW(window, 0x0010, 0, 0);
+                        if (button != 0)
+                        {
+                            MainWindow.Click(x, y);
+                            clicked[i] = true;
+                            WatchKeyboard(i, dialog);
+                        }
                         closed[i]++;
                         // The time limit goes on after a dialog, so the time allowed starts again.
                         (started[i], shownAt[i], pressed[i]) = (now, 0, 0);
@@ -144,6 +187,47 @@ internal static class SilentHosts
             catch (Exception problem) when (problem is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         }
         return wrong;
+
+        // From a click on the dialog of host i until 2 s after that dialog is gone: every change of who has the keyboard.
+        // Nothing here gives it to anyone, because what Windows does with it then is what the program has to deal with.
+        void WatchKeyboard(int i, nint dialog)
+        {
+            var from = clock.ElapsedMilliseconds;
+            var (until, isGone, hadIt) = (from + 2000, false, false);
+            // The host whose dialog has the keyboard without a click, since when.
+            var (who, unclicked, since) = ("", -1, 0L);
+            while (true)
+            {
+                var now = clock.ElapsedMilliseconds;
+                if (!isGone && !MainWindow.IsShown(dialog))
+                {
+                    (isGone, until) = (true, now + 2000);
+                    fact($"silent host {i}: the dialog is gone {now - from} ms after the click on \"OK\"");
+                }
+                var process = (int)MainWindow.Focus().Process;
+                var host = process == 0 ? -1 : Array.IndexOf(processes, process);
+                var next = process == 0 ? "nobody" : process == app.Id ? "the main program" : host >= 0 ? $"the dialog of host {host}" : $"another process, {process}";
+                if (next != who)
+                {
+                    if (unclicked >= 0) fact($"silent host {unclicked}: its dialog had the keyboard without a click for {now - since} ms");
+                    (who, unclicked) = (next, -1);
+                    fact($"silent host {i}: {now - from} ms after the click the keyboard is with {who}");
+                    // The click excuses its own host only until the keyboard has left it.
+                    if (host == i) hadIt = true;
+                    else if (hadIt) clicked[i] = false;
+                    if (host >= 0 && !clicked[host])
+                    {
+                        (unclicked, since) = (host, now);
+                        if (!wrong.Contains($"host {host}: the dialog had the keyboard without a click"))
+                            wrong.Add($"host {host}: the dialog had the keyboard without a click");
+                    }
+                }
+                if (now >= until) break;
+                Thread.Sleep(20);
+            }
+            if (unclicked >= 0) fact($"silent host {unclicked}: its dialog had the keyboard without a click for {clock.ElapsedMilliseconds - since} ms, and still had it when the watch ended");
+            if (!isGone) fact($"silent host {i}: the dialog is still there {clock.ElapsedMilliseconds - from} ms after the click on \"OK\"");
+        }
 
         static bool IsGone(int number)
         {
