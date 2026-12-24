@@ -178,6 +178,9 @@ internal sealed class RdpTab : Tab
 
     public int ProcessId => _process?.Id ?? 0;
 
+    /// <summary>The window inside the main window that the picture is in. It can have the keyboard itself.</summary>
+    public nint Holder => _view.Window;
+
     /// <summary>Whether Windows is asking something for this connection.</summary>
     public bool IsAsking { get; private set; }
 

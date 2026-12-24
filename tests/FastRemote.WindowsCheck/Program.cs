@@ -211,6 +211,8 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
         Expect("the main window", () => MainWindow.Focus().Window == main.Handle);
     }
     Fact($"focus went the wrong way {wrong} of 200 times");
+    // So that trying again does not hide how often it is needed.
+    Fact($"the keyboard had to be taken back more than once at {main.Retried} changes of 200 turns");
 
     // A new size reaches the remote desktop without a new sign-in.
     var clock = Stopwatch.StartNew();
@@ -264,6 +266,7 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
             MainWindow.PressSearch();
         }
         else if (line == "stage enter") MainWindow.PressEnter();
+        else if (line == "stage type") MainWindow.Press('X');
         else if (line.Split(' ') is ["stage", "click", var x, var y]) MainWindow.Click(int.Parse(x), int.Parse(y));
         else Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/app-{line[6..]}.png");
         app.StandardInput.WriteLine();

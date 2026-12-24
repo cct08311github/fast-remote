@@ -6,7 +6,6 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Threading;
 using FastRemote.Core;
 
 namespace FastRemote.App;
@@ -36,17 +35,13 @@ internal sealed class SearchWindow : Window
         _text.TextChanged += (_, _) => Find();
         AddHandler(KeyDownEvent, Keys, RoutingStrategies.Tunnel);
         _list.Tapped += (_, _) => Go();
-        // Decided a moment later, when Windows knows which window is in front now. A prompt that nobody has clicked does not
-        // close the search: the keyboard comes back to it, and what is typed must not go on to a connection.
+        // On Windows, not being active is no reason to close: a prompt can come up at any moment, and what is typed must not
+        // go on to a connection. It closes only for a reason that is certain.
         Deactivated += (_, _) =>
         {
-            if (OperatingSystem.IsWindows()) Keyboard.Note("the search was deactivated");
-            Dispatcher.UIThread.Post(() =>
-            {
-                var stays = IsActive || OperatingSystem.IsWindows() && Keyboard.IsPromptInFront();
-                if (OperatingSystem.IsWindows()) Keyboard.Note($"the posted decision {(stays ? "keeps" : "hides")} the search");
-                if (!stays) Hide();
-            });
+            if (OperatingSystem.IsWindows()) Keyboard.SearchLeft();
+            // Elsewhere a moment later, when it is known whether it is active again.
+            else Avalonia.Threading.Dispatcher.UIThread.Post(() => { if (!IsActive) Hide(); });
         };
         Activated += (_, _) => { if (OperatingSystem.IsWindows()) Keyboard.Note("the search was activated"); };
         Closing += (_, e) => { if (e.CloseReason is not (WindowCloseReason.OwnerWindowClosing or WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown)) { e.Cancel = true; Hide(); } };
@@ -64,7 +59,11 @@ internal sealed class SearchWindow : Window
         Position = corner;
         if (!IsVisible) Show(_main);
         Activate();
-        if (OperatingSystem.IsWindows()) Keyboard.Here(this);
+        if (OperatingSystem.IsWindows())
+        {
+            Keyboard.SearchOpened();
+            Keyboard.Here(this);
+        }
         _main.AllowKeyboard();
         _text.Focus();
     }
@@ -102,7 +101,11 @@ internal sealed class SearchWindow : Window
         switch (e.Key)
         {
             case Key.Escape:
-                if (OperatingSystem.IsWindows()) Keyboard.Note("Hide of the search, called for Escape");
+                if (OperatingSystem.IsWindows())
+                {
+                    Keyboard.Note("Hide of the search, called for Escape");
+                    Keyboard.Release();
+                }
                 Hide();
                 _main.Activate();
                 break;

@@ -29,15 +29,20 @@ public sealed class PromptClicks
     /// <summary>The prompt that may have the keyboard because it was clicked, or 0.</summary>
     public nint Answering { get; private set; }
 
-    /// <summary>What the buttons say, and the window under the pointer when one of them is or was down.</summary>
-    public void Buttons(bool isDown, bool wasPressed, nint underPointer, long now)
+    /// <summary>
+    /// What the buttons say, and the window under the pointer when one of them is or was down. Returns the window that a new
+    /// press is on, or 0.
+    /// </summary>
+    public nint Buttons(bool isDown, bool wasPressed, nint underPointer, long now)
     {
-        if (wasPressed || isDown && !_isDown)
+        var isNew = wasPressed || isDown && !_isDown;
+        if (isNew)
         {
             (_on, _pressedAt) = (_seen.Contains(underPointer) ? underPointer : 0, now);
             if (underPointer != Answering) Answering = 0;
         }
         _isDown = isDown;
+        return isNew ? underPointer : 0;
     }
 
     /// <summary>The prompts that are visible now, for the next look.</summary>

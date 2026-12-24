@@ -196,6 +196,9 @@ internal static partial class LiveTest
 
         await CertificateWarning();
         await WithoutAccount();
+        Console.WriteLine($"fact the keyboard had to be taken back more than once {Keyboard.Retried} times when windows were closed");
+        Console.WriteLine($"fact a connection kept the keyboard in a closed window {Keyboard.Stuck} times");
+        Require(Keyboard.Stuck == 0, "A connection kept the keyboard in a window that was closed to input.");
         window.Select(remote);
         await Task.Delay(500);
 
@@ -316,6 +319,13 @@ internal static partial class LiveTest
                 stays = window.SearchBox is { IsVisible: true, IsActive: true, Typed: "zzzz" } && Keyboard.Owner() == Environment.ProcessId;
                 Console.WriteLine($"fact with a prompt and the search open: the search {(stays ? "stayed, with its text and the keyboard" : "did not stay")}, from the prompt to the click the connection in front {When(leakedBefore)} the keyboard");
                 Require(stays && leakedBefore is null, "A prompt took the search away.");
+                // A real key, with the prompt up: it belongs in the search box.
+                await Stage("type");
+                await Until(2, () => window.SearchBox.Typed == "zzzzx", "", required: false);
+                stays = window.SearchBox is { IsVisible: true, Typed: "zzzzx" };
+                Console.WriteLine($"fact a key pressed with the prompt and the search open {(stays ? "arrived in the search box" : "did not arrive in the search box")}");
+                if (!stays) foreach (var line in Keyboard.Trace ?? []) Console.WriteLine($"fact trace {line}");
+                Require(stays && leakedBefore is null, "A key typed with a prompt up did not reach the search.");
             }
             var alone = remote.TestPrompt is { Kind: "prompt shown" } && Native.IsShown(prompt) && Native.Root(Keyboard.Focused()) != prompt;
             var seen = Native.RootAt(x, y) == prompt;
@@ -334,7 +344,12 @@ internal static partial class LiveTest
             if (isSearching)
             {
                 Console.WriteLine($"fact from the click to the answer the connection in front {When(leakedAfter)} the keyboard{(heldAtClick ? ", and had it when the click was asked for" : "")}");
-                Require(leakedAfter is null, "The connection got the keyboard after a click on the prompt.");
+                // The person was searching, so after the prompt the keyboard is for the window, not for the connection.
+                await Task.Delay(1000);
+                var isInFrame = Keyboard.Owner() == Environment.ProcessId && Native.Root(Keyboard.Focused()) == frame;
+                Console.WriteLine($"fact after the prompt that came while searching, the keyboard is {(isInFrame ? "with the main window" : "somewhere else")}");
+                if (!isInFrame) foreach (var line in Keyboard.Trace ?? []) Console.WriteLine($"fact trace {line}");
+                Require(leakedAfter is null && isInFrame, "The connection got the keyboard after a click on the prompt.");
             }
             Console.WriteLine($"fact prompt {whose}: it {(took ? "had" : "never had")} the keyboard by itself, before a click {(alone ? "Enter did not reach it" : "Enter reached it")}, {(seen ? "it could be seen" : "it was covered")}, after a click {(kept ? "it kept" : "it lost")} the keyboard and Enter {(answered ? "answered" : "did not answer")} it");
             if (isSearching && !(stays && leakedBefore is null && leakedAfter is null && took && alone && seen && kept && answered))
@@ -402,7 +417,10 @@ internal static partial class LiveTest
             var (process, connection) = ((int)Native.ProcessNumber(front), tab.ProcessId);
             var whose = process == connection ? "the connection" : process == Environment.ProcessId ? "the main window" : "another process";
             var name = NameOf(process);
-            var seen = $"in front is {name} with class {Native.ClassOf(front)} and title \"{Native.TextOf(front)}\", which belongs to {whose}; the connection is {tab.State} {tab.Detail}";
+            // Whether closing the tab could close that window safely depends on whose window owns it.
+            var owner = Native.GetWindow(front, 4);
+            var owned = owner == 0 ? "none" : $"{Native.ClassOf(owner)} of {NameOf((int)Native.ProcessNumber(owner))}{(Native.ProcessNumber(owner) == connection ? ", the connection" : "")}";
+            var seen = $"in front is {name} with class {Native.ClassOf(front)} and title \"{Native.TextOf(front)}\", which belongs to {whose}, its owner is {owned}; the connection is {tab.State} {tab.Detail}";
             await Stage("no-account");
             window.Close(tab);
             await Task.Delay(1500);

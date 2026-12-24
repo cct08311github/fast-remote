@@ -36,7 +36,9 @@ internal sealed class MainWindow : Window
         {
             if (e.Property != IsVisibleProperty) return;
             if (OperatingSystem.IsWindows()) Keyboard.Note($"the search is {(_search.IsVisible ? "shown" : "hidden")}");
-            if (!_search.IsVisible) AllowKeyboard();
+            if (_search.IsVisible) return;
+            if (OperatingSystem.IsWindows()) Keyboard.SearchClosed();
+            AllowKeyboard();
         };
         _sidebar = new Sidebar(this);
         _empty = Look.Column(6, Look.Text("選一台主機開始", size: 17, weight: FontWeight.SemiBold), Look.Paragraph("按 Ctrl+K 輸入名稱、位址或群組的一部分，再按 Enter。", Look.Quiet));
@@ -59,15 +61,33 @@ internal sealed class MainWindow : Window
         ShowStatus();
         AddHandler(KeyDownEvent, Keys, RoutingStrategies.Tunnel);
         // A click on the frame takes the keyboard away from the remote screen, which is a window of another process.
-        AddHandler(PointerPressedEvent, (_, _) => { _frameClicked = true; TakeKeyboardBack(); }, RoutingStrategies.Tunnel);
+        AddHandler(PointerPressedEvent, (_, _) =>
+        {
+            _frameClicked = true;
+            TakeKeyboardBack();
+            // The person is back in the window.
+            if (OperatingSystem.IsWindows() && Keyboard.IsHeld && !_search.IsVisible)
+            {
+                Keyboard.Release();
+                AllowKeyboard();
+            }
+        }, RoutingStrategies.Tunnel);
         Activated += (_, _) =>
         {
             _frameClicked = false;
             if (OperatingSystem.IsWindows()) Keyboard.Note("the main window was activated");
             Dispatcher.UIThread.Post(() =>
             {
-                if (_frameClicked || !IsActive || Current is not { State: TabState.Connected } tab) return;
-                if (OperatingSystem.IsWindows()) Keyboard.Note("TakeKeyboard, called for the activation of the main window");
+                if (_frameClicked || !IsActive || _search.IsVisible || Current is not { State: TabState.Connected } tab) return;
+                if (OperatingSystem.IsWindows())
+                {
+                    if (!Keyboard.MayTakeOnActivation())
+                    {
+                        if (Keyboard.IsHeld) KeepToFrame();
+                        return;
+                    }
+                    Keyboard.Note("TakeKeyboard, called for the activation of the main window");
+                }
                 tab.TakeKeyboard();
             }, DispatcherPriority.Background);
         };
@@ -121,6 +141,7 @@ internal sealed class MainWindow : Window
         var clock = Stopwatch.StartNew();
         var isSwitch = Current is not null && Current != tab && tab.State == TabState.Connected;
         Current = tab;
+        if (OperatingSystem.IsWindows()) Keyboard.Release();
         foreach (var other in _tabs) other.Content.IsVisible = other == tab;
         ShowTabs();
         // Away from the last connection in any case, so that nothing typed now still goes there.
@@ -248,14 +269,29 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// Only the tab in front, and not while the search is open. A connection that takes the keyboard by itself while it signs
-    /// in would otherwise close the search, and get the rest of what is typed. Take the keyboard back before calling this.
+    /// Only the window of the tab in front is open to input, and not while the search or a prompt is open, nor after a
+    /// search that ended without the person going back. A connection that takes the keyboard by itself while it signs in
+    /// would otherwise get the rest of what is typed.
     /// </summary>
     public void AllowKeyboard()
     {
-        foreach (var tab in _tabs) tab.MayHaveKeyboard(tab == Current && !_search.IsVisible);
-        if (OperatingSystem.IsWindows() && Keyboard.Trace is not null)
-            Keyboard.Note($"AllowKeyboard: {string.Join(", ", _tabs.Select((tab, i) => $"tab {i} {(tab == Current && !_search.IsVisible ? "open" : "closed")}"))}");
+        if (!OperatingSystem.IsWindows())
+        {
+            foreach (var tab in _tabs) tab.MayHaveKeyboard(tab == Current && !_search.IsVisible);
+            return;
+        }
+        var open = Keyboard.MayOpen() ? Current : null;
+        Keyboard.Allow(_tabs, open);
+        if (Keyboard.Trace is not null)
+            Keyboard.Note($"AllowKeyboard: {string.Join(", ", _tabs.Select((tab, i) => $"tab {i} {(tab == open ? "open" : "closed")}"))}");
+    }
+
+    /// <summary>What is typed goes to this window itself, not to a terminal in it.</summary>
+    public void KeepToFrame()
+    {
+        Focusable = true;
+        Focus();
+        Focusable = false;
     }
 
     public void TakeKeyboardBack()

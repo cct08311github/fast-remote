@@ -305,7 +305,9 @@ internal sealed class SshTab : Tab
     public override void TakeKeyboard()
     {
         Window.TakeKeyboardBack();
-        _view.Focus();
+        // Not by itself after a search that ended without the person going back.
+        if (OperatingSystem.IsWindows() && Keyboard.IsHeld) Window.KeepToFrame();
+        else _view.Focus();
     }
 
     private void End()
