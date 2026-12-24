@@ -142,16 +142,30 @@ public sealed class Moves
         _next = move;
         if (_isRunning) return false;
         _isRunning = true;
+        // A move that fails takes neither the newer one nor what waits with it. Its error goes on when those are done.
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failed = null;
+        var inARow = 0;
         try
         {
             while (_next is { } now)
             {
                 _next = null;
-                now(() => _next is not null);
+                try
+                {
+                    now(() => _next is not null);
+                    inARow = 0;
+                }
+                catch (Exception problem) when (problem is not OutOfMemoryException)
+                {
+                    failed ??= System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(problem);
+                    // Moves that keep failing and keep asking for another would go on for ever.
+                    if (++inARow == HandOver.Tries) _next = null;
+                }
             }
         }
         finally { _isRunning = false; }
         while (!_isRunning && _after.TryDequeue(out var then)) then();
+        failed?.Throw();
         return true;
     }
 

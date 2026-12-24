@@ -32,6 +32,10 @@ public sealed partial class Store(string folder, IProtection protection)
 {
     public const string KeyCannotBeOpened = "Windows 目前無法解開金鑰檔，已儲存的密碼暫時停用，清單也暫時不能修改；原有資料都保留著。請重新登入 Windows 後再開啟 FastRemote。如果仍然不行，請把資料夾裡的 file.key 改名後再開啟，之後需要重新輸入密碼。";
     private const string KeyPurpose = "FastRemote file key";
+    private const string WrittenElsewhere = "清單已被另一個 FastRemote 視窗更新，這次的變更沒有儲存。請重新啟動 FastRemote 後再改一次。";
+    private const string Busy = "另一個 FastRemote 正在讀寫主機清單，這次沒有寫入任何資料。請稍後再試一次。";
+    // Two seconds in all.
+    private const int LockTries = 80, LockWait = 25;
     private const int LargestFile = 32 * 1024 * 1024;
     private const int SignatureLength = 64, MostBroken = 3;
     private static ReadOnlySpan<byte> Start => "FastRemote 1 "u8;
@@ -56,6 +60,8 @@ public sealed partial class Store(string folder, IProtection protection)
 
     public (Inventory Inventory, Trust Trust) Load()
     {
+        using var alone = Directory.Exists(folder) ? Lock() : null;
+        if (alone is not null) RemoveFresh();
         var main = BytesOf(FilePath);
         _last = Print(main);
         if (main is null && !File.Exists(BackupPath)) return (new Inventory(), Trust.Intact);
@@ -132,17 +138,25 @@ public sealed partial class Store(string folder, IProtection protection)
     /// The next save tries again.</returns>
     public bool Save(Inventory inventory)
     {
+        var json = JsonSerializer.SerializeToUtf8Bytes(inventory, InventoryJson.Default.Inventory);
+        // A larger file would never be read again.
+        if (HeadLength + json.Length > LargestFile) throw new IOException("The list of hosts is too large to be saved.");
         Directory.CreateDirectory(folder);
+        using var alone = Lock();
+        var clean = RemoveFresh();
         // Looked at first: when a file is there and cannot be read now, this fails and nothing has changed.
         var before = BytesOf(FilePath);
         // A list that this program signed and this store has not seen was written by another window since. Writing the
         // older list over it would lose what was done there, and could bring a removed password back.
         if (_last is not null && before is not null && Print(before) != _last && IsOurs(before))
-            throw new IOException("清單已被另一個 FastRemote 視窗更新，這次的變更沒有儲存。請重新啟動 FastRemote 後再改一次。");
+            throw new IOException(WrittenElsewhere);
+        // And once more right before the new one takes its place, for whoever writes without the lock.
+        var seen = Print(before);
+        void Unchanged()
+        {
+            if (Print(BytesOf(FilePath)) != seen) throw new IOException(WrittenElsewhere);
+        }
         var backup = BytesOf(BackupPath);
-        var json = JsonSerializer.SerializeToUtf8Bytes(inventory, InventoryJson.Default.Inventory);
-        // A larger file would never be read again.
-        if (HeadLength + json.Length > LargestFile) throw new IOException("The list of hosts is too large to be saved.");
         var bytes = Signed(json);
 
         var held = inventory.Accounts.Where(a => a.Secret is not null).Select(a => Convert.ToBase64String(a.Secret!)).ToHashSet();
@@ -159,9 +173,11 @@ public sealed partial class Store(string folder, IProtection protection)
             // A file that cannot be used never goes over the backup, which may then be the only whole list. It is kept aside.
             if (main is not null) Replace(BackupPath, before!);
             else if (before is not null) KeepBroken();
-            Replace(FilePath, bytes);
+            Replace(FilePath, bytes, Unchanged);
             _last = Print(bytes);
-            return true;
+            // Also after the first save there is a backup to go back to.
+            if (before is null && backup is null) Possible(() => Replace(BackupPath, bytes));
+            return clean;
         }
 
         // The file is written first, so that a cut at any step leaves one whole list. The backup of a file that somebody
@@ -170,7 +186,7 @@ public sealed partial class Store(string folder, IProtection protection)
         var keep = main is not null && !IsOurs(before!) && spare is not null && IsOurs(backup!)
             ? Signed(JsonSerializer.SerializeToUtf8Bytes(Without(spare, held), InventoryJson.Default.Inventory))
             : bytes;
-        Replace(FilePath, bytes);
+        Replace(FilePath, bytes, Unchanged);
         _last = Print(bytes);
 
         // From here on nothing is thrown: the new list is in the file, and the caller must not go back to the old one.
@@ -179,6 +195,35 @@ public sealed partial class Store(string folder, IProtection protection)
         foreach (var (path, list) in broken)
             if (list is null || HasForgotten(list))
                 all &= Possible(() => Delete(path));
+        return all && clean;
+    }
+
+    /// <summary>
+    /// One reader or writer at a time, also from another Windows session of the same user. The lock is a file that is held
+    /// open, so it has no name that others can take, and it goes with the process.
+    /// </summary>
+    private FileStream Lock()
+    {
+        for (var i = 0; ; i++)
+        {
+            try { return new FileStream(Path.Combine(folder, "hosts.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException problem) when (IsHeld(problem))
+            {
+                if (i == LockTries) throw new IOException(Busy, problem);
+                Wait(LockWait);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Removes files that were being written when the program was stopped: they can have a password in them that has been
+    /// removed since. Only with the lock, so that none of them is being written now. False when one could not be removed.
+    /// </summary>
+    private bool RemoveFresh()
+    {
+        var all = true;
+        foreach (var path in Directory.GetFiles(folder, "*.new").Where(f => FreshName().IsMatch(Path.GetFileName(f))))
+            all &= Possible(() => Delete(path));
         return all;
     }
 
@@ -227,6 +272,9 @@ public sealed partial class Store(string folder, IProtection protection)
     [System.Text.RegularExpressions.GeneratedRegex(@"^hosts\.broken-\d{8}-\d{9}-\d{3}\.json(\.new)?$")]
     private static partial System.Text.RegularExpressions.Regex KeptName();
 
+    [System.Text.RegularExpressions.GeneratedRegex(@"^(hosts(\.backup)?\.json|file\.key|hosts\.broken-\d{8}-\d{9}-\d{3}\.json)(\.[0-9a-f]{32})?\.new$")]
+    private static partial System.Text.RegularExpressions.Regex FreshName();
+
     private void Delete(string path) => Patiently(() =>
     {
         // A copy takes over the read-only mark of its source, and Windows does not delete a file that has it.
@@ -262,21 +310,22 @@ public sealed partial class Store(string folder, IProtection protection)
         }
     }
 
-    private void Replace(string path, byte[] bytes)
+    private void Replace(string path, byte[] bytes, Action? lastLook = null)
     {
-        var fresh = path + ".new";
-        Step("write", fresh);
-        using (var file = new FileStream(fresh, FileMode.Create, FileAccess.Write, FileShare.None))
+        var fresh = $"{path}.{Guid.NewGuid():N}.new";
+        Step("write", path + ".new");
+        using (var file = new FileStream(fresh, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
             file.Write(bytes);
             file.Flush(true);
         }
-        MoveIntoPlace(fresh, path, true);
+        MoveIntoPlace(fresh, path, true, lastLook);
     }
 
-    private void MoveIntoPlace(string from, string to, bool overwrite) => Patiently(() =>
+    private void MoveIntoPlace(string from, string to, bool overwrite, Action? lastLook = null) => Patiently(() =>
     {
         Step("replace", to);
+        lastLook?.Invoke();
         File.Move(from, to, overwrite);
     }, MayBeHeld);
 

@@ -167,6 +167,94 @@ Check("A server cannot talk the control out of CredSSP when there is a saved pas
     Require(first == 0x16, "The control asked the server which security it wants.");
 });
 
+// What a server without Network Level Authentication might answer. The bytes are those of MS-RDPBCGR 2.2.1.2.
+Check("A made-up server without NLA gets no user name and no password", () =>
+{
+    var wrong = new List<string>();
+    foreach (var (what, type, value) in new (string, byte, byte)[] { ("SSL_NOT_ALLOWED_BY_SERVER", 3, 2), ("PROTOCOL_RDP", 2, 0), ("PROTOCOL_SSL", 2, 1) })
+    {
+        // Made up, and short enough to be there as a whole if the control puts the user name into its first request.
+        var name = "u" + Guid.NewGuid().ToString("N")[..7];
+        var secret = "Made-up-" + Guid.NewGuid().ToString("N");
+        byte[] answer = [3, 0, 0, 19, 14, 0xD0, 0, 0, 0x12, 0x34, 0, type, 0, 8, 0, value, 0, 0, 0];
+        using var fake = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        fake.Start();
+        using var done = new CancellationTokenSource();
+        // What came in, one list for each connection. The control may try more than once.
+        var got = new System.Collections.Concurrent.ConcurrentQueue<List<byte>>();
+        async Task Answer(System.Net.Sockets.TcpClient client, List<byte> bytes)
+        {
+            using var owned = client;
+            var stream = client.GetStream();
+            var buffer = new byte[4096];
+            var isAnswered = false;
+            try
+            {
+                while (await stream.ReadAsync(buffer, done.Token) is > 0 and var count)
+                {
+                    lock (bytes) bytes.AddRange(buffer.AsSpan(0, count));
+                    if (!isAnswered) await stream.WriteAsync(answer, done.Token);
+                    isAnswered = true;
+                }
+            }
+            catch (Exception problem) when (problem is IOException or OperationCanceledException) { }
+        }
+        var serving = Task.Run(async () =>
+        {
+            var clients = new List<Task>();
+            try
+            {
+                while (true)
+                {
+                    var client = await fake.AcceptTcpClientAsync(done.Token);
+                    var bytes = new List<byte>();
+                    got.Enqueue(bytes);
+                    clients.Add(Answer(client, bytes));
+                }
+            }
+            catch (OperationCanceledException) { }
+            await Task.WhenAll(clients);
+        });
+
+        SessionEvent? end = null;
+        var asked = false;
+        using (var session = new Session(program, "no NLA " + what))
+        {
+            session.Ready();
+            var before = MainWindow.ShownBy("CredentialUIBroker");
+            var port = ((System.Net.IPEndPoint)fake.LocalEndpoint).Port;
+            session.Send(new SessionCommand("connect") { Settings = Settings(secret) with { Host = "127.0.0.1", Port = port, User = name, Domain = "" } });
+            var clock = Stopwatch.StartNew();
+            // A few seconds more after the end, in case a window comes late.
+            var after = new Stopwatch();
+            while (clock.Elapsed.TotalSeconds < 60 && after.Elapsed.TotalSeconds < 3)
+            {
+                if (end is null && (end = session.TryWait(0.2, "disconnected", "signed in", "problem", "fatal")) is not null) after.Start();
+                else if (end is not null) Thread.Sleep(200);
+                asked |= MainWindow.ShownBy("CredentialUIBroker").Except(before).Any();
+            }
+            var dialogs = session.Seen.Where(e => e.Kind.StartsWith("dialog", StringComparison.Ordinal)).Select(e => e.Kind).ToArray();
+            if (dialogs.Length > 0) Fact($"{what}: dialogs of the control: {string.Join(", ", dialogs)}");
+        }
+        done.Cancel();
+        serving.Wait(5000);
+
+        var connections = got.Select(bytes => { lock (bytes) return bytes.ToArray(); }).ToArray();
+        bool Has(string text) => connections.Any(bytes => bytes.AsSpan().IndexOf(System.Text.Encoding.ASCII.GetBytes(text)) >= 0
+            || bytes.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes(text)) >= 0);
+        var (hasName, hasSecret) = (Has(name), Has(secret));
+        Fact($"{what}: ended with \"{end?.Kind ?? "nothing within 60 s"}\" {end?.Code}/{end?.Extended} \"{end?.Text}\"");
+        // 0x16 is the start of TLS, 0x03 the start of an X.224 connection request.
+        Fact($"{what}: {connections.Length} connections, {string.Join(" and ", connections.Select(b => b.Length == 0 ? "nothing" : $"{b.Length} bytes from 0x{b[0]:X2}"))}; "
+            + $"the user name {(hasName ? "WAS" : "was not")} in them, the password {(hasSecret ? "WAS" : "was not")}; a window of CredentialUIBroker {(asked ? "APPEARED" : "never appeared")}");
+        if (end?.Kind != "disconnected") wrong.Add($"{what}: the connection did not end with \"disconnected\"");
+        if (connections.All(b => b.Length == 0)) wrong.Add($"{what}: nothing was sent to the server, so nothing was measured");
+        if (asked) wrong.Add($"{what}: a window of CredentialUIBroker appeared");
+        if (hasName || hasSecret) wrong.Add($"{what}: the server got the user name or the password");
+    }
+    Require(wrong.Count == 0, string.Join(". ", wrong) + ".");
+});
+
 Check("A password of another account does not open", () =>
 {
     using var session = new Session(program, "moved password");

@@ -151,6 +151,25 @@ internal sealed unsafe partial class MainWindow : IDisposable
         _thread.Join(5000);
     }
 
+    /// <summary>The visible windows of any program with this process name.</summary>
+    public static List<nint> ShownBy(string process)
+    {
+        List<nint> all = [];
+        for (var window = FindWindowExW(0, 0, 0, 0); window != 0; window = FindWindowExW(0, window, 0, 0))
+        {
+            uint number = 0;
+            if (IsWindowVisible(window) == 0 || GetWindowThreadProcessId(window, &number) == 0) continue;
+            try
+            {
+                using var owner = System.Diagnostics.Process.GetProcessById((int)number);
+                if (owner.ProcessName == process) all.Add(window);
+            }
+            // The process ended in the meantime.
+            catch (Exception problem) when (problem is ArgumentException or InvalidOperationException) { }
+        }
+        return all;
+    }
+
     /// <summary>The window that has the keyboard, and the process that it belongs to.</summary>
     public static (nint Window, uint Process) Focus()
     {
@@ -320,6 +339,8 @@ internal sealed unsafe partial class MainWindow : IDisposable
     [LibraryImport("user32")] private static partial nint GetForegroundWindow();
     [LibraryImport("user32")] private static partial int GetGUIThreadInfo(uint thread, GuiInfo* info);
     [LibraryImport("user32")] private static partial uint GetWindowThreadProcessId(nint window, uint* process);
+    [LibraryImport("user32")] private static partial nint FindWindowExW(nint parent, nint after, nint windowClass, nint title);
+    [LibraryImport("user32")] private static partial int IsWindowVisible(nint window);
     [LibraryImport("user32")] private static partial int ClientToScreen(nint window, int* point);
     [LibraryImport("user32")] private static partial int GetClientRect(nint window, int* area);
     [LibraryImport("user32")] private static partial int GetClassNameW(nint window, char* name, int size);

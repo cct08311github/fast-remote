@@ -204,13 +204,13 @@ public sealed class StoreSafetyTests : IDisposable
     public void WhenTheBackupCannotBeWrittenTheCallerIsToldAndTheNextSaveDoesIt()
     {
         Two();
-        Directory.CreateDirectory(At("hosts.backup.json.new"));
         var next = List("third", password: false);
-        Assert.False(New().Save(next));
+        var refused = New();
+        refused.BeforeStep = step => { if (step == "write hosts.backup.json.new") throw new UnauthorizedAccessException(); };
+        Assert.False(refused.Save(next));
         Expect("third");
         Assert.Contains("AQID", File.ReadAllText(At("hosts.backup.json")));
 
-        Directory.Delete(At("hosts.backup.json.new"));
         Assert.True(New().Save(next));
         NowhereIn("AQID");
     }
@@ -412,8 +412,9 @@ public sealed class StoreSafetyTests : IDisposable
     {
         Two();
         if (broken) File.WriteAllText(At("hosts.json"), "FastRemote 1 AB");
-        Directory.CreateDirectory(At(inTheWay));
-        Assert.ThrowsAny<Exception>(() => New().Save(List("third")));
+        var store = New();
+        store.BeforeStep = step => { if (step == $"write {inTheWay}") throw new UnauthorizedAccessException(); };
+        Assert.ThrowsAny<Exception>(() => store.Save(List("third")));
         Expect(broken ? "first" : "second");
     }
 

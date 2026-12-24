@@ -296,28 +296,3 @@ internal sealed class RdpTab : Tab
         EndProcess();
     }
 }
-
-/// <summary>Says in words why a connection ended. The numbers are from Microsoft's page about ExtendedDisconnectReasonCode and OnDisconnected.</summary>
-internal static class RdpReasons
-{
-    public static (string Title, string Text, bool WrongPassword) Explain(int code, int extended, bool wasIn, bool saved) => (code, extended) switch
-    {
-        (2055, _) => ("登入被拒絕", saved ? "主機不接受這組帳號或密碼。密碼只送出一次，不會自動重試。" : "主機不接受這組帳號或密碼。", true),
-        (2567, _) => ("登入被拒絕", "主機上沒有這個帳號。", true),
-        (2823, _) => ("登入被拒絕", "這個帳號已停用。", false),
-        (3335, _) => ("登入被拒絕", "這個帳號目前被鎖定。請等鎖定時間過後，或請管理員解鎖。", true),
-        (3591 or 3079, _) => ("登入被拒絕", "這個帳號已過期，或不能在這個時間登入。", false),
-        (3847 or 4615, _) => ("密碼已過期", "主機要求先更改密碼。", true),
-        (260 or 520, _) => ("找不到主機", "這個名稱查不到位址。請確認主機位址。", false),
-        (264 or 516 or 1796, _) => ("主機沒有回應", "可能是主機關機、位址或連接埠不對，或被防火牆擋下。", false),
-        (_, 5) => ("連線被其他人接手", "同一個帳號從別的電腦連上了這台主機。", false),
-        (_, 6) => ("主機資源不足", "遠端主機的記憶體不足。", false),
-        (_, 7 or 2) => ("已由管理員中斷", "遠端主機的管理工具中斷了這條連線。", false),
-        (_, 3) => ("閒置太久", "遠端主機因為閒置而中斷。", false),
-        (_, 4) => ("登入時間超過限制", "遠端主機中斷了這條連線。", false),
-        (_, 11 or 12) => ("已登出", "遠端主機上的工作階段已結束。", false),
-        (1 or 2 or 3, _) when wasIn => ("連線已結束", "連線正常結束。", false),
-        (2308 or 2822 or 3080, _) => ("連線中斷", "網路中斷，或主機正在重新開機。", false),
-        _ => (wasIn ? "連線中斷" : "無法連線", $"Windows 回報的代碼是 {code}／{extended}。{(saved && !wasIn ? "儲存的密碼只會送給支援網路層級驗證（NLA）的主機。如果這台不支援，請為它選一個不儲存密碼的帳號。" : "")}", false),
-    };
-}
