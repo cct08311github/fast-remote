@@ -125,7 +125,7 @@ public sealed class CoreTests : IDisposable
     {
         var store = new Store(_folder, new FakeProtection());
         store.Save(Sample());
-        store.Save(Sample() with { Accounts = [] }, forget: true);
+        store.Save(Sample() with { Accounts = [] });
         var (main, backup) = (File.ReadAllBytes(Path.Combine(_folder, "hosts.json")), File.ReadAllBytes(Path.Combine(_folder, "hosts.backup.json")));
         Assert.Equal(main, backup);
     }

@@ -166,8 +166,11 @@ internal sealed class SshTab : Tab
     {
         var good = await Ask.Show(Window, "第一次連到這台主機", $"請和主機管理員核對指紋，確認沒有連到假的主機。之後指紋不同就會停止連線。", "指紋正確，連線", careful: true,
             more: Look.Column(6, Look.Text($"{key.Host}，連接埠 {key.Port}", Look.Quiet), Fingerprint(key)));
-        if (good) Book.Change(i => i with { Servers = [.. i.Servers, new KnownServer(key.Host, key.Port, key.Kind, key.Fingerprint)] });
-        return good;
+        if (!good) return false;
+        var server = new KnownServer(key.Host, key.Port, key.Kind, key.Fingerprint);
+        await Window.Change(() => Book.Change(i => i with { Servers = [.. i.Servers, server] }));
+        // One that could not be saved is not accepted: nothing is sent, and the question does not come round again and again.
+        return Book.Now.Servers.Contains(server);
     }
 
     private static SelectableTextBlock Fingerprint(HostKey key) => new() { Text = $"{key.Kind}\nSHA256:{key.Fingerprint}", FontFamily = Look.Fixed, TextWrapping = Avalonia.Media.TextWrapping.Wrap };

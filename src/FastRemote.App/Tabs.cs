@@ -147,7 +147,8 @@ internal abstract class Tab
         more.IsVisible = others.Length > 0;
         if (!await Ask.Show(Window, "把儲存的密碼送到這台主機？", $"帳號「{account.Name}」還沒有用在 {Host.Address}。請確認位址正確。", "送出並連線", careful: true, more: more)) return null;
         var yes = others.Where(_ => all.IsChecked == true).Select(h => (h.Id, h.Allowance)).Append((Host.Id, shown)).ToDictionary(p => p.Item1, p => p.Item2);
-        Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => yes.TryGetValue(h.Id, out var allowed) && allowed == i.AllowanceFor(h) ? h with { Allowed = allowed } : h)] });
+        // When it cannot be saved the list stays as it was, so the check below says that the saved password is not sent.
+        await Window.Change(() => Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => yes.TryGetValue(h.Id, out var allowed) && allowed == i.AllowanceFor(h) ? h with { Allowed = allowed } : h)] }));
         Host = Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) ?? Host;
         account = Book.Now.AccountOf(Host);
         return (account, account?.Secret is not null && Book.Now.MaySendPassword(Host));

@@ -251,11 +251,11 @@ internal sealed class MainWindow : Window
 
     private void ShowBanner()
     {
-        var text = Book.Problem ?? (Book.Now.Doubted ? "主機清單被其他程式改過。為了安全，已清除儲存的密碼、金鑰檔設定、SSH 主機身分與位址的許可。請先確認主機位址再重新輸入。" : null);
+        var text = Book.Problem ?? (Book.Now.Doubted ? "主機清單被其他程式改過。為了安全，已清除儲存的密碼、金鑰檔設定、SSH 主機身分與位址的許可。請先確認主機位址再重新輸入。" + (Book.Notice is { } also ? "\n" + also : "") : Book.Notice);
         _banner.IsVisible = text is not null;
         if (text is null) return;
         var line = new DockPanel();
-        if (Book.Problem is null)
+        if (Book.Problem is null && Book.Now.Doubted)
         {
             var seen = Look.Button("位址都確認過了", async () => await Change(() => Book.Change(i => i with { Doubted = false })));
             DockPanel.SetDock(seen, Dock.Right);

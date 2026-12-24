@@ -13,6 +13,8 @@ internal sealed class HostBook
     public Inventory Now { get; private set; }
     /// <summary>Set when the file could not be read. The program then writes nothing, so nothing can be lost.</summary>
     public string? Problem { get; private init; }
+    /// <summary>Something to tell about the last save, which did write the list.</summary>
+    public string? Notice { get; private set; }
     public Search Search => _search ??= new Search(Now);
     public event Action? Changed;
 
@@ -24,7 +26,9 @@ internal sealed class HostBook
         var store = new Store(Folder, new WindowsProtection());
         try
         {
-            return new HostBook(store.Load().Inventory, store);
+            var (list, trust) = store.Load();
+            // Without a store nothing is written, as when the list cannot be read.
+            return trust == Trust.Locked ? new HostBook(list) { Problem = Store.KeyCannotBeOpened + "資料夾：" + Folder } : new HostBook(list, store);
         }
         catch (Exception problem) when (problem is InvalidDataException or IOException or UnauthorizedAccessException)
         {
@@ -37,8 +41,8 @@ internal sealed class HostBook
         var next = change(Now);
         if (ReferenceEquals(next, Now)) return;
         // The old state stays when the file cannot be written.
-        // A password that was changed or deleted does not stay in the backup either.
-        _store?.Save(next, forget: Now.Accounts.Any(a => a.Secret is { } old && !next.Accounts.Any(n => n.Secret is { } kept && kept.AsSpan().SequenceEqual(old))));
+        // Once the file has the new list, this does not throw, so the old state is never written back over it.
+        Notice = _store?.Save(next) == false ? "已儲存，但有一份舊檔還留著先前的密碼（已加密），目前無法刪除。下次儲存時會再試。資料夾：" + Folder : null;
         Now = next;
         _search = null;
         Changed?.Invoke();
