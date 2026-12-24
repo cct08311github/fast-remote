@@ -22,7 +22,7 @@ public sealed record ConnectionSettings
     public int Port { get; init; } = 3389;
     public string User { get; init; } = "";
     public string Domain { get; init; } = "";
-    /// <summary>The password, encrypted by <see cref="Secrets"/> for the account in <see cref="AccountId"/>.</summary>
+    /// <summary>The password, encrypted by <see cref="FastRemote.Core.Secrets"/> for the account in <see cref="AccountId"/>.</summary>
     public byte[]? ProtectedPassword { get; init; }
     public string AccountId { get; init; } = "";
     public bool Clipboard { get; init; } = true;

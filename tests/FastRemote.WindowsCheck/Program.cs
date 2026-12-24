@@ -1,3 +1,4 @@
+using FastRemote.Core;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using FastRemote.Rdp;
@@ -11,6 +12,7 @@ const string host = "127.0.0.2";
 var user = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_USER") ?? "";
 var password = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? "";
 var failed = new List<string>();
+var pictures = 0;
 var facts = new List<string>();
 
 ConnectionSettings Settings(string secret, string account = "test account") => new()
@@ -49,7 +51,13 @@ static void Require(bool good, string otherwise)
 SessionEvent SignIn(Session session, double seconds = 90)
 {
     session.Send(new SessionCommand("connect") { Settings = Settings(password) });
-    var end = session.Wait(seconds, "signed in", "disconnected", "problem", "fatal");
+    var end = session.Wait(seconds, "signed in", "disconnected", "problem", "fatal", "dialog shown");
+    if (end.Kind == "dialog shown")
+    {
+        // A dialog that nobody answers is a failure here, and the picture says what it wanted.
+        end = session.TryWait(6, "signed in", "disconnected", "problem", "fatal") ?? end;
+        if (end.Kind == "dialog shown") Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/dialog-{++pictures}.png");
+    }
     var dialogs = session.Seen.Where(e => e.Kind.StartsWith("dialog", StringComparison.Ordinal)).ToArray();
     if (dialogs.Length > 0) Fact($"dialogs during the sign-in: {string.Join(", ", dialogs.Select(d => $"{d.Kind} at {d.At}"))}");
     Require(end.Kind == "signed in", $"The sign-in ended with \"{end.Kind}\" {end.Code}/{end.Extended}: {end.Text}");
@@ -58,9 +66,9 @@ SessionEvent SignIn(Session session, double seconds = 90)
 
 Check("The members of the control are where this program expects them", () =>
 {
-    var slots = TypeLibrary.Slots("mstscax.dll", new Guid("4f6996d5-d7b1-412c-b0ff-063718566907"));
-    Console.WriteLine("    " + string.Join(", ", slots.OrderBy(s => s.Value).Select(s => $"{s.Value} {s.Key}")));
-    Require(slots["put_ClearTextPassword"] == 3, "The password goes elsewhere.");
+    var slots = TypeLibrary.Slots("mstscax.dll", RdpControl.NonScriptable);
+    Require(slots["put_ClearTextPassword"] == RdpControl.PutPassword && slots["put_PromptForCredentials"] == RdpControl.PutPromptForCredentials
+        && slots["put_AllowPromptingForCredentials"] == RdpControl.PutAllowPrompting, "A member is somewhere else.");
 });
 
 Check("The control of Windows loads in the natively compiled program", () =>
@@ -97,9 +105,7 @@ Check("A wrong password is sent once and reported", () =>
     session.Ready();
     var since = DateTime.Now;
     session.Send(new SessionCommand("connect") { Settings = Settings("Wrong-" + Guid.NewGuid()) });
-    Thread.Sleep(8000);
-    Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/wrong-password.png");
-    var end = session.Wait(20, "disconnected", "signed in");
+    var end = session.Wait(40, "disconnected", "signed in");
     var attempts = FailedSignIns(since);
     Fact($"a wrong password ended with \"{end.Kind}\" {end.Code}/{end.Extended} \"{end.Text}\", {attempts} failed sign-ins in the Windows log");
     Require(attempts == 1, $"{attempts} attempts instead of 1.");

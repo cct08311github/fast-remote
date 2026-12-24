@@ -33,6 +33,8 @@ jobs:
         run: dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote
       - name: Build the checks
         run: dotnet build tests/FastRemote.WindowsCheck -c Release -o artifacts/check
+      - name: Test the parts without a window
+        run: dotnet test --project tests/FastRemote.Tests
       - name: Let the computer connect to itself
         shell: pwsh
         run: ./tools/prepare-loopback.ps1

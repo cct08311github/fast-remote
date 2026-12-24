@@ -1,14 +1,16 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace FastRemote.Rdp;
+namespace FastRemote.Core;
 
 /// <summary>
 /// Passwords, encrypted by Windows for the signed-in user (DPAPI). Each one is tied to the account it belongs to, so an
 /// encrypted password that is moved to another account in the file does not open there.
 /// </summary>
+[SupportedOSPlatform("windows")]
 public static unsafe partial class Secrets
 {
     private const uint NoPrompts = 1;
@@ -24,8 +26,26 @@ public static unsafe partial class Secrets
         finally { CryptographicOperations.ZeroMemory(plain); }
     }
 
+    /// <summary>The password in UTF-8. Whoever asks for it wipes it after use.</summary>
+    public static byte[] Open(byte[] secret, string accountId)
+    {
+        var plain = Run(secret, accountId, protect: false);
+        try
+        {
+            var text = MemoryMarshal.Cast<byte, char>(plain);
+            var result = new byte[Encoding.UTF8.GetByteCount(text)];
+            Encoding.UTF8.GetBytes(text, result);
+            return result;
+        }
+        finally { CryptographicOperations.ZeroMemory(plain); }
+    }
+
+    /// <summary>Encrypts something that is not a password. <paramref name="purpose"/> has to be the same to open it.</summary>
+    public static byte[] ProtectBytes(byte[] data, string purpose) => Run(data, "\0" + purpose, protect: true);
+    public static byte[] OpenBytes(byte[] secret, string purpose) => Run(secret, "\0" + purpose, protect: false);
+
     /// <summary>Hands the password to <paramref name="use"/> as a BSTR, and wipes every copy made here afterwards.</summary>
-    internal static void Use(byte[] secret, string accountId, Action<nint> use)
+    public static void Use(byte[] secret, string accountId, Action<nint> use)
     {
         var plain = Run(secret, accountId, protect: false);
         nint text = 0;

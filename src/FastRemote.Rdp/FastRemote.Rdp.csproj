@@ -2,4 +2,7 @@
   <PropertyGroup>
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../FastRemote.Core/FastRemote.Core.csproj" />
+  </ItemGroup>
 </Project>

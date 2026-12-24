@@ -1,3 +1,4 @@
+using FastRemote.Core;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.Marshalling;
 
@@ -13,7 +14,10 @@ internal sealed unsafe partial class RdpControl : IDisposable
         ("10", "{A0C63C30-F08D-4AB4-907C-34905D770C7D}"),
         ("9", "{8B918B82-7985-4C24-89DF-C33AD2BBFBCD}"),
     ];
-    private static readonly Guid NonScriptable = new("c1e6743a-41c1-4a74-832a-0dd06c1c7a0e");
+    // IMsRdpClientNonScriptable5 holds everything that is not offered by name. The checks compare the places of its
+    // members with the description that Windows ships.
+    internal static readonly Guid NonScriptable = new("4f6996d5-d7b1-412c-b0ff-063718566907");
+    internal const int PutPassword = 3, PutPromptForCredentials = 19, PutAllowPrompting = 63;
     private static readonly Guid ConnectionPoints = new("b196b284-bab4-101a-b69c-00aa00341d07");
     private static readonly Guid Events = new("336d5562-efa8-482e-8cb3-c5c0fc7a7db6");
     private static readonly StrategyBasedComWrappers Wrappers = new();
@@ -91,18 +95,25 @@ internal sealed unsafe partial class RdpControl : IDisposable
             // Pictures of remote screens do not go to the disk.
             advanced.Set("BitmapPersistence", 0);
         }
-        if (settings.ProtectedPassword is { } secret)
+        var target = Dispatch.Query(_client.Pointer, NonScriptable);
+        try
         {
-            var target = Dispatch.Query(_client.Pointer, NonScriptable);
-            try
+            if (settings.ProtectedPassword is { } secret)
             {
                 Secrets.Use(secret, settings.AccountId, text =>
-                    Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, nint, int>)(*(nint**)target)[3])(target, text)));
+                    Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, nint, int>)(*(nint**)target)[PutPassword])(target, text)));
+                // Windows would ask for another password in a window of its own, and could send that as often as it likes.
+                // A refusal has to come back here instead.
+                Set(target, PutPromptForCredentials, false);
+                Set(target, PutAllowPrompting, false);
             }
-            finally { Marshal.Release(target); }
         }
+        finally { Marshal.Release(target); }
         _client.Call("Connect");
     }
+
+    private static void Set(nint target, int member, bool value) =>
+        Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, short, int>)(*(nint**)target)[member])(target, (short)(value ? -1 : 0)));
 
     /// <summary>0 not connected, 1 connected, 2 connecting.</summary>
     public int State => _client.GetInt("Connected");
