@@ -16,7 +16,8 @@ namespace FastRemote.WindowsCheck;
 ///
 /// First the unchanged product, with a relay that does the X.224 negotiation. Exit 3, only for the one limit of the server
 /// that LowSignInVerdict recognises: the product has to be published again with tests/FastRemote.WindowsCheck/
-/// LowSignIn.targets and given here with --changed. Every other failure is 1.
+/// LowSignIn.targets and given here with --changed. Exit 4: it did not sign in and the reason is not known; the server's
+/// lines of the attempt are then in server-attempt.txt. Every other failure is 1.
 /// </summary>
 internal static unsafe partial class LowSignIn
 {
@@ -179,6 +180,8 @@ internal static unsafe partial class LowSignIn
             Console.WriteLine(line);
             File.WriteAllText($"{results}/unchanged.txt", line + "\n" + string.Concat(errors.Select(e => e.Trim() + "\n")));
             if (isKnown) return 3;
+            File.WriteAllLines($"{results}/server-attempt.txt", LowSignInVerdict.Shown(Log(), Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? ""));
+            return 4;
         }
 
         Set("nothing-left", exit == 0 && Until(5000, () => Process.GetProcessesByName(Path.GetFileNameWithoutExtension(program)).Length == 0),

@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace FastRemote.WindowsCheck;
 
 /// <summary>
@@ -29,6 +31,22 @@ internal static class LowSignInVerdict
         return end >= 0 && !OtherReasons.Any(after[..end].Contains);
     }
 
+    // Left out of what is shown of the server's log: what the parts that handle the sign-in write, lines that speak of a
+    // secret, runs of bytes in hexadecimal, and lines without a header of their own, which are the rest of a dump.
+    private static readonly Regex Secret = new(
+        @"\[com\.(freerdp\.core\.(nla|auth|credssp\w*)|winpr\.(sspi|utils\.sam))[\].]|password|passwd|credential|hash|secret|ticket|cookie|[0-9a-f]{32}|([0-9a-f]{2}[ :]){8}",
+        RegexOptions.IgnoreCase);
+    private const int First = 100, Last = 200;
+
+    /// <summary>The server's lines of one attempt, TRACE included, fit to be shown: nothing of a password or its hash.</summary>
+    public static List<string> Shown(string serverLog, string password)
+    {
+        var all = serverLog.Split('\n').Select(l => l.TrimEnd('\r')).Where(l => l.Length > 0).ToList();
+        var fit = all.Where(l => l.StartsWith('[') && !Secret.IsMatch(l) && (password.Length == 0 || !l.Contains(password, StringComparison.Ordinal))).ToList();
+        var note = $"{all.Count - fit.Count} of {all.Count} lines are left out, because they could hold a password or its hash";
+        return fit.Count <= First + Last ? [note, .. fit] : [note, .. fit.Take(First), $"... {fit.Count - First - Last} lines in the middle are not shown ...", .. fit.TakeLast(Last)];
+    }
+
     /// <summary>The answers that are meant, looked at before every run. Returns what is wrong.</summary>
     public static List<string> Test()
     {
@@ -48,6 +66,15 @@ internal static class LowSignInVerdict
             ("a failure after the core data", core + "Received EarlyCapabilityFlags=x\n" + failed, true, false),
             ("core data that is too short", core + "[WARN][com.freerdp.core] - [gcc] invalid length, got 1, require at least 4\n" + failed, true, false),
         ];
-        return [.. cases.Where(c => IsNotNegotiated(c.Log, c.Relayed) != c.Expected).Select(c => c.Name)];
+        List<string> wrong = [.. cases.Where(c => IsNotNegotiated(c.Log, c.Relayed) != c.Expected).Select(c => c.Name)];
+        string[] kept = [core.TrimEnd(), "[ERROR][com.freerdp.core.transport] - client authentication failure"];
+        string[] left =
+        [
+            "[TRACE][com.freerdp.core.nla] - state", "[DEBUG][com.winpr.sspi.NTLM] - message", "[TRACE][com.winpr.utils.sam] - line",
+            "[TRACE][com.freerdp.core] - NtHash", "[TRACE][com.freerdp.core] - Password: x", "[TRACE][com.freerdp.core] - made-up-secret-value",
+            "[TRACE][com.freerdp.core] - 0123456789abcdef0123456789abcdef", "0000 01 02 03",
+        ];
+        if (!Shown(string.Join('\n', [.. kept, .. left]), "made-up-secret-value").Skip(1).SequenceEqual(kept)) wrong.Add("what is shown of the server's log");
+        return wrong;
     }
 }
