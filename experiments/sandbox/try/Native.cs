@@ -17,12 +17,24 @@ internal static unsafe partial class Native
     public struct StartupInfoEx { public StartupInfo Info; public nint Attributes; }
     public struct ProcessInformation { public nint Process, Thread; public uint ProcessId, ThreadId; }
     public struct SidAndAttributes { public nint Sid; public uint Attributes; }
+    public struct SecurityCapabilities { public nint AppContainerSid; public SidAndAttributes* Capabilities; public uint CapabilityCount, Reserved; }
+    public struct Credential
+    {
+        public uint Flags, Type;
+        public nint TargetName, Comment;
+        public long LastWritten;
+        public uint BlobSize;
+        public nint Blob;
+        public uint Persist, AttributeCount;
+        public nint Attributes, TargetAlias, UserName;
+    }
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     public struct LuidAndAttributes { public long Luid; public uint Attributes; }
 
     public const uint Suspended = 0x4, Detached = 0x8, ExtendedStartup = 0x00080000, BreakAway = 0x01000000;
 
     [LibraryImport("kernel32")] public static partial nint GetCurrentProcess();
+    [LibraryImport("kernel32")] public static partial nint GetStdHandle(int which);
     [LibraryImport("kernel32", SetLastError = true)] public static partial int CloseHandle(nint handle);
     [LibraryImport("kernel32", SetLastError = true)] public static partial nint OpenProcess(uint access, int inherit, uint process);
     [LibraryImport("kernel32", SetLastError = true)] public static partial int CreatePipe(nint* read, nint* write, SecurityAttributes* security, uint size);
@@ -62,6 +74,26 @@ internal static unsafe partial class Native
     [LibraryImport("advapi32", EntryPoint = "LookupPrivilegeNameW", SetLastError = true)] public static partial int LookupPrivilegeName(nint system, long* luid, char* name, uint* length);
     [LibraryImport("advapi32", SetLastError = true)]
     public static partial int CreateProcessAsUserW(nint token, char* application, char* commandLine, nint process, nint thread, int inherit, uint flags, nint environment, char* directory, StartupInfoEx* startup, ProcessInformation* information);
+
+    [LibraryImport("kernel32", SetLastError = true)] public static partial int ReadProcessMemory(nint process, nint from, void* to, nuint size, nuint* read);
+    [LibraryImport("kernel32", SetLastError = true)] public static partial int DuplicateHandle(nint fromProcess, nint handle, nint toProcess, nint* result, uint access, int inherit, uint options);
+    [LibraryImport("kernel32", SetLastError = true)] public static partial uint GetFileType(nint file);
+    [LibraryImport("kernel32", SetLastError = true)] public static partial uint GetFinalPathNameByHandleW(nint file, char* path, uint size, uint flags);
+    [LibraryImport("ntdll")] public static partial int NtQueryInformationProcess(nint process, int kind, void* data, uint size, uint* needed);
+    [LibraryImport("ntdll")] public static partial int NtQueryObject(nint handle, int kind, void* data, uint size, uint* needed);
+
+    [LibraryImport("userenv", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial int CreateAppContainerProfile(string name, string displayName, string description, SidAndAttributes* capabilities, uint count, nint* sid);
+    [LibraryImport("userenv", StringMarshalling = StringMarshalling.Utf16)] public static partial int DeriveAppContainerSidFromAppContainerName(string name, nint* sid);
+    [LibraryImport("userenv", StringMarshalling = StringMarshalling.Utf16)] public static partial int DeleteAppContainerProfile(string name);
+    [LibraryImport("kernelbase", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    public static partial int DeriveCapabilitySidsFromName(string name, nint** groups, uint* groupCount, nint** capabilities, uint* capabilityCount);
+
+    [LibraryImport("advapi32", SetLastError = true)] public static partial int CredWriteW(Credential* credential, uint flags);
+    [LibraryImport("advapi32", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)] public static partial int CredReadW(string target, uint type, uint flags, Credential** credential);
+    [LibraryImport("advapi32", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)] public static partial int CredEnumerateW(string filter, uint flags, uint* count, Credential*** credentials);
+    [LibraryImport("advapi32", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)] public static partial int CredDeleteW(string target, uint type, uint flags);
+    [LibraryImport("advapi32")] public static partial void CredFree(void* memory);
 
     [LibraryImport("user32", SetLastError = true)] public static partial int UserHandleGrantAccess(nint handle, nint job, int grant);
     [LibraryImport("user32", SetLastError = true)] public static partial nint SetParent(nint child, nint parent);

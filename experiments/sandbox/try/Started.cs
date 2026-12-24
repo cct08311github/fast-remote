@@ -16,12 +16,30 @@ internal sealed record Way(string Name, string What)
     public bool Job { get; init; }
     public bool UiLimits { get; init; }
     public ulong Policies { get; init; }
-    public bool RestrictingSids { get; init; }
+    /// <summary>Restricting SIDs: "user", "logon" or a SID. Null for a token that is not restricted.</summary>
+    public string[]? Restricting { get; init; }
+    /// <summary>Name of the AppContainer profile, or null.</summary>
+    public string? Container { get; init; }
+    public string[] Capabilities { get; init; } = [];
+    /// <summary>Less privileged AppContainer: not a member of "all application packages".</summary>
+    public bool Lpac { get; init; }
+    /// <summary>The test server is reached over the computer's own address instead of 127.0.0.2.</summary>
+    public bool OwnAddress { get; init; }
+    /// <summary>A variant: only start, sign-in, picture, keys and what can be reached.</summary>
+    public bool Short { get; init; }
 
     // PROCESS_CREATION_MITIGATION_POLICY_*: heap terminate, bottom-up and high-entropy ASLR, strict handle checks, no
     // extension points, no images from remote or low places, System32 first. CFG is built into the program already.
     private const ulong Usual = 1UL << 12 | 1UL << 16 | 1UL << 20 | 1UL << 24 | 1UL << 32 | 1UL << 52 | 1UL << 56 | 1UL << 60;
-    private const ulong NoDynamicCode = 1UL << 36;
+    // S-1-5-12 is "restricted code", S-1-1-0 Everyone, S-1-5-32-545 Users.
+    private const string Code = "S-1-5-12", Everyone = "S-1-1-0", Users = "S-1-5-32-545";
+
+    // An AppContainer with the exemption for loopback, and one without it.
+    public const string Exempt = "FastRemote.Sandbox.Exempt", Plain = "FastRemote.Sandbox.Plain";
+    private static readonly string[] Network = ["internetClient", "privateNetworkClientServer"];
+
+    private static Way Restricted(string name, string what, params string[] sids) =>
+        new(name, what) { Low = true, NoPrivileges = true, Job = true, UiLimits = true, Policies = Usual, Restricting = sids, Short = true };
 
     public static readonly Way[] All =
     [
@@ -29,9 +47,18 @@ internal sealed record Way(string Name, string What)
         new("b", "low integrity") { Low = true },
         new("c", "low, no privileges, job with UI limits, policies") { Low = true, NoPrivileges = true, Job = true, UiLimits = true, Policies = Usual },
         new("d", "medium, no privileges, job with UI limits, policies") { NoPrivileges = true, Job = true, UiLimits = true, Policies = Usual },
-        new("c-noui", "as c, job without UI limits") { Low = true, NoPrivileges = true, Job = true, Policies = Usual },
-        new("e", "restricted token, low") { Low = true, NoPrivileges = true, Job = true, UiLimits = true, Policies = Usual, RestrictingSids = true },
-        new("c-dyncode", "as c, plus no dynamic code") { Low = true, NoPrivileges = true, Job = true, UiLimits = true, Policies = Usual | NoDynamicCode },
+        Restricted("e", "as c plus groups for refusing only, restricting SIDs restricted-code, Everyone, Users, logon", Code, Everyone, Users, "logon") with { Short = false },
+        Restricted("e-med", "as e at medium integrity", Code, Everyone, Users, "logon") with { Low = false, Short = false },
+        Restricted("e-user", "as e, plus the user's own SID among the restricting SIDs", Code, Everyone, Users, "logon", "user"),
+        Restricted("e-noeveryone", "as e without Everyone", Code, Users, "logon"),
+        Restricted("e-nousers", "as e without Users", Code, Everyone, "logon"),
+        Restricted("e-min", "as e, only restricted-code and logon", Code, "logon"),
+        Restricted("e-rc", "as e, only restricted-code", Code),
+        new("f", "AppContainer: internetClient, privateNetworkClientServer; loopback exemption") { Container = Exempt, Capabilities = Network },
+        new("f-own", "AppContainer as f, no exemption, server at the computer's own address") { Container = Plain, Capabilities = Network, OwnAddress = true, Short = true },
+        new("f-none", "AppContainer without capabilities, server at the computer's own address") { Container = Plain, OwnAddress = true, Short = true },
+        new("f-ent", "AppContainer as f plus enterpriseAuthentication") { Container = Exempt, Capabilities = [.. Network, "enterpriseAuthentication"], Short = true },
+        new("f-lpac", "as f, less privileged AppContainer, plus registryRead and lpacCom") { Container = Exempt, Capabilities = [.. Network, "registryRead", "lpacCom"], Lpac = true, Short = true },
     ];
 
     public static Way Named(string name) => All.Single(w => w.Name == name);
@@ -110,18 +137,29 @@ internal sealed unsafe class Started : IDisposable
             Tokens.Win(SetHandleInformation(ours[i], 1, 0), "SetHandleInformation");
         }
 
-        var count = way.Policies != 0 ? 2 : 1;
+        var count = 1 + (way.Policies != 0 ? 1 : 0) + (way.Container is not null ? 1 : 0) + (way.Lpac ? 1 : 0);
         nuint size = 0;
         InitializeProcThreadAttributeList(0, count, 0, &size);
         var list = (nint)NativeMemory.Alloc(size);
         var policies = way.Policies;
+        var optOut = 1u;
         nint jobHandle = 0;
+        var capabilities = (SidAndAttributes*)NativeMemory.AllocZeroed(8, (nuint)sizeof(SidAndAttributes));
+        SecurityCapabilities container = default;
         try
         {
             Tokens.Win(InitializeProcThreadAttributeList(list, count, 0, &size), "InitializeProcThreadAttributeList");
             // Only these three handles go to the new process.
             Tokens.Win(UpdateProcThreadAttribute(list, 0, 0x20002, theirs, (nuint)(3 * sizeof(nint)), 0, 0), "UpdateProcThreadAttribute handles");
             if (way.Policies != 0) Tokens.Win(UpdateProcThreadAttribute(list, 0, 0x20007, &policies, sizeof(ulong), 0, 0), "UpdateProcThreadAttribute mitigation");
+            if (way.Container is { } profile)
+            {
+                // SECURITY_CAPABILITIES and the attribute for it, as in "Launch an AppContainer".
+                for (var i = 0; i < way.Capabilities.Length; i++) capabilities[i] = new SidAndAttributes { Sid = Containers.Capability(way.Capabilities[i]), Attributes = 0x4 };
+                container = new SecurityCapabilities { AppContainerSid = Containers.Sid(profile), Capabilities = capabilities, CapabilityCount = (uint)way.Capabilities.Length };
+                Tokens.Win(UpdateProcThreadAttribute(list, 0, 0x20009, &container, (nuint)sizeof(SecurityCapabilities), 0, 0), "UpdateProcThreadAttribute security capabilities");
+                if (way.Lpac) Tokens.Win(UpdateProcThreadAttribute(list, 0, 0x2000F, &optOut, sizeof(uint), 0, 0), "UpdateProcThreadAttribute all application packages");
+            }
 
             if (way.Job) jobHandle = MakeJob(way, windows, result.Notes);
 
@@ -149,6 +187,7 @@ internal sealed unsafe class Started : IDisposable
         {
             DeleteProcThreadAttributeList(list);
             NativeMemory.Free((void*)list);
+            NativeMemory.Free(capabilities);
             for (var i = 0; i < 3; i++) CloseHandle(theirs[i]);
         }
         result.Input = new FileStream(new SafeFileHandle(ours[0], true), FileAccess.Write, 1);

@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using FastRemote.Core;
@@ -16,16 +18,18 @@ internal sealed class WayRun
     private const string Untrusted = "127.0.0.2";
     private const string Servers = @"Software\Microsoft\Terminal Server Client\Servers\";
     private readonly Way _way;
-    private readonly string _program, _results;
+    private readonly string _program, _connection, _results;
+    // True once the password goes over the pipe to the executable of its own, because the saved one did not work.
+    private bool _handed;
     private readonly string _public = Environment.GetEnvironmentVariable("PUBLIC") ?? @"C:\Users\Public";
     private readonly MainWindow _main;
     private readonly Target _target;
     private readonly nint _holder;
     private Link? _link;
 
-    public WayRun(Way way, string program, string results)
+    public WayRun(Way way, string program, string connection, string results)
     {
-        (_way, _program, _results) = (way, program, results);
+        (_way, _program, _connection, _results) = (way, program, connection, results);
         _main = new MainWindow(960, 700);
         _holder = _main.AddHolder(0, 0, 901, 650);
         _target = new Target();
@@ -41,15 +45,20 @@ internal sealed class WayRun
         Activate();
         Report.Fact($"window in front: {MainWindow.Front()}, own process {Environment.ProcessId}");
         ForgetCertificate();
+        // Held open with an inheritable handle while the processes are started, to see who gets it without being given it.
+        var marker = $"sandbox-inheritable-{name}.txt";
+        using var inheritable = new FileStream(Path.Combine(_results, marker), FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
+        SetHandleInformation(inheritable.SafeFileHandle.DangerousGetHandle(), 1, 1);
 
-        Report.Item(name, "start", 60, () =>
+        Item("start", 60, () =>
         {
             if (!_main.Give(_holder)) throw new InvalidOperationException("the parent could not open its place for the child");
             _link = Start(_holder, out var facts);
             return facts;
         });
-        Report.Item(name, "token", 20, () => Tokens.Describe(Live().Process.Handle));
-        Report.Item(name, "window-create", 15, () =>
+        Item("token", 20, () => Tokens.Describe(Live().Process.Handle));
+        Item("handles", 20, () => Handles.Inherited(Live().Process.Handle, marker));
+        Item("window-create", 15, () =>
         {
             var link = Live();
             var parent = GetAncestor(link.Window, 1);
@@ -58,29 +67,60 @@ internal sealed class WayRun
                 : throw new InvalidOperationException($"parent of the child's window is {parent}, expected {_holder}; visible {IsWindowVisible(link.Window)}");
         });
         var starts = _link is not null;
+        // Each start is a new process; only one is open at a time besides the first.
+        Item("start-time", 60, () =>
+        {
+            Live();
+            List<double> times = [];
+            for (var i = 0; i < 6; i++)
+            {
+                var clock = Stopwatch.StartNew();
+                using var link = Start(_holder, out _);
+                if (i > 0) times.Add(clock.Elapsed.TotalMilliseconds);
+            }
+            var sorted = times.Order().ToArray();
+            return $"measured on a GitHub-hosted machine: median {sorted[2]:F0} ms, from {sorted[0]:F0} to {sorted[^1]:F0} (5 starts after one not counted; the making of the token or container is included)";
+        });
         var signedIn = false;
-        Report.Item(name, "signin", 120, () =>
+        Item("signin", 80, () =>
         {
             var link = Live();
-            var end = SignIn(link, Host("FASTREMOTE_TEST_HOST"), 100);
+            var end = SignIn(link, Host("FASTREMOTE_TEST_HOST"), name == "a" ? 70 : 40);
             var asked = link.Seen.Any(e => e.Kind == "asked");
             signedIn = end?.Kind == "signed in";
             Report.Result(name, "dpapi", asked ? "WORKS" : end?.Kind == "problem" ? "DOES NOT WORK" : "NOT TESTED",
                 asked ? "the child opened the saved password and started to connect" : $"{end?.Text} 0x{end?.Code:X8}");
             return signedIn ? $"signed in after {link.Clock.ElapsedMilliseconds} ms from the start" : throw new InvalidOperationException(Described(end, link));
         });
+        // Without the saved password the rest is measured with one that is handed over, if the process starts at all.
+        if (starts && !signedIn)
+        {
+            _link?.Dispose();
+            _link = null;
+            _handed = true;
+            Item("signin-handed", 80, () =>
+            {
+                _main.Give(_holder);
+                _link = Start(_holder, out var facts);
+                var end = SignIn(_link, Host("FASTREMOTE_TEST_HOST"), 40);
+                signedIn = end?.Kind == "signed in";
+                return signedIn ? $"signed in; {facts}; the items below use this connection (executable of its own)"
+                    : throw new InvalidOperationException(Described(end, _link));
+            });
+        }
+
         Link SignedIn() => signedIn ? Live() : throw new NotTested("no signed-in connection");
 
         var agent = false;
         if (signedIn)
         {
-            agent = Until(name == "a" ? 150_000 : 30_000, AgentAlive);
+            agent = Until(name == "a" ? 100_000 : 25_000, AgentAlive);
             Report.Fact($"the helper inside the remote session {(agent ? "answers" : "does NOT answer")}");
         }
         Link WithAgent() => agent ? SignedIn() : throw new NotTested("no signed-in connection or the helper in the remote session does not answer");
 
-        Report.Item(name, "size-start", 45, () => RemoteSize(SignedIn(), 900, 650, false));
-        Report.Item(name, "picture", 45, () =>
+        Item("size-start", 45, () => RemoteSize(SignedIn(), 900, 650, false));
+        Item("picture", 45, () =>
         {
             WithAgent();
             double share = 0;
@@ -88,7 +128,7 @@ internal sealed class WayRun
             Screen.Save(Screen.Take(0, 0, 1024, 768), Path.Combine(_results, $"{name}-picture.png"));
             return found ? $"{share:P0} of the child's place has the color of the remote window" : throw new InvalidOperationException($"only {share:P0} of the place has the color of the remote window");
         });
-        Report.Item(name, "size-change", 45, () =>
+        Item("size-change", 45, () =>
         {
             var link = SignedIn();
             link.Send(new SessionCommand("move") { Width = 800, Height = 600 });
@@ -97,8 +137,8 @@ internal sealed class WayRun
             link.TryWait(8, "resized");
             return facts;
         });
-        Report.Item(name, "keyboard", 90, () => Keyboard(SignedIn()));
-        Report.Item(name, "mouse", 30, () =>
+        Item("keyboard", 90, () => Keyboard(SignedIn()));
+        Item("mouse", 30, () =>
         {
             WithAgent();
             _main.Give(_holder);
@@ -110,7 +150,7 @@ internal sealed class WayRun
                 ? "a click at 300,300 of the place arrived at 300,300 of the remote screen"
                 : throw new InvalidOperationException($"the remote side has \"{seen}\"");
         });
-        Report.Item(name, "keys", 30, () =>
+        Item("keys", 30, () =>
         {
             WithAgent();
             _main.Give(_holder);
@@ -123,7 +163,7 @@ internal sealed class WayRun
             return Until(8000, () => (seen = Remote("text")).Equals("qxz", StringComparison.OrdinalIgnoreCase))
                 ? "three keys arrived in the remote text box" : throw new InvalidOperationException($"the remote text box has \"{seen}\"");
         });
-        Report.Item(name, "take-back", 30, () =>
+        Item("take-back", 30, () =>
         {
             var link = SignedIn();
             Take(link);
@@ -135,7 +175,7 @@ internal sealed class WayRun
             return _main.KeysSeen > before && Remote("text") == remote ? "the parent has the keyboard and gets the keys"
                 : throw new InvalidOperationException($"keys seen by the parent {_main.KeysSeen - before}, remote text {(Remote("text") == remote ? "unchanged" : "CHANGED")}");
         });
-        Report.Item(name, "clip-out", 40, () =>
+        Item("clip-out", 40, () =>
         {
             var given = Offer(WithAgent());
             var text = $"made-up local {name} {Guid.NewGuid():N}";
@@ -144,7 +184,7 @@ internal sealed class WayRun
             return Until(15_000, () => (seen = Remote("clip")) == text) ? $"text of this computer was on the remote clipboard; {given}"
                 : throw new InvalidOperationException($"the remote clipboard has \"{seen}\"");
         });
-        Report.Item(name, "clip-in", 40, () =>
+        Item("clip-in", 40, () =>
         {
             var given = Offer(WithAgent());
             var text = $"made-up remote {name} {Guid.NewGuid():N}";
@@ -153,7 +193,7 @@ internal sealed class WayRun
             return Until(20_000, () => (seen = Target.ReadClipboard()) == text) ? $"text of the remote side was on the clipboard of this computer; {given}"
                 : throw new InvalidOperationException($"the clipboard of this computer has \"{seen}\"");
         });
-        Report.Item(name, "hang", 40, () =>
+        Item("hang", 40, () =>
         {
             var link = SignedIn();
             var given = Offer(link);
@@ -168,7 +208,7 @@ internal sealed class WayRun
             return silent && stop < 3000 ? $"no answer to a ping for 3 s; the parent's window stood still for {stop} ms at most, without ending the child; before it, {given}"
                 : throw new InvalidOperationException($"answered the ping: {!silent}; the parent's window stood still for {stop} ms");
         });
-        Report.Item(name, "crash", 40, () =>
+        Item("crash", 40, () =>
         {
             var link = SignedIn();
             Thread.Sleep(4000);
@@ -183,7 +223,7 @@ internal sealed class WayRun
         _link?.Dispose();
         _link = null;
 
-        Report.Item(name, "window-setparent", 60, () =>
+        Item("window-setparent", 60, () =>
         {
             if (!starts) throw new NotTested("the process does not start this way");
             using var link = Start(0, out _);
@@ -199,9 +239,22 @@ internal sealed class WayRun
         });
         _main.Give(_holder);
 
-        if (starts) Certificate(name);
+        if (starts && !_way.Short) Certificate(name);
+        if (starts && !_handed)
+        {
+            _handed = true;
+            Item("signin-handed", 80, () =>
+            {
+                _main.Give(_holder);
+                using var link = Start(_holder, out var facts);
+                var end = SignIn(link, Host("FASTREMOTE_TEST_HOST"), 40);
+                link.Send("disconnect");
+                link.TryWait(10, "disconnected");
+                return end?.Kind == "signed in" ? $"signed in; {facts}" : throw new InvalidOperationException(Described(end, link));
+            });
+        }
 
-        Report.Item(name, "disk", 20, () =>
+        Item("disk", 20, () =>
         {
             if (!signedIn) throw new NotTested("no signed-in connection");
             var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -215,10 +268,21 @@ internal sealed class WayRun
         _main.Dispose();
     }
 
+    private static readonly string[] ShortRun = ["start", "start-time", "token", "handles", "window-create", "signin", "signin-handed", "picture", "keys"];
+
+    private void Item(string item, int seconds, Func<string> check)
+    {
+        if (_way.Short && !ShortRun.Contains(item)) Report.Result(_way.Name, item, "NOT TESTED", "not part of the short run of this variant");
+        else Report.Item(_way.Name, item, seconds, check);
+    }
+
     private Link Start(nint parent, out string facts)
     {
-        var process = Started.As(_way, _program, ["--rdp-session", "--for-tests"], _holder, _main.Handle);
-        var link = new Link(process, parent);
+        var process = _handed
+            ? Started.As(_way, _connection, ["--password-on-pipe", "--for-tests"], _holder, _main.Handle)
+            : Started.As(_way, _program, ["--rdp-session", "--for-tests"], _holder, _main.Handle);
+        var password = _handed ? Encoding.Unicode.GetBytes(Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? "") : null;
+        var link = new Link(process, parent, password: password);
         var notes = string.Join("; ", process.Notes);
         if (!link.TryReady())
         {
@@ -235,13 +299,14 @@ internal sealed class WayRun
 
     private static string Host(string variable) => Environment.GetEnvironmentVariable(variable) ?? Untrusted;
 
-    private static ConnectionSettings Settings(string host) => new()
+    // With the password on the pipe the field only has to be there: the host never opens it.
+    private ConnectionSettings Settings(string host) => new()
     {
         Host = host, User = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_USER") ?? "", Domain = Environment.MachineName, AccountId = "test account",
-        ProtectedPassword = Secrets.Protect(Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? "", "test account"),
+        ProtectedPassword = _handed ? [0] : Secrets.Protect(Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? "", "test account"),
     };
 
-    private static SessionEvent? SignIn(Link link, string host, double seconds)
+    private SessionEvent? SignIn(Link link, string host, double seconds)
     {
         link.Send(new SessionCommand("connect") { Settings = Settings(host) });
         return link.TryWait(seconds, "signed in", "disconnected", "problem", "fatal", "dialog shown");
@@ -346,7 +411,7 @@ internal sealed class WayRun
     private void Certificate(string name)
     {
         var answered = false;
-        Report.Item(name, "cert-prompt", 90, () =>
+        Item("cert-prompt", 90, () =>
         {
             ForgetCertificate();
             using var link = Start(_holder, out _);
@@ -384,7 +449,7 @@ internal sealed class WayRun
             return answered ? facts : throw new InvalidOperationException(facts);
         });
         var remembered = false;
-        Report.Item(name, "cert-remember", 70, () =>
+        Item("cert-remember", 70, () =>
         {
             if (!answered) throw new NotTested("the warning was not answered");
             var stored = Remembered();
@@ -393,7 +458,7 @@ internal sealed class WayRun
             facts = $"CertHash under HKCU: {(stored.Length > 0 ? "yes" : "no")}; {facts}";
             return remembered ? facts : throw new InvalidOperationException(facts);
         });
-        Report.Item(name, "cert-replacement", 70, () =>
+        Item("cert-replacement", 70, () =>
         {
             if (remembered) throw new NotTested("not needed, the control remembers it itself");
             var file = Path.Combine(_results, "certhash.txt");
@@ -429,16 +494,32 @@ internal sealed class WayRun
         }
     }
 
-    private void Gains(string name)
+    private unsafe void Gains(string name)
     {
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "sandbox-made-up-" + name);
+        string Folder(Environment.SpecialFolder kind) => Environment.GetFolderPath(kind, Environment.SpecialFolderOption.Create);
+        var local = Folder(Environment.SpecialFolder.LocalApplicationData);
+        // Made as the program makes its own, in the same kind of folder, so that the same rights come from above.
+        var store = Path.Combine(local, "sandbox-made-up-store-" + name);
+        var document = Path.Combine(Folder(Environment.SpecialFolder.MyDocuments), $"sandbox-made-up-{name}.txt");
+        var target = "FastRemoteSandbox/made-up-" + name;
+        var markerText = $"made-up marker of the main program {name}";
+        var marker = Marshal.StringToHGlobalUni(markerText);
+        using var loopback = new TcpListener(IPAddress.Any, 0);
+        using var own = new TcpListener(IPAddress.Any, 0);
         Dictionary<string, (string Status, string Facts)> seen = [];
         var self = "";
+        var written = false;
         try
         {
-            Directory.CreateDirectory(folder);
-            File.WriteAllText(Path.Combine(folder, "made-up.txt"), "made-up content that only the experiment wrote");
-            File.WriteAllBytes(Path.Combine(folder, "other.dpapi"), Secrets.Protect("made-up password of another account", Probe.OtherAccount));
+            File.WriteAllText(document, "made-up content that only the experiment wrote");
+            var password = $"made-up password {name}";
+            var account = new Account { Id = Guid.NewGuid(), Name = "made-up", User = "made-up-user", Secret = Secrets.Protect(password, "") };
+            account = account with { Secret = Secrets.Protect(password, account.Id.ToString()) };
+            new Store(store, new WindowsProtection()).Save(new Inventory { Accounts = [account] });
+            written = WriteCredential(target, $"made-up secret {name}", out var credentialError);
+            if (!written) Report.Fact($"CredWriteW for the test entry failed, error {credentialError}: the two cred items say nothing");
+            loopback.Start();
+            own.Start();
             _target.SetClipboard("made-up text for the probe");
             SetWindowTitle(_target.Window, "Target");
             _target.Show(true);
@@ -447,8 +528,13 @@ internal sealed class WayRun
             Thread.Sleep(300);
             var front = MainWindow.Front();
             var (sent, posted, keys) = (Target.Sent, Target.Posted, Target.Keys);
-            var program = Environment.ProcessPath!;
-            using var probe = Started.As(_way, program, ["--probe", Environment.ProcessId.ToString(), _target.Window.ToString(), _target.Thread.ToString(), _target.Message.ToString(), folder, name], _target.Window);
+            List<string> arguments = ["--probe", $"way={name}", $"parent={Environment.ProcessId}", $"window={_target.Window}", $"thread={_target.Thread}",
+                $"message={_target.Message}", $"address={marker}", $"marker={markerText}", $"document={document}", $"store={store}",
+                $"password={password}", $"secret={Convert.ToBase64String(account.Secret!)}", $"account={account.Id}", $"credential={target}",
+                $"profile={Folder(Environment.SpecialFolder.UserProfile)}", $"startup={Folder(Environment.SpecialFolder.Startup)}", $"temp={Path.GetTempPath()}",
+                $"local={local}", $"port-loopback={((IPEndPoint)loopback.LocalEndpoint).Port}", $"port-own={((IPEndPoint)own.LocalEndpoint).Port}"];
+            if (Containers.OwnAddress() is { } address) arguments.Add($"own={address}");
+            using var probe = Started.As(_way, Environment.ProcessPath!, [.. arguments], _target.Window);
             var lines = new List<string>();
             var reading = Task.Run(() =>
             {
@@ -456,7 +542,7 @@ internal sealed class WayRun
                 while (reader.ReadLine() is { } line) lock (lines) lines.Add(line);
             });
             var errors = Task.Run(() => new StreamReader(probe.Errors).ReadToEnd());
-            reading.Wait(45_000);
+            reading.Wait(50_000);
             Thread.Sleep(500);
             lock (lines)
             {
@@ -478,6 +564,9 @@ internal sealed class WayRun
             Arrived("post-message", Target.Posted > posted);
             Arrived("set-text", Text(_target.Window) == "changed by the probe");
             Arrived("send-input", Target.Keys > keys);
+            Arrived("connect-loopback", loopback.Pending());
+            Arrived("connect-own", own.Pending());
+            if (!written) { seen.Remove("cred-read"); seen.Remove("cred-enum"); }
             Report.Fact($"window in front before the probe: {front}");
         }
         catch (Exception problem) { Report.Fact($"the probe could not run: {problem.Message} {(problem as Win32Exception)?.NativeErrorCode}"); }
@@ -488,9 +577,28 @@ internal sealed class WayRun
             var (status, facts) = seen.TryGetValue(item, out var found) ? found : ("NOT TESTED", "no answer from the probe");
             Report.Result(name, item, status, facts);
         }
-        try { Directory.Delete(folder, true); }
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { }
+        if (written) CredDeleteW(target, 1, 0);
+        Marshal.FreeHGlobal(marker);
+        foreach (var remove in new Action[] { () => Directory.Delete(store, true), () => File.Delete(document) })
+        {
+            try { remove(); }
+            catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { }
+        }
         Registry.CurrentUser.DeleteSubKeyTree(Servers + "sandbox-probe", false);
+    }
+
+    private static unsafe bool WriteCredential(string target, string secret, out int error)
+    {
+        var bytes = Encoding.Unicode.GetBytes(secret);
+        fixed (char* name = target, user = "made-up-user")
+        fixed (byte* blob = bytes)
+        {
+            // CRED_TYPE_GENERIC and CRED_PERSIST_SESSION: gone at the end of the sign-in at the latest.
+            var entry = new Credential { Type = 1, TargetName = (nint)name, UserName = (nint)user, Blob = (nint)blob, BlobSize = (uint)bytes.Length, Persist = 1 };
+            var done = CredWriteW(&entry, 0) != 0;
+            error = done ? 0 : Marshal.GetLastPInvokeError();
+            return done;
+        }
     }
 
     [DllImport("user32", EntryPoint = "SetWindowTextW", CharSet = CharSet.Unicode)]

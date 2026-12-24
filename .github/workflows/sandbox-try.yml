@@ -17,7 +17,43 @@ env:
   DOTNET_NOLOGO: 1
 
 jobs:
+  # What the connection process of today can reach. No sign-in, and nothing of the computer is set up for it.
+  today:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore FastRemote.slnx --locked-mode
+      - run: dotnet restore experiments/sandbox/try --locked-mode
+      - name: Build the program and the experiment
+        shell: pwsh
+        run: |
+          dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet publish experiments/sandbox/try -c Release -r win-x64 -o artifacts/sandbox-try
+      - name: Try what the connection process can reach
+        shell: pwsh
+        timeout-minutes: 4
+        run: artifacts/sandbox-try/SandboxTry.exe --today artifacts/FastRemote/FastRemote.exe artifacts/results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: sandbox-results-today
+          path: artifacts/results
+          retention-days: 14
   try:
+    # Off until the job above has run.
+    if: false
+    strategy:
+      # Each set is a machine of its own, so that one that stops does not take the others with it.
+      fail-fast: false
+      matrix:
+        set: [plain, restricted, container]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -45,11 +81,11 @@ jobs:
           ./experiments/sandbox/install-agent.ps1
       - name: Try the ways of starting the connection process
         shell: pwsh
-        timeout-minutes: 20
-        run: artifacts/sandbox-try/SandboxTry.exe artifacts/FastRemote/FastRemote.exe artifacts/connection/FastRemote.Connection.exe artifacts/results
+        timeout-minutes: 23
+        run: artifacts/sandbox-try/SandboxTry.exe ${{ matrix.set }} artifacts/FastRemote/FastRemote.exe artifacts/connection/FastRemote.Connection.exe artifacts/results
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: sandbox-results
+          name: sandbox-results-${{ matrix.set }}
           path: artifacts/results
           retention-days: 14

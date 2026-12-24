@@ -15,9 +15,21 @@ internal sealed class Link : IDisposable
     public Stopwatch Clock { get; } = Stopwatch.StartNew();
     public nint Window { get; private set; }
 
-    public Link(Started process, nint parent = 0, int width = 900, int height = 650)
+    public Link(Started process, nint parent = 0, int width = 900, int height = 650, byte[]? password = null)
     {
         Process = process;
+        // For --password-on-pipe: the length and the bytes, before the first command.
+        if (password is not null)
+        {
+            try
+            {
+                process.Input.Write(BitConverter.GetBytes(password.Length));
+                process.Input.Write(password);
+                process.Input.Flush();
+            }
+            catch (IOException) { }
+            finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(password); }
+        }
         _commands = new StreamWriter(process.Input, new UTF8Encoding(false)) { AutoFlush = true };
         new Thread(() =>
         {
