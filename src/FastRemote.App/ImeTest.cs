@@ -22,7 +22,7 @@ internal static partial class ImeTest
 
     public static async void Run(MainWindow window, string folder, IClassicDesktopStyleApplicationLifetime desktop)
     {
-        var (processKeys, starts, compositions, characters) = (0, 0, 0, 0);
+        var (processKeys, starts, compositions, characters, keys) = (0, 0, 0, 0, 0);
         var hooked = new HashSet<TopLevel>();
         var code = 0;
         try
@@ -84,6 +84,7 @@ internal static partial class ImeTest
                 Win32Properties.AddWndProcHookCallback(source, (IntPtr _, uint message, IntPtr wParam, IntPtr _, ref bool _) =>
                 {
                     if (message == 0x100 && wParam == 0xE5) processKeys++;
+                    else if (message == 0x100) keys++;
                     if (message == 0x10D) starts++;
                     if (message == 0x10F) compositions++;
                     if (message == 0x102) characters++;
@@ -92,27 +93,27 @@ internal static partial class ImeTest
             await Stage($"layout {field}");
             await Settle(300);
             State(field, handle);
-            var shift = "";
-            for (var attempt = 0; ; attempt++)
+            // As it is, after Shift, and after Shift once more, so that one lost key is not taken for the whole answer.
+            // The mark of an input method that is not there: in every try plain characters arrive, and nothing else happens.
+            var withoutInputMethod = true;
+            var tries = new List<string>();
+            for (var attempt = 0; attempt < 3; attempt++)
             {
-                (processKeys, starts, compositions, characters) = (0, 0, 0, 0);
-                await Stage($"{(attempt == 1 ? "shift-type" : "type")} {field}");
+                (processKeys, starts, compositions, characters, keys) = (0, 0, 0, 0, 0);
+                await Stage($"{(attempt == 0 ? "type" : "shift-type")} {field}");
                 await Settle(700);
                 var got = read();
-                Say($"fact {field}, try {attempt + 1}{shift}: got {Codes(got)}; messages: VK_PROCESSKEY={processKeys} IME_STARTCOMPOSITION={starts} IME_COMPOSITION={compositions} CHAR={characters}");
+                // Avalonia takes most WM_CHAR messages out of the queue itself, so what arrived is read from the field.
+                var (plain, chinese) = (got.Any(c => c is >= ' ' and < '\u2E80'), got.Any(c => c >= '\u2E80'));
+                withoutInputMethod &= plain && !chinese && starts == 0 && compositions == 0;
+                tries.Add($"{Codes(got)} (compositions started {starts})");
+                Say($"fact {field}, try {attempt + 1}{(attempt == 1 ? " after Shift" : "")}: got {Codes(got)}; messages: WM_KEYDOWN={keys} VK_PROCESSKEY={processKeys} IME_STARTCOMPOSITION={starts} IME_COMPOSITION={compositions} WM_CHAR={characters}");
                 State(field, handle);
                 if (got == Expected) { Say($"result {field} ok"); return; }
-                if (attempt == 1)
-                {
-                    Say($"result {field} wrong {Codes(got)}");
-                    // Shift once more, so that the input method is as it was.
-                    await Stage($"shift {field}");
-                    return;
-                }
                 clear();
-                shift = " after Shift";
                 await Settle(300);
             }
+            Say($"result {field} {(withoutInputMethod ? "no-input-method" : "other")} {string.Join(", ", tries)}");
         }
 
         async Task Click(Visual target)

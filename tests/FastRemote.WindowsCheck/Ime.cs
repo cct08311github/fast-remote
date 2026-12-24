@@ -6,8 +6,8 @@ namespace FastRemote.WindowsCheck;
 
 /// <summary>
 /// Types Chinese with the Bopomofo input method of Windows, with real keys, into a plain edit box of Windows and into the
-/// program. The edit box says whether the input method works on this computer at all. The program runs twice: as it is, and
-/// with the protection against old input methods, which is an experiment whose outcome is only written down.
+/// program. The edit box says whether the input method works on this computer at all. The program runs as it is and with
+/// the protection against old input methods, twice each in turn. What the protection does is only written down.
 /// The input method is made ready by tools/prepare-ime.ps1.
 /// </summary>
 internal static unsafe partial class Ime
@@ -61,18 +61,24 @@ internal static unsafe partial class Ime
         }
         catch (Exception problem) { failed.Add($"The connection process: {problem.Message}"); }
 
-        // What each run said about its fields, the normal run first.
-        var runs = new[] { new Dictionary<string, string>(), new Dictionary<string, string>() };
-        foreach (var blocked in new[] { false, true })
+        // What each run said about its fields. In turns, so that something that only happens once does not look like a cause.
+        string[] names = ["normal", "blocked", "normal-2", "blocked-2"];
+        var runs = names.Select(_ => new Dictionary<string, string>()).ToArray();
+        var asMeant = true;
+        for (var i = 0; i < names.Length; i++)
         {
-            var run = blocked ? "blocked" : "normal";
+            var (run, blocked) = (names[i], i % 2 == 1);
             Console.WriteLine($"The program, {run}");
             try
             {
                 var (good, flags) = Program(program, results, run, blocked, layout, Fact);
-                runs[blocked ? 1 : 0] = good;
+                runs[i] = good;
                 Fact($"{run}: policy 6 (extension points) of the main process 0x{flags:X}");
-                if ((flags & 1) != 0 != blocked) failed.Add($"{run}: the extension points policy is {(blocked ? "not " : "")}on.");
+                if ((flags & 1) != 0 != blocked)
+                {
+                    asMeant = false;
+                    failed.Add($"{run}: the extension points policy is {(blocked ? "not " : "")}on.");
+                }
                 foreach (var field in Fields)
                 {
                     var outcome = good.TryGetValue(field, out var said) ? said : "not reached";
@@ -84,6 +90,8 @@ internal static unsafe partial class Ime
             {
                 if (blocked) Fact($"{run}: could not be run through: {problem.Message}");
                 else failed.Add($"{run}: {problem.Message}");
+                // Without this run there is nothing to compare, and the job has only so much time.
+                break;
             }
         }
         // Again, so that a change of the input method between the runs is not taken for the effect of the protection.
@@ -92,13 +100,19 @@ internal static unsafe partial class Ime
 
         var reached = runs.All(run => Fields.All(run.ContainsKey));
         bool AllOk(int run) => Fields.All(field => runs[run][field] == "ok");
+        bool AllWithout(int run) => Fields.All(field => runs[run][field].StartsWith("no-input-method", StringComparison.Ordinal));
+        // The first field that is not as the cause would leave it, for the reason of an open answer.
+        string Unclear() => (from run in new[] { 1, 3 } from field in Fields where !runs[run][field].StartsWith("no-input-method", StringComparison.Ordinal) select $"{names[run]} {field}: {runs[run][field]}").First();
         var conclusion =
             !works ? "NOT TESTED, Bopomofo did not type Chinese into a plain edit box of Windows" :
+            !asMeant ? "NOT TESTED, the extension points policy of a run was not as meant" :
             !reached ? "NOT TESTED, a run did not reach all fields" :
             !stillWorks ? "NOT TESTED, after the runs the plain edit box no longer got Chinese, so the runs cannot be compared" :
-            !AllOk(0) ? "FAILS IN BOTH, the program as it is does not get Chinese in every field" :
-            !AllOk(1) ? "CAUSE CONFIRMED FOR THIS INPUT METHOD, Chinese arrives as the program is and not with extension points blocked" :
-            "CAUSE NOT REPRODUCED, Chinese arrives with and without extension points blocked";
+            !AllOk(0) && !AllOk(2) ? "FAILS IN BOTH, the program as it is does not get Chinese in every field" :
+            !AllOk(0) || !AllOk(2) ? "INCONCLUSIVE, the two runs of the program as it is do not agree" :
+            AllOk(1) && AllOk(3) ? "CAUSE NOT REPRODUCED, Chinese arrives with and without extension points blocked" :
+            AllWithout(1) && AllWithout(3) ? "CAUSE CONFIRMED FOR THIS INPUT METHOD, Chinese arrives as the program is, and with extension points blocked the keys arrive as plain characters" :
+            $"INCONCLUSIVE, blocked runs without the mark of a missing input method, for example {Unclear()}";
         facts.Add($"CONCLUSION: {conclusion}");
         File.WriteAllLines($"{results}/facts.txt", facts);
         Console.WriteLine(failed.Count == 0 ? "Nothing failed." : $"{failed.Count} failed:\n  {string.Join("\n  ", failed)}");
@@ -148,7 +162,8 @@ internal static unsafe partial class Ime
         var folder = Directory.CreateDirectory($"{results}/{run}").FullName;
         string[] arguments = blocked ? ["--selftest-ime", folder, "--block-legacy-ime"] : ["--selftest-ime", folder];
         using var app = Process.Start(new ProcessStartInfo(program, arguments) { RedirectStandardInput = true, RedirectStandardOutput = true })!;
-        using var tooLong = new Timer(_ => { try { app.Kill(true); } catch (Exception) { } }, null, 180_000, Timeout.Infinite);
+        using var tooLong = new Timer(_ => { try { app.Kill(true); } catch (Exception) { } }, null, 90_000, Timeout.Infinite);
+        var pictures = 0;
         var good = new Dictionary<string, string>();
         uint? policy = null;
         while (app.StandardOutput.ReadLine() is { } line)
@@ -164,9 +179,8 @@ internal static unsafe partial class Ime
                 case "click": Click(int.Parse(parts[2]), int.Parse(parts[3])); break;
                 case "layout": Use(MainWindow.Focus().Window, layout); break;
                 case "search": Tap(0x11, down: true); Tap(0x4B); Tap(0x11, up: true); break;
-                case "shift": Tap(0x10); break;
-                case "shift-type": Tap(0x10); Thread.Sleep(300); Type($"{results}/{run}-{parts[2]}-shift.png"); break;
-                case "type": Type($"{results}/{run}-{parts[2]}.png"); break;
+                case "shift-type": Tap(0x10); Thread.Sleep(300); Type($"{results}/{run}-{parts[2]}-{++pictures}.png"); break;
+                case "type": Type($"{results}/{run}-{parts[2]}-{++pictures}.png"); break;
             }
             app.StandardInput.WriteLine();
         }
