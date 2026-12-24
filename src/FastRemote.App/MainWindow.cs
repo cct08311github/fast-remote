@@ -196,7 +196,11 @@ internal sealed class MainWindow : Window
         KeepToFrame();
         // Choosing a tab ends a search, and asks for that connection.
         if (_search.IsVisible) _search.Hide();
-        if (OperatingSystem.IsWindows()) Keyboard.Release();
+        if (OperatingSystem.IsWindows())
+        {
+            Keyboard.Release();
+            if (tab is RdpTab chosen) Keyboard.PersonChose(chosen.ProcessId);
+        }
         foreach (var other in _tabs) other.Content.IsVisible = other == tab;
         ShowTabs();
         // Away from the last connection in any case, so that nothing typed now still goes there.

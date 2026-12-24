@@ -15,6 +15,8 @@ internal sealed partial class RdpProcess : IDisposable
     private const int LongestReport = 64 * 1024;
     /// <summary>The report, made here and never read from the process, that it was ended for what it sent.</summary>
     public const string Misbehaved = "misbehaved";
+    /// <summary>The text of that report when it was ended for taking the keyboard again and again.</summary>
+    public const string Grabbing = "keyboard";
     private readonly ReportLimit _limit = new();
     private readonly ConnectionProcess _process;
     private readonly Channel<SessionCommand> _commands = Channel.CreateUnbounded<SessionCommand>(new UnboundedChannelOptions { SingleReader = true });
@@ -23,7 +25,7 @@ internal sealed partial class RdpProcess : IDisposable
     // Where the window goes, and whether it is there. Nothing but "open" is written before that.
     private readonly SessionCommand _open;
     private readonly TaskCompletionSource<bool> _in = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private bool _moved;
+    private bool _moved, _isEnded;
 
     /// <summary>Lets the self-test make a connection hang or crash.</summary>
     public static bool ForTests { get; set; }
@@ -186,6 +188,16 @@ internal sealed partial class RdpProcess : IDisposable
         return true;
     }
 
+    /// <summary>Ends a process that takes the keyboard again and again, and tells the tab as of other bad behaviour.</summary>
+    public void EndForGrabbing()
+    {
+        if (_closed || _isEnded) return;
+        _isEnded = true;
+        // Posted first, so that it comes before the report of the reader that the process has ended.
+        Dispatcher.UIThread.Post(() => Tell(new SessionEvent(Misbehaved) { Text = Grabbing }));
+        Kill();
+    }
+
     /// <summary>For a process that stopped answering. The reader notices the end.</summary>
     public void Kill() => _process.Kill();
 
@@ -237,6 +249,7 @@ internal static class Watchdog
 
     public static bool HasAny { get { lock (Watched) return Watched.Count > 0; } }
     public static bool Has(int process) { lock (Watched) return Watched.Exists(p => p.Id == process); }
+    public static RdpProcess? Find(int process) { lock (Watched) return Watched.Find(p => p.Id == process); }
 
     private static void Run()
     {

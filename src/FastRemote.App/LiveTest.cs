@@ -251,9 +251,53 @@ internal static partial class LiveTest
         await Until(5, () => desktop.Windows.Any(w => w is AccountWindow), "The refused password does not open the account.");
         foreach (var open in desktop.Windows.OfType<AccountWindow>().ToArray()) open.Close();
         await Task.Delay(300);
+        await KeepsGrabbing();
         await new TrialWindowOnce(window).Show(() => Stage("trial-live"));
 
         void Require(bool good, string otherwise) { if (!good) problems.Add(otherwise); }
+
+        // A connection that takes the keyboard again and again without a click is ended. Here with a new window each time,
+        // from a tab behind, of a connection to a server that says nothing.
+        async Task KeepsGrabbing()
+        {
+            Console.WriteLine($"fact in all checks before, the highest count of grabs of a connection in {GrabRule<RdpProcess>.Span / 1000} s was {Keyboard.MostGrabs}, the limit is {GrabRule<RdpProcess>.Most}");
+            remote.Connect();
+            await Until(60, () => remote.State == TabState.Connected, "The remote desktop does not come back before the last check.");
+            var silent = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            silent.Start();
+            Host greedy = desk with { Id = Guid.NewGuid(), Name = "搶鍵盤", Address = "127.0.0.1", Port = ((System.Net.IPEndPoint)silent.LocalEndpoint).Port };
+            window.Book.Change(i => i with { Hosts = [greedy, .. i.Hosts] });
+            window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == greedy.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
+            window.Open(window.Book.Now.Hosts.Single(h => h.Id == greedy.Id));
+            var grabber = (RdpTab)window.Current!;
+            window.Select(terminal);
+            window.Activate();
+            await Task.Delay(1500);
+            var frame = window.TryGetPlatformHandle()!.Handle;
+            var (time, shown) = (Stopwatch.StartNew(), 0);
+            while (grabber.State != TabState.Ended && shown < 3 * GrabRule<RdpProcess>.Most)
+            {
+                var (before, takenBack) = (grabber.TestPrompt, Keyboard.TakenBack);
+                grabber.Send(new SessionCommand("prompt"));
+                await Until(5, () => grabber.State == TabState.Ended || grabber.TestPrompt != before && grabber.TestPrompt is { Kind: "prompt shown" }, "", required: false);
+                if (grabber.State == TabState.Ended) break;
+                shown++;
+                await Until(2, () => grabber.State == TabState.Ended || Keyboard.TakenBack > takenBack, "", required: false);
+                await Task.Delay(100);
+                grabber.Send(new SessionCommand("close-prompt"));
+                await Task.Delay(200);
+            }
+            Console.WriteLine($"fact a connection that keeps taking the keyboard: {grabber.State} after {shown} windows and {time.ElapsedMilliseconds} ms, highest count {Keyboard.MostGrabs}, card \"{grabber.CardText.ReplaceLineEndings(" | ")}\"");
+            Require(grabber.State == TabState.Ended && grabber.CardText.StartsWith(RdpTab.GrabbingTitle, StringComparison.Ordinal), "A connection that keeps taking the keyboard is not ended for it.");
+            await Task.Delay(1000);
+            var isHere = Keyboard.Owner() == Environment.ProcessId && Native.Root(Keyboard.Focused()) == frame;
+            Console.WriteLine($"fact after it was ended the keyboard is {(isHere ? "with the main window" : "somewhere else")}, the other connection is {remote.State}");
+            Require(isHere && remote.State == TabState.Connected && terminal.State == TabState.Connected, "Ending it did not leave the rest as it was.");
+            window.Select(remote);
+            await Until(5, () => Keyboard.Owner() == remote.ProcessId, "After a connection was ended, another does not get the keyboard.");
+            window.Close(grabber);
+            silent.Stop();
+        }
 
         async Task SameSize(string when, (int Width, int Height) before)
         {
