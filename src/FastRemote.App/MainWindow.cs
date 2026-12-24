@@ -23,6 +23,8 @@ internal sealed class MainWindow : Window
     private readonly SearchWindow _search;
     private readonly List<Tab> _tabs = [];
     private bool _closing, _frameClicked, _picking;
+    // Runs only while a removed password may still be in an old file.
+    private readonly DispatcherTimer _cleaning = new() { Interval = TimeSpan.FromSeconds(30) };
     // The tab that the person has just opened and done nothing since.
     private Tab? _justOpened;
 
@@ -62,8 +64,18 @@ internal sealed class MainWindow : Window
         Place(foot, 2, 0, columns: 2);
         Content = new Grid { ColumnDefinitions = [new ColumnDefinition(252, GridUnitType.Pixel), new ColumnDefinition(1, GridUnitType.Star)], RowDefinitions = [new RowDefinition(GridLength.Auto), new RowDefinition(1, GridUnitType.Star), new RowDefinition(GridLength.Auto)], Children = { top, _sidebar, middle, foot } };
 
+        _cleaning.Tick += (_, _) => Book.Clean();
+        book.Cleaned += () =>
+        {
+            ShowBanner();
+            _cleaning.IsEnabled = Book.MayCleanAgain;
+        };
+        // A stop can have come between the file and its backup. A moment after the window is there, so as not to hold it up.
+        Opened += (_, _) => DispatcherTimer.RunOnce(Book.Clean, TimeSpan.FromSeconds(1), DispatcherPriority.Background);
+        Closed += (_, _) => _cleaning.Stop();
         book.Changed += () =>
         {
+            _cleaning.IsEnabled = Book.MayCleanAgain;
             ShowBanner();
             ShowStatus();
             // An attempt with a saved password does not outlive the details that it was started with.

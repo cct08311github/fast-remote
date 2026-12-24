@@ -7,14 +7,19 @@ internal sealed class HostBook
 {
     private readonly Store? _store;
     private Search? _search;
+    private readonly Leftover _leftover = new();
 
     public HostBook(Inventory now, Store? store = null) => (Now, _store) = (now, store);
 
     public Inventory Now { get; private set; }
     /// <summary>Set when the file could not be read. The program then writes nothing, so nothing can be lost.</summary>
     public string? Problem { get; private init; }
-    /// <summary>Something to tell about the last save, which did write the list.</summary>
-    public string? Notice { get; private set; }
+    /// <summary>Something to tell about an old file, after the list was written.</summary>
+    public string? Notice => _leftover.IsLeft ? "主機清單已儲存，但有一份舊檔可能還留著先前的密碼（已加密），目前無法刪除。FastRemote 會再試，下次儲存和啟動時也會。資料夾：" + Folder : null;
+    /// <summary>Whether <see cref="Clean"/> is worth calling again after a while.</summary>
+    public bool MayCleanAgain => _leftover.MayRetry;
+    /// <summary>After <see cref="Clean"/>, which changes no list.</summary>
+    public event Action? Cleaned;
     /// <summary>Whether the connection processes are kept from the program's memory, and from the files of the list.</summary>
     public static bool ProcessProtected { get; set; } = true;
     private bool _filesProtected = true;
@@ -68,11 +73,21 @@ internal sealed class HostBook
         if (ReferenceEquals(next, Now)) return;
         // The old state stays when the file cannot be written.
         // Once the file has the new list, this does not throw, so the old state is never written back over it.
-        Notice = _store?.Save(next) == false ? "已儲存，但有一份舊檔還留著先前的密碼（已加密），目前無法刪除。下次儲存時會再試。資料夾：" + Folder : null;
+        _leftover.Saved(_store?.Save(next) != false);
         if (_store is not null && OperatingSystem.IsWindows()) _filesProtected = Labels.ProtectFolder(Folder);
         Now = next;
         _search = null;
         Changed?.Invoke();
+    }
+
+    /// <summary>Tries to take removed passwords out of old files. Writes nothing when there are none.</summary>
+    public void Clean()
+    {
+        if (_store is null) return;
+        _leftover.Tried(_store.Clean(Now));
+        // A backup that was written again is labelled as after a save.
+        if (OperatingSystem.IsWindows()) _filesProtected = Labels.ProtectFolder(Folder);
+        Cleaned?.Invoke();
     }
 
     public void Put(Host host) => Change(i => i with { Hosts = Replace(i.Hosts, host, h => h.Id == host.Id) });

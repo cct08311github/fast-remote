@@ -52,6 +52,37 @@ internal static class SelfTest
         }
     }
 
+    /// <summary>The notice about an old file stays while it is held, and goes when it has been cleaned.</summary>
+    private static void OldFiles(string folder, Action<bool, string> require)
+    {
+        var files = Directory.CreateDirectory(Path.Combine(folder, "old-files")).FullName;
+        var account = new Account { Id = Guid.NewGuid(), Name = "a", User = "u", Secret = [1, 2, 3] };
+        var store = new Store(files, new PlainProtection());
+        store.Save(new Inventory { Accounts = [account] });
+        var backup = Path.Combine(files, "hosts.backup.json");
+        var old = File.ReadAllBytes(backup);
+        var book = new HostBook(new Inventory { Accounts = [account] }, store);
+        book.Remove(account);
+        require(book.Notice is null, "A notice after an ordinary removal.");
+        // As a stop between the file and its backup leaves it, and then held by another program.
+        File.WriteAllBytes(backup, old);
+        using (new FileStream(backup, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            book.Clean();
+            require(book.Notice is not null && book.MayCleanAgain, "No notice about the password that is left.");
+        }
+        book.Clean();
+        require(book.Notice is null && !book.MayCleanAgain, "The notice stays after the old file was cleaned.");
+        Directory.Delete(files, true);
+    }
+
+    /// <summary>For made-up lists only.</summary>
+    private sealed class PlainProtection : IProtection
+    {
+        public byte[] Protect(byte[] data, string purpose) => [.. data];
+        public byte[] Open(byte[] secret, string purpose) => [.. secret];
+    }
+
     /// <summary>A refused password stops the other attempts that are under way with it, and no others.</summary>
     private static void Refusal(MainWindow window, Action<bool, string> require)
     {
@@ -336,6 +367,7 @@ internal static class SelfTest
             await FirstTurns(window, Require);
             await Questions(window, Require);
             Refusal(window, Require);
+            OldFiles(folder, Require);
             if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FASTREMOTE_TEST_HOST") is { Length: > 0 } host) await LiveTest.Run(window, host, problems, desktop);
             File.WriteAllText(Path.Combine(folder, "selftest.txt"), $"searchable after {Trial.SearchableAfter:0} ms\n20000 lines in {flood} ms\nlongest wait in ms during a flood:{worst}\nsearch {Trial.Middle(Trial.Searches)}\nswitch {Trial.Middle(Trial.Switches)}\nrefused protections: {string.Join(", ", Trial.RefusedProtections)}\n{(problems.Count == 0 ? "passed" : "FAILED\n" + string.Join('\n', problems))}\n");
         }

@@ -475,6 +475,127 @@ public sealed class StoreSafetyTests : IDisposable
         Expect("fifth");
     }
 
+    // How the encrypted password of the made-up lists reads in a file.
+    private const string Removed = "AQID";
+
+    /// <summary>A save that removes the password and is stopped before it gets to the backup.</summary>
+    private Store StoppedBeforeTheBackup()
+    {
+        New().Save(List("first"));
+        var store = New();
+        store.BeforeStep = step => { if (step == "write hosts.backup.json.new") throw new IOException("made to fail"); };
+        Assert.False(store.Save(List("second", password: false)));
+        store.BeforeStep = null;
+        return store;
+    }
+
+    [Fact]
+    public void AHeldBackupIsCleanedWhenItIsFree()
+    {
+        var store = StoppedBeforeTheBackup();
+        var list = New().Load().Inventory;
+        using (Hold("hosts.backup.json")) Assert.Equal(Cleaning.Left, store.Clean(list));
+        Assert.Equal(Cleaning.Done, store.Clean(list));
+        NowhereIn(Removed);
+    }
+
+    [Fact]
+    public void AStopBetweenTheFileAndTheBackupIsCleanedAfterTheNextStart()
+    {
+        StoppedBeforeTheBackup();
+        var main = Bytes("hosts.json");
+        var store = New();
+        var (list, trust) = store.Load();
+        Assert.Equal(Trust.Intact, trust);
+        Assert.Equal(Cleaning.Done, store.Clean(list));
+        NowhereIn(Removed);
+        Assert.Equal(main, Bytes("hosts.json"));
+        // The backup is still a list of this program, the one from before without the password.
+        File.Delete(At("hosts.json"));
+        Expect("first");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NothingIsCleanedAfterSomebodyElseWroteTheFile(bool loadedBefore)
+    {
+        StoppedBeforeTheBackup();
+        var store = New();
+        var list = store.Load().Inventory;
+        if (!loadedBefore) store = New();
+        ChangeOutside();
+        var backup = Bytes("hosts.backup.json");
+        store.BeforeStep = step => Assert.Fail(step);
+        Assert.Equal(Cleaning.NotLooked, store.Clean(list));
+        Assert.Equal(backup, Bytes("hosts.backup.json"));
+    }
+
+    [Fact]
+    public void NothingIsCleanedAfterAnotherWindowWroteTheFile()
+    {
+        var store = StoppedBeforeTheBackup();
+        var list = New().Load().Inventory;
+        var other = New();
+        other.Load();
+        other.BeforeStep = step => { if (step == "write hosts.backup.json.new") throw new IOException("made to fail"); };
+        Assert.False(other.Save(List("third", password: false)));
+        store.BeforeStep = step => Assert.Fail(step);
+        Assert.Equal(Cleaning.NotLooked, store.Clean(list));
+    }
+
+    [Fact]
+    public void AnOrdinaryListIsNotWrittenAtAll()
+    {
+        Two();
+        var store = New();
+        var list = store.Load().Inventory;
+        store.BeforeStep = step => Assert.Fail(step);
+        Assert.Equal(Cleaning.Done, store.Clean(list));
+    }
+
+    [Fact]
+    public void AKeptFileWithARemovedPasswordIsTriedAgain()
+    {
+        Two();
+        File.WriteAllText(At("hosts.broken-20000101-000000000-000.json"), $"{{\"secret\": \"{Removed}\"");
+        var store = New();
+        store.BeforeStep = step => { if (step.StartsWith("delete hosts.broken", StringComparison.Ordinal)) throw new UnauthorizedAccessException(); };
+        var list = List("third", password: false);
+        Assert.False(store.Save(list));
+        Assert.Equal(Cleaning.Left, store.Clean(list));
+        using (Hold("hosts.broken-20000101-000000000-000.json")) Assert.Equal(Cleaning.Left, store.Clean(list));
+        store.BeforeStep = null;
+        Assert.Equal(Cleaning.Done, store.Clean(list));
+        Assert.Empty(Broken());
+    }
+
+    [Fact]
+    public void AFileThatWasBeingWrittenGoesWithTheCleaning()
+    {
+        Two();
+        File.WriteAllText(At($"hosts.json.{Guid.NewGuid():N}.new"), Removed);
+        var store = New();
+        Assert.Equal(Cleaning.Done, store.Clean(store.Load().Inventory));
+        Assert.Empty(Directory.GetFiles(_folder, "*.new"));
+    }
+
+    [Fact]
+    public void TriesByItselfStopAfterAWhileAndASaveStartsThemAgain()
+    {
+        var left = new Leftover();
+        Assert.False(left.MayRetry);
+        left.Saved(isClean: false);
+        left.Tried(Cleaning.NotLooked);
+        Assert.True(left is { IsLeft: true, MayRetry: true });
+        for (var i = 1; i < Leftover.Tries; i++) left.Tried(Cleaning.Left);
+        Assert.True(left is { IsLeft: true, MayRetry: false });
+        left.Saved(isClean: false);
+        Assert.True(left.MayRetry);
+        left.Tried(Cleaning.Done);
+        Assert.True(left is { IsLeft: false, MayRetry: false });
+    }
+
     private FileStream Hold(string name) => new(At(name), FileMode.Open, FileAccess.Read, FileShare.None);
 
     private (string, string)[] Everything() => [.. Directory.GetFiles(_folder).Order().Select(f => (f, Convert.ToBase64String(File.ReadAllBytes(f))))];

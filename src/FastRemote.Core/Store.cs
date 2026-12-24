@@ -24,6 +24,17 @@ public enum Trust
     Locked,
 }
 
+/// <summary>What became of cleaning the old files.</summary>
+public enum Cleaning
+{
+    /// <summary>No old file that can be told of has a password that the list does not have.</summary>
+    Done,
+    /// <summary>Something is left, or an old file cannot be read now.</summary>
+    Left,
+    /// <summary>Not looked at: the file is not the one that this store knows as its own, or another window has the lock.</summary>
+    NotLooked,
+}
+
 /// <summary>
 /// The file with the hosts. Its first line is a signature, made with a key that only the same Windows user can open. It is
 /// written next to the old one and then put in its place, and the old one stays as a backup.
@@ -142,7 +153,7 @@ public sealed partial class Store(string folder, IProtection protection)
     /// taken out of a changed file, does not stay in the backup or in a kept broken file.
     /// </summary>
     /// <returns>False when the new list is written, but an old file with such a password could not be replaced or deleted.
-    /// The next save tries again.</returns>
+    /// <see cref="Clean"/> and the next save try again.</returns>
     public bool Save(Inventory inventory)
     {
         var json = JsonSerializer.SerializeToUtf8Bytes(inventory, InventoryJson.Default.Inventory);
@@ -166,16 +177,12 @@ public sealed partial class Store(string folder, IProtection protection)
         var backup = BytesOf(BackupPath);
         var bytes = Signed(json);
 
-        var held = inventory.Accounts.Where(a => a.Secret is not null).Select(a => Convert.ToBase64String(a.Secret!)).ToHashSet();
-        bool HasForgotten(Inventory? old) => old is not null && old.Accounts.Any(a => a.Secret is { } secret && !held.Contains(Convert.ToBase64String(secret)));
+        var held = Held(inventory);
         var main = before is null ? null : Parse(before);
         var spare = backup is null ? null : Parse(backup);
-        var broken = BrokenFiles().Select(path => (Path: path, List: Glance(path))).ToList();
-        // A file that is no list can still have a password in it, to be read with the eyes. It is looked for in the text.
-        var inText = (main is null && ShowsForgotten(before, held)) || (spare is null && ShowsForgotten(backup, held))
-            || broken.Any(b => b.List is null && ShowsForgotten(TryBytes(b.Path), held));
+        var broken = Kept();
 
-        if (!inText && !HasForgotten(main) && !HasForgotten(spare) && !broken.Any(b => HasForgotten(b.List)))
+        if (!HasForgotten(before, main, held) && !HasForgotten(backup, spare, held) && !broken.Any(b => HasForgotten(b.Bytes, b.List, held)))
         {
             // A file that cannot be used never goes over the backup, which may then be the only whole list. It is kept aside.
             if (main is not null) Replace(BackupPath, before!);
@@ -190,20 +197,79 @@ public sealed partial class Store(string folder, IProtection protection)
         // The file is written first, so that a cut at any step leaves one whole list. The backup of a file that somebody
         // else changed is the last list this program wrote itself: it stays that list, only without the old passwords.
         // This is chosen before the file is written, because afterwards there is no telling whether the old one was ours.
-        var keep = main is not null && !IsOurs(before!) && spare is not null && IsOurs(backup!)
-            ? Signed(JsonSerializer.SerializeToUtf8Bytes(Without(spare, held), InventoryJson.Default.Inventory))
-            : bytes;
+        var keep = main is not null && !IsOurs(before!) && spare is not null && IsOurs(backup!) ? Signed(spare, held) : bytes;
         Replace(FilePath, bytes, Unchanged);
         _last = Print(bytes);
 
         // From here on nothing is thrown: the new list is in the file, and the caller must not go back to the old one.
-        var all = Possible(() => Replace(BackupPath, keep));
-        // What cannot be read as a list may hold anything, and goes too when something is to be forgotten.
-        foreach (var (path, list) in broken)
-            if (list is null || HasForgotten(list))
-                all &= Possible(() => Delete(path));
-        return all && clean;
+        return Forget(keep, broken, held) && clean;
     }
+
+    /// <summary>
+    /// Does only the cleaning of <see cref="Save"/>, for a list that is saved already: after an old file could not be replaced
+    /// or deleted, and after a stop between the file and its backup. The file itself is never written, and nothing at all
+    /// is when no old file has a password that is not held any more.
+    /// </summary>
+    public Cleaning Clean(Inventory inventory)
+    {
+        if (!Directory.Exists(folder)) return Cleaning.Done;
+        FileStream alone;
+        try { alone = Lock(); }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { return Cleaning.NotLooked; }
+        using (alone)
+        {
+            try
+            {
+                var main = BytesOf(FilePath);
+                var backup = BytesOf(BackupPath);
+                // Only the file that this program signed, as this store knows it, says which passwords are still held.
+                if (main is null ? backup is not null : !IsOurs(main) || _last is not null && Print(main) != _last) return Cleaning.NotLooked;
+                var clean = RemoveFresh();
+                var held = Held(inventory);
+                var spare = backup is null ? null : Parse(backup);
+                var broken = Kept();
+                // One that cannot be read now may have such a password.
+                var isRead = broken.All(b => b.Bytes is not null);
+                var inBackup = HasForgotten(backup, spare, held);
+                if (inBackup || broken.Any(b => HasForgotten(b.Bytes, b.List, held)))
+                {
+                    // Our own backup stays the list that it is, only without the old passwords.
+                    var keep = !inBackup ? null : spare is not null && IsOurs(backup!) ? Signed(spare, held) : main;
+                    clean &= Forget(keep, broken, held);
+                }
+                return clean && isRead ? Cleaning.Done : Cleaning.Left;
+            }
+            catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { return Cleaning.Left; }
+        }
+    }
+
+    private static HashSet<string> Held(Inventory inventory) => [.. inventory.Accounts.Where(a => a.Secret is not null).Select(a => Convert.ToBase64String(a.Secret!))];
+
+    /// <summary>
+    /// Whether an old file has a saved password that is not held any more. A file that is no list can still have one in it,
+    /// to be read with the eyes, so it is looked for in the text.
+    /// </summary>
+    private static bool HasForgotten(byte[]? bytes, Inventory? list, HashSet<string> held) =>
+        list is null ? ShowsForgotten(bytes, held) : list.Accounts.Any(a => a.Secret is { } secret && !held.Contains(Convert.ToBase64String(secret)));
+
+    private List<(string Path, byte[]? Bytes, Inventory? List)> Kept() =>
+        [.. BrokenFiles().Select(path => (path, TryBytes(path))).Select(b => (b.path, b.Item2, b.Item2 is null ? null : Parse(b.Item2)))];
+
+    /// <summary>
+    /// Writes <paramref name="backup"/> over the backup, when there is one to write, and deletes the kept files that have to
+    /// go. False when not all of it could be done.
+    /// </summary>
+    private bool Forget(byte[]? backup, List<(string Path, byte[]? Bytes, Inventory? List)> broken, HashSet<string> held)
+    {
+        var all = backup is null || Possible(() => Replace(BackupPath, backup));
+        // What cannot be read as a list may hold anything, and goes too when something is to be forgotten.
+        foreach (var (path, bytes, list) in broken)
+            if (list is null || HasForgotten(bytes, list, held))
+                all &= Possible(() => Delete(path));
+        return all;
+    }
+
+    private byte[] Signed(Inventory old, HashSet<string> held) => Signed(JsonSerializer.SerializeToUtf8Bytes(Without(old, held), InventoryJson.Default.Inventory));
 
     /// <summary>
     /// The lock for reading, or none. Without the rights for it the list can still be shown, and saving says what is wrong.
@@ -265,9 +331,6 @@ public sealed partial class Store(string folder, IProtection protection)
         }
         catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { return false; }
     }
-
-    /// <summary>The list in a kept file, or null when it cannot be told.</summary>
-    private Inventory? Glance(string path) => TryBytes(path) is { } bytes ? Parse(bytes) : null;
 
     private byte[]? TryBytes(string path)
     {
