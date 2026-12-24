@@ -9,6 +9,9 @@ public enum SshProblem { WrongSignIn, ServerNotAccepted, ServerChanged, Unreacha
 public sealed class SshFailure(SshProblem problem, string message, Exception? inner = null) : Exception(message, inner)
 {
     public SshProblem Problem => problem;
+
+    /// <summary>The server's identity was accepted, so the password may have been sent.</summary>
+    public bool SignInBegan { get; init; }
 }
 
 public sealed record SshSettings
@@ -60,6 +63,7 @@ public sealed class SshTerminal : IDisposable
             info.HostKeyAlgorithms.Remove(weak);
         }
 
+        var signInBegan = false;
         var client = new SshClient(info);
         try
         {
@@ -69,10 +73,10 @@ public sealed class SshTerminal : IDisposable
                 var key = new HostKey(settings.Host, settings.Port, shown.HostKeyName, shown.FingerPrintSHA256);
                 switch (keys.Check(key))
                 {
-                    case KeyCheck.Known: shown.CanTrust = true; break;
+                    case KeyCheck.Known: shown.CanTrust = signInBegan = true; break;
                     case KeyCheck.Changed: problem = SshProblem.ServerChanged; break;
                     default:
-                        if (accept(key)) { keys.Accept(key); shown.CanTrust = true; }
+                        if (accept(key)) { keys.Accept(key); shown.CanTrust = signInBegan = true; }
                         else problem = SshProblem.ServerNotAccepted;
                         break;
                 }
@@ -85,7 +89,7 @@ public sealed class SshTerminal : IDisposable
         catch (Exception inner) when (inner is not OperationCanceledException)
         {
             client.Dispose();
-            throw Explain(problem, inner);
+            throw Explain(problem, inner, signInBegan);
         }
         catch
         {
@@ -136,18 +140,22 @@ public sealed class SshTerminal : IDisposable
         return methods.Count > 0 ? [.. methods] : throw new SshFailure(SshProblem.WrongSignIn, "There is no password and no key file.");
     }
 
-    private static SshFailure Explain(SshProblem problem, Exception inner) => problem switch
+    private static SshFailure Explain(SshProblem problem, Exception inner, bool signInBegan)
     {
-        SshProblem.ServerChanged => new(problem, "The server shows another key than before. Nothing was sent to it.", inner),
-        SshProblem.ServerNotAccepted => new(problem, "The server was not accepted.", inner),
-        _ => inner switch
+        var (what, message) = problem switch
         {
-            SshAuthenticationException => new(SshProblem.WrongSignIn, "The server refused the sign-in.", inner),
-            SshConnectionException { DisconnectReason: DisconnectReason.KeyExchangeFailed } => new(SshProblem.NoCommonSecurity, "The server only offers outdated encryption.", inner),
-            System.Net.Sockets.SocketException or SshOperationTimeoutException => new(SshProblem.Unreachable, "The server does not answer.", inner),
-            _ => new(SshProblem.Other, inner.Message, inner),
-        },
-    };
+            SshProblem.ServerChanged => (problem, "The server shows another key than before. Nothing was sent to it."),
+            SshProblem.ServerNotAccepted => (problem, "The server was not accepted."),
+            _ => inner switch
+            {
+                SshAuthenticationException => (SshProblem.WrongSignIn, "The server refused the sign-in."),
+                SshConnectionException { DisconnectReason: DisconnectReason.KeyExchangeFailed } => (SshProblem.NoCommonSecurity, "The server only offers outdated encryption."),
+                System.Net.Sockets.SocketException or SshOperationTimeoutException => (SshProblem.Unreachable, "The server does not answer."),
+                _ => (SshProblem.Other, inner.Message),
+            },
+        };
+        return new(what, message, inner) { SignInBegan = signInBegan };
+    }
 
     /// <summary>Waits for output. 0 means that the connection has ended.</summary>
     public int Read(byte[] buffer) => _shell.Read(buffer, 0, buffer.Length);

@@ -31,6 +31,8 @@ internal sealed class MainWindow : Window
         Background = Look.Frame;
         using (var icon = Avalonia.Platform.AssetLoader.Open(new Uri("avares://FastRemote/Assets/fastremote.ico"))) Icon = new WindowIcon(icon);
         _search = new SearchWindow(this);
+        // However the search goes away. The keyboard is given on later, when this window says that it is active.
+        _search.PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty && !_search.IsVisible) AllowKeyboard(); };
         _sidebar = new Sidebar(this);
         _empty = Look.Column(6, Look.Text("選一台主機開始", size: 17, weight: FontWeight.SemiBold), Look.Paragraph("按 Ctrl+K 輸入名稱、位址或群組的一部分，再按 Enter。", Look.Quiet));
         (_empty.HorizontalAlignment, _empty.VerticalAlignment) = (HorizontalAlignment.Center, VerticalAlignment.Center);
@@ -111,6 +113,7 @@ internal sealed class MainWindow : Window
         ShowTabs();
         // Away from the last connection in any case, so that nothing typed now still goes there.
         TakeKeyboardBack();
+        AllowKeyboard();
         if (tab.State == TabState.Connected) tab.TakeKeyboard();
         if (isSwitch) Dispatcher.UIThread.Post(() => Trial.Note(Trial.Switches, clock.Elapsed.TotalMilliseconds), DispatcherPriority.Background);
     }
@@ -226,6 +229,15 @@ internal sealed class MainWindow : Window
             case Key.W when shift && Current is { } tab: Close(tab); break;
             default: e.Handled = false; break;
         }
+    }
+
+    /// <summary>
+    /// Only the tab in front, and not while the search is open. A connection that takes the keyboard by itself while it signs
+    /// in would otherwise close the search, and get the rest of what is typed. Take the keyboard back before calling this.
+    /// </summary>
+    public void AllowKeyboard()
+    {
+        foreach (var tab in _tabs) tab.MayHaveKeyboard(tab == Current && !_search.IsVisible);
     }
 
     public void TakeKeyboardBack()

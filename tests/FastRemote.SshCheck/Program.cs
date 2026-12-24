@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using FastRemote.Ssh;
 
@@ -30,10 +32,10 @@ static void Require(bool good, string otherwise)
     if (!good) throw new InvalidOperationException(otherwise);
 }
 
-static async Task<SshProblem> Refused(Task<SshTerminal> opening)
+static async Task<SshFailure> Refused(Task<SshTerminal> opening)
 {
     try { (await opening).Dispose(); }
-    catch (SshFailure failure) { return failure.Problem; }
+    catch (SshFailure failure) { return failure; }
     throw new InvalidOperationException("It connected.");
 }
 
@@ -87,16 +89,19 @@ await Check("signs in with a key file that has a passphrase", async () =>
 await Check("sends a wrong password once", async () =>
 {
     var before = Failures();
-    var problem = await Refused(SshTerminal.Open(To(port) with { Password = "wrong"u8.ToArray() }, trusted, _ => false));
+    var failure = await Refused(SshTerminal.Open(To(port) with { Password = "wrong"u8.ToArray() }, trusted, _ => false));
     await Task.Delay(3000);
-    Require(problem == SshProblem.WrongSignIn, $"The problem is {problem}.");
+    Require(failure.Problem == SshProblem.WrongSignIn, $"The problem is {failure.Problem}.");
+    Require(failure.SignInBegan, "It says that no password was sent.");
     Require(Failures() - before == 1, $"The server counted {Failures() - before} failed sign-ins.");
 });
 
 await Check("sends nothing to a server that was not accepted", async () =>
 {
     var before = Attempts();
-    Require(await Refused(SshTerminal.Open(To(port) with { Password = password }, new HostKeys([]), _ => false)) == SshProblem.ServerNotAccepted, "Another problem.");
+    var failure = await Refused(SshTerminal.Open(To(port) with { Password = password }, new HostKeys([]), _ => false));
+    Require(failure.Problem == SshProblem.ServerNotAccepted, "Another problem.");
+    Require(!failure.SignInBegan, "It says that the password may have been sent.");
     await Task.Delay(500);
     Require(Attempts() == before, "The server saw a sign-in.");
 });
@@ -105,21 +110,63 @@ await Check("stops when the key of a server has changed, without asking", async 
 {
     var first = trusted.Find("127.0.0.1", port)!;
     var before = Attempts();
-    var problem = await Refused(SshTerminal.Open(To(port + 1) with { Password = password }, new HostKeys([first with { Port = port + 1 }]),
+    var failure = await Refused(SshTerminal.Open(To(port + 1) with { Password = password }, new HostKeys([first with { Port = port + 1 }]),
         _ => throw new InvalidOperationException("Asked.")));
     await Task.Delay(500);
-    Require(problem == SshProblem.ServerChanged, $"The problem is {problem}.");
+    Require(failure.Problem == SshProblem.ServerChanged, $"The problem is {failure.Problem}.");
+    Require(!failure.SignInBegan, "It says that the password may have been sent.");
     Require(Attempts() == before, "The server saw a sign-in.");
 });
 
 await Check("refuses a server that only has outdated encryption", async () =>
 {
-    var problem = await Refused(SshTerminal.Open(To(port + 2) with { Password = password }, new HostKeys([]), _ => true));
-    Require(problem == SshProblem.NoCommonSecurity, $"The problem is {problem}.");
+    var failure = await Refused(SshTerminal.Open(To(port + 2) with { Password = password }, new HostKeys([]), _ => true));
+    Require(failure.Problem == SshProblem.NoCommonSecurity, $"The problem is {failure.Problem}.");
+    Require(!failure.SignInBegan, "It says that the password may have been sent.");
 });
 
 await Check("says so when nobody answers", async () =>
-    Require(await Refused(SshTerminal.Open(To(port + 7) with { Password = password }, trusted, _ => true)) == SshProblem.Unreachable, "Another problem."));
+{
+    var failure = await Refused(SshTerminal.Open(To(port + 7) with { Password = password }, trusted, _ => true));
+    Require(failure.Problem == SshProblem.Unreachable, "Another problem.");
+    Require(!failure.SignInBegan, "It says that the password may have been sent.");
+});
+
+await Check("says that the password may have been sent when the answer gets lost", async () =>
+{
+    // Passes everything on to the real server, until the server has been accepted. From then on nothing arrives.
+    using var relay = new TcpListener(IPAddress.Loopback, 0);
+    relay.Start();
+    using var lost = new ManualResetEventSlim();
+    async Task Pass(Stream from, Stream to)
+    {
+        var buffer = new byte[4096];
+        while (await from.ReadAsync(buffer) is > 0 and var count)
+            if (!lost.IsSet) await to.WriteAsync(buffer.AsMemory(0, count));
+    }
+    var passing = Task.Run(async () =>
+    {
+        using var near = await relay.AcceptTcpClientAsync();
+        using var far = new TcpClient();
+        await far.ConnectAsync(IPAddress.Loopback, port);
+        await Task.WhenAny(Pass(near.GetStream(), far.GetStream()), Pass(far.GetStream(), near.GetStream()));
+    });
+    var to = To(((IPEndPoint)relay.LocalEndpoint).Port) with { Password = password, Patience = TimeSpan.FromSeconds(3) };
+    var failure = await Refused(SshTerminal.Open(to, new HostKeys([]), _ => { lost.Set(); return true; }));
+    Require(lost.IsSet, $"It failed before the server was accepted: {failure.Message}");
+    Require(failure.SignInBegan, "It says that no password was sent.");
+    await passing.WaitAsync(TimeSpan.FromSeconds(10));
+});
+
+await Check("says that nothing was sent when the line closes at once", async () =>
+{
+    using var closing = new TcpListener(IPAddress.Loopback, 0);
+    closing.Start();
+    var closed = Task.Run(async () => (await closing.AcceptTcpClientAsync()).Dispose());
+    var failure = await Refused(SshTerminal.Open(To(((IPEndPoint)closing.LocalEndpoint).Port) with { Password = password }, new HostKeys([]), _ => true));
+    Require(!failure.SignInBegan, "It says that the password may have been sent.");
+    await closed.WaitAsync(TimeSpan.FromSeconds(10));
+});
 
 return failed;
 

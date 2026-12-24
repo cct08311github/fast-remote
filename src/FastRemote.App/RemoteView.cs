@@ -16,6 +16,12 @@ internal sealed unsafe partial class RemoteView : NativeControlHost
     public (int Width, int Height) Size { get; private set; }
     public event Action? Made, Sized, GotKeyboard;
 
+    /// <summary>Windows gives the keyboard to nothing inside a disabled window, so a connection cannot take it by itself.</summary>
+    public void AllowInput(bool allowed)
+    {
+        if (Window != 0) EnableWindow(Window, allowed ? 1 : 0);
+    }
+
     protected override IPlatformHandle CreateNativeControlCore(IPlatformHandle parent)
     {
         const uint childClipped = 0x40000000 | 0x02000000 | 0x04000000;
@@ -71,6 +77,7 @@ internal sealed unsafe partial class RemoteView : NativeControlHost
     [LibraryImport("user32")] private static partial ushort RegisterClassExW(WindowClass* windowClass);
     [LibraryImport("user32")] private static partial nint CreateWindowExW(uint extended, char* windowClass, char* title, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint data);
     [LibraryImport("user32")] private static partial int DestroyWindow(nint window);
+    [LibraryImport("user32")] private static partial int EnableWindow(nint window, int enable);
     [LibraryImport("user32")] private static partial nint DefWindowProcW(nint window, uint message, nint w, nint l);
     [LibraryImport("gdi32")] private static partial nint CreateSolidBrush(uint color);
 }

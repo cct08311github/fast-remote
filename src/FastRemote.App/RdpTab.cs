@@ -12,14 +12,14 @@ internal sealed class RdpTab : Tab
     private RdpProcess? _process;
     private ConnectionSettings? _next;
     private Trial.Connection? _trial;
-    private Guid? _account;
-    private bool _savedPassword, _wanted, _wasIn;
+    private Account? _account;
+    private bool _savedPassword, _wanted, _wasIn, _mayType;
     private int _turn;
 
     public RdpTab(MainWindow window, Host host) : base(window, host)
     {
         Content.Children.Insert(0, _view);
-        _view.Made += Start;
+        _view.Made += () => { _view.AllowInput(_mayType); Start(); };
         _view.Sized += Place;
         _view.GotKeyboard += () => { if (Window.Current == this) TakeKeyboard(); };
     }
@@ -43,7 +43,7 @@ internal sealed class RdpTab : Tab
             }
             var (account, saved) = sign;
             if (saved && !await MayTry(account!, () => turn == _turn)) return;
-            (_account, _savedPassword, _wasIn) = (account?.Id, saved, false);
+            (_account, _savedPassword, _wasIn) = (account, saved, false);
             _next = new ConnectionSettings
             {
                 Host = Host.Address, Port = Host.RealPort, User = account?.User ?? "", Domain = account?.Domain ?? "",
@@ -101,17 +101,19 @@ internal sealed class RdpTab : Tab
                 _wasIn = true;
                 _trial!.SignedIn = _trial.Clock.ElapsedMilliseconds;
                 Set(TabState.Connected, "已連線");
-                if (Window.Current == this) TakeKeyboard();
+                // Not while a search or a question is in front. The main window gives the keyboard on when it comes back.
+                if (Window.Current == this && Window.IsActive) TakeKeyboard();
                 break;
             case "dialog shown": Set(State, "請看 Windows 的提示"); break;
             case "dialog closed": Set(State, State == TabState.Connected ? "已連線" : "連線中"); break;
             case "shortcut": Window.Shortcut(report.Code, report.Extended != 0); break;
             case "disconnected":
                 EndProcess();
-                // These codes mean that there was no connection at all.
-                NothingSent = !_wasIn && report.Code is (260 or 520 or 264 or 516 or 1796);
+                // These codes mean that there was no connection at all. A timeout is not one: it can come after the password.
+                NothingSent = !_wasIn && report.Code is (260 or 520 or 516);
                 var (title, text, wrongPassword) = RdpReasons.Explain(report.Code, report.Extended, _wasIn, _savedPassword);
-                if (wrongPassword && _savedPassword && _account is { } account) Window.Refuse(account);
+                if (wrongPassword && _savedPassword && _account is { } tried) Refuse(tried);
+                _account = null;
                 _trial!.End = $"{report.Code}/{report.Extended}";
                 ShowCard(title, text, Again());
                 Set(TabState.Ended, title);
@@ -134,6 +136,8 @@ internal sealed class RdpTab : Tab
     {
         if (_process is { } process) Keyboard.There(process);
     }
+
+    public override void MayHaveKeyboard(bool allowed) => _view.AllowInput(_mayType = allowed);
 
     public int ProcessId => _process?.Id ?? 0;
 

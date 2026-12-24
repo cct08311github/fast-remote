@@ -42,11 +42,19 @@ internal static unsafe partial class Keyboard
     }
 
     /// <summary>The process that has the keyboard now, or 0.</summary>
-    public static int Owner()
+    public static int Owner() => ProcessOf(Focused());
+
+    /// <summary>The window that has the keyboard now, or 0.</summary>
+    private static nint Focused()
     {
         var info = new GuiInfo { Size = (uint)sizeof(GuiInfo) };
+        return GetGUIThreadInfo(0, &info) != 0 ? info.Focus : 0;
+    }
+
+    private static int ProcessOf(nint window)
+    {
         uint process = 0;
-        if (GetGUIThreadInfo(0, &info) != 0 && info.Focus != 0) GetWindowThreadProcessId(info.Focus, &process);
+        if (window != 0) GetWindowThreadProcessId(window, &process);
         return (int)process;
     }
 
@@ -65,14 +73,20 @@ internal static unsafe partial class Keyboard
             if (!Watchdog.HasAny) { Look.Stop(); return; }
             Look.Interval = TimeSpan.FromMilliseconds(Rarely);
         }
-        var owner = Owner();
+        var focus = Focused();
+        var owner = ProcessOf(focus);
         if (owner == 0 || owner == _connection?.Id || !Watchdog.Has(owner)) return;
         // A click into the remote screen that the person sees gives it the keyboard, and that is right.
-        var isShown = (Application.Current as FastRemoteApp)?.Window?.Current is RdpTab tab && tab.ProcessId == owner;
-        if (isShown && (!isFresh || (GetAsyncKeyState(1) | GetAsyncKeyState(2)) < 0)) { _connection = null; return; }
+        // Without a click only while the main window is in front: with a search or a question open, the typing is meant for that.
+        // A prompt of Windows for the connection in front is a window of its own, and the person has to be able to answer it.
+        var main = (Application.Current as FastRemoteApp)?.Window;
+        var isShown = main?.Current is RdpTab tab && tab.ProcessId == owner;
+        if (isShown && ((GetAsyncKeyState(1) | GetAsyncKeyState(2)) < 0 || !isFresh && (main!.IsActive || GetAncestor(focus, 2) != main.TryGetPlatformHandle()?.Handle))) { _connection = null; return; }
         TakenBack++;
-        if (_connection is { } right) right.Send("focus");
-        else SetFocus(_window);
+        if (_connection is { } right) { right.Send("focus"); return; }
+        // The window that had the keyboard can be closed or hidden by now. Windows would leave the keyboard where it is.
+        if ((IsWindow(_window) == 0 || IsWindowVisible(_window) == 0 || IsWindowEnabled(_window) == 0) && main?.TryGetPlatformHandle() is { } handle) _window = handle.Handle;
+        SetFocus(_window);
     }
 
     private struct GuiInfo
@@ -86,4 +100,8 @@ internal static unsafe partial class Keyboard
     [LibraryImport("user32")] private static partial int GetGUIThreadInfo(uint thread, GuiInfo* info);
     [LibraryImport("user32")] private static partial uint GetWindowThreadProcessId(nint window, uint* process);
     [LibraryImport("user32")] private static partial short GetAsyncKeyState(int key);
+    [LibraryImport("user32")] private static partial nint GetAncestor(nint window, uint flags);
+    [LibraryImport("user32")] private static partial int IsWindow(nint window);
+    [LibraryImport("user32")] private static partial int IsWindowVisible(nint window);
+    [LibraryImport("user32")] private static partial int IsWindowEnabled(nint window);
 }

@@ -12,7 +12,10 @@ internal abstract class Tab
 {
     private readonly Border _card = new() { Background = Look.Panel, IsVisible = false };
 
-    private Guid? _proving;
+    // The saved password that this attempt uses, as it was then. A result says nothing about one typed since.
+    private (Guid Account, byte[] Secret)? _sent;
+    // Success only shows that the password is right when nothing else can have signed in.
+    private bool _proving;
 
     /// <summary>No server can have seen the password. A tab says so when it ends before that point.</summary>
     public bool NothingSent { get; protected set; } = true;
@@ -41,21 +44,37 @@ internal abstract class Tab
         if (now.Protocol != Host.Protocol) { Window.Close(this); Window.Open(now); return; }
         Host = now;
         NothingSent = true;
+        (_sent, _proving) = (null, false);
         ConnectNow();
     }
 
     protected abstract void ConnectNow();
     public abstract void TakeKeyboard();
     public abstract void Close();
+    /// <summary>False while this tab is not the one that the person types into.</summary>
+    public virtual void MayHaveKeyboard(bool allowed) { }
 
     protected void Set(TabState state, string detail = "")
     {
         (State, Detail) = (state, detail);
-        if (state == TabState.Connected && _proving is { } account) Window.SignIns.Worked(account);
+        if (state == TabState.Connected)
+        {
+            if (_proving && _sent is { } sent && IsStillSaved(sent.Account, sent.Secret)) Window.SignIns.Worked(sent.Account);
+            // Signed in without showing that the saved password is right, with a key file for example. The next tab may try.
+            else Window.SignIns.Over(this, true);
+        }
         if (state == TabState.Ended) Window.SignIns.Over(this, NothingSent);
-        if (state != TabState.Connecting) _proving = null;
+        if (state != TabState.Connecting) (_sent, _proving) = (null, false);
         Changed?.Invoke();
     }
+
+    /// <summary>A server has refused the password of this attempt. One that was typed since is not the refused one.</summary>
+    protected void Refuse(Account tried)
+    {
+        if (IsStillSaved(tried.Id, tried.Secret)) Window.Refuse(tried.Id);
+    }
+
+    private bool IsStillSaved(Guid account, byte[]? secret) => Book.Now.Accounts.FirstOrDefault(a => a.Id == account) is { } now && now.Secret.AsSpan().SequenceEqual(secret);
 
     protected void ShowScreen()
     {
@@ -149,7 +168,7 @@ internal abstract class Tab
             }
         }
         // A sign-in with a key file says nothing about the password.
-        _proving = Host.KeyFile is null ? account.Id : null;
+        (_sent, _proving) = ((account.Id, account.Secret!), Host.KeyFile is null);
         NothingSent = false;
         return true;
     }

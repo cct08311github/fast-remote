@@ -49,6 +49,7 @@ internal sealed class SearchWindow : Window
         if (!IsVisible) Show(_main);
         Activate();
         if (OperatingSystem.IsWindows()) Keyboard.Here(this);
+        _main.AllowKeyboard();
         _text.Focus();
     }
 

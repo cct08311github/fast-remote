@@ -30,6 +30,86 @@ internal static class SelfTest
         return new HostBook(new Inventory { Hosts = hosts, Groups = groups, Accounts = accounts });
     }
 
+    /// <summary>A tab that connects to nothing, to say what a connection would say.</summary>
+    private sealed class Probe(MainWindow window, Host host) : Tab(window, host)
+    {
+        protected override Control Screen { get; } = new Panel();
+        protected override void ConnectNow() { }
+        public override void TakeKeyboard() { }
+        public override void Close() { }
+        public Task<bool> Try(Account account) => MayTry(account, () => true);
+        public void Is(TabState state) => Set(state);
+        public void IsRefusedWith(Account tried) => Refuse(tried);
+    }
+
+    /// <summary>Which tab may send a saved password, and which results count for it.</summary>
+    private static async Task FirstTurns(MainWindow window, Action<bool, string> require)
+    {
+        var before = window.Book.Now;
+        // Each case has an account of its own, so that nothing is left over from the one before.
+        (Account, Probe[]) Make(string? keyFile = null)
+        {
+            var account = new Account { Id = Guid.NewGuid(), Name = "先後", User = "ops", Protocol = Protocol.Ssh, Secret = [1] };
+            var hosts = Enumerable.Range(0, 3).Select(i => new Host { Id = Guid.NewGuid(), Name = $"先後 {i}", Address = "192.0.2.1", Protocol = Protocol.Ssh, Account = account.Id, KeyFile = i == 0 ? keyFile : null }).ToArray();
+            window.Book.Change(n => n with { Accounts = [.. n.Accounts, account], Hosts = [.. n.Hosts, .. hosts] });
+            window.Book.Change(n => n with { Hosts = [.. n.Hosts.Select(h => h.Account == account.Id ? h with { Allowed = n.AllowanceFor(h) } : h)] });
+            return (account, [.. hosts.Select(h => new Probe(window, window.Book.Now.Hosts.Single(n => n.Id == h.Id)))]);
+        }
+        // Every wait ends, so that a mistake fails instead of hanging.
+        static async Task<bool> GoesOn(Task<bool> attempt) => await Task.WhenAny(attempt, Task.Delay(2000)) == attempt && await attempt;
+        static async Task<bool> Waits(Task<bool> attempt) => await Task.WhenAny(attempt, Task.Delay(200)) != attempt;
+        Account NewPassword(Account old)
+        {
+            var next = old with { Secret = [2] };
+            window.Book.Put(next);
+            window.SignIns.NewPassword(next.Id);
+            return next;
+        }
+
+        var (account, tabs) = Make(keyFile: "key");
+        require(await GoesOn(tabs[0].Try(account)), "The first tab may not sign in.");
+        var (second, third) = (tabs[1].Try(account), tabs[2].Try(account));
+        require(await Waits(second), "The second tab does not wait for the first.");
+        tabs[0].Is(TabState.Connected);
+        require(await GoesOn(second), "After a sign-in with a key file the next tab does not get its turn.");
+        require(await Waits(third), "A sign-in with a key file counts as proof of the password.");
+        tabs[1].Is(TabState.Connected);
+        require(await GoesOn(third), "The third tab does not go on.");
+
+        (account, tabs) = Make();
+        require(await GoesOn(tabs[0].Try(account)), "The first tab may not sign in.");
+        (second, third) = (tabs[1].Try(account), tabs[2].Try(account));
+        require(await Waits(second) && await Waits(third), "The other tabs do not wait for the first.");
+        tabs[0].Is(TabState.Connected);
+        require(await GoesOn(second) && await GoesOn(third), "After the password has worked the others do not go on.");
+
+        // The person types a new password while a sign-in with the old one is under way.
+        (account, tabs) = Make();
+        require(await GoesOn(tabs[0].Try(account)), "The first tab may not sign in.");
+        var changed = NewPassword(account);
+        require(await GoesOn(tabs[1].Try(changed)), "A new password does not get a first tab of its own.");
+        tabs[0].Is(TabState.Connected);
+        third = tabs[2].Try(changed);
+        require(await Waits(third), "Success with the old password counts for the new one.");
+        tabs[1].Is(TabState.Ended);
+        require(await Task.WhenAny(third, Task.Delay(2000)) == third && !await third, "A tab goes on although nobody knows about the password.");
+
+        (account, tabs) = Make();
+        require(await GoesOn(tabs[0].Try(account)), "The first tab may not sign in.");
+        changed = NewPassword(account);
+        tabs[0].IsRefusedWith(account);
+        tabs[0].Is(TabState.Ended);
+        require(!window.SignIns.IsRefused(account.Id) && !window.Book.Now.Accounts.Single(a => a.Id == account.Id).Refused, "A refusal of the old password counts for the new one.");
+        require(await GoesOn(tabs[1].Try(changed)), "The new password may not be tried.");
+        // The same password in a list that has been written again.
+        window.Book.Put(changed with { Secret = [2] });
+        tabs[1].IsRefusedWith(changed);
+        tabs[1].Is(TabState.Ended);
+        require(window.SignIns.IsRefused(account.Id) && window.Book.Now.Accounts.Single(a => a.Id == account.Id).Refused, "A refused password is not marked.");
+
+        window.Book.Change(_ => before);
+    }
+
     public static async void Run(MainWindow window, string folder, IClassicDesktopStyleApplicationLifetime desktop)
     {
         var problems = new List<string>();
@@ -106,6 +186,7 @@ internal static class SelfTest
                 dialog.Close();
             }
             for (var i = 0; i < 20; i++) { window.Select(window.Tabs[i % 2]); await Settle(20); }
+            await FirstTurns(window, Require);
             if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FASTREMOTE_TEST_HOST") is { Length: > 0 } host) await LiveTest.Run(window, host, problems, desktop);
             File.WriteAllText(Path.Combine(folder, "selftest.txt"), $"searchable after {Trial.SearchableAfter:0} ms\n20000 lines in {flood} ms\nlongest wait in ms during a flood:{worst}\nsearch {Trial.Middle(Trial.Searches)}\nswitch {Trial.Middle(Trial.Switches)}\nrefused protections: {string.Join(", ", Trial.RefusedProtections)}\n{(problems.Count == 0 ? "passed" : "FAILED\n" + string.Join('\n', problems))}\n");
         }

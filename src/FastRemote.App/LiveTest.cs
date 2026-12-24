@@ -79,6 +79,35 @@ internal static class LiveTest
         await Task.Delay(500);
         Require(remote.State == TabState.Connected, "Switching ended the connection.");
 
+        // A connection behind, that asks for the keyboard by itself, gets nothing.
+        window.Select(terminal);
+        await Task.Delay(500);
+        await AsksInVain("from behind another tab");
+        window.Find();
+        await Task.Delay(500);
+        await AsksInVain("with the search open");
+        Require(window.SearchBox is { IsVisible: true, IsActive: true }, "The search did not stay in front.");
+        window.SearchBox.Hide();
+        window.Activate();
+        var question = window.ShowTrial();
+        await Task.Delay(500);
+        await AsksInVain("with a window of the program open");
+        foreach (var open in desktop.Windows.OfType<TrialWindow>().ToArray()) open.Close();
+        await question;
+        window.Activate();
+
+        // Nor does the connection in front while the person is searching, also when it signs in just then.
+        window.Select(remote);
+        await Task.Delay(500);
+        await SignsInBehindTheSearch(remote, "The remote desktop");
+        await Until(5, () => Keyboard.Owner() == remote.ProcessId, "After the search the remote desktop does not get the keyboard.");
+        window.Select(terminal);
+        await Task.Delay(500);
+        await SignsInBehindTheSearch(terminal, "SSH");
+        await Until(5, () => Keyboard.Owner() == Environment.ProcessId, "After the search the terminal does not get the keyboard.");
+        window.Select(remote);
+        await Task.Delay(500);
+
         // A connection that has the keyboard and stops answering.
         Trial.LongestStop = 0;
         remote.Send(new SessionCommand("hang") { Width = 60000 });
@@ -121,6 +150,39 @@ internal static class LiveTest
         await new TrialWindowOnce(window).Show(() => Stage("trial-live"));
 
         void Require(bool good, string otherwise) { if (!good) problems.Add(otherwise); }
+
+        async Task AsksInVain(string when)
+        {
+            var got = 0;
+            for (var i = 0; i < 10; i++)
+            {
+                remote.Send(new SessionCommand("focus"));
+                // The other process takes a moment to do it.
+                var (time, has) = (Stopwatch.StartNew(), false);
+                while (time.ElapsedMilliseconds < 500)
+                {
+                    has |= Keyboard.Owner() == remote.ProcessId;
+                    await Task.Delay(5);
+                }
+                if (has) got++;
+            }
+            Console.WriteLine($"fact {when}, a connection got the keyboard {got} of 10 times that it asked");
+            Require(got == 0, $"A connection took the keyboard {when}.");
+        }
+
+        async Task SignsInBehindTheSearch(Tab tab, string name)
+        {
+            window.Find();
+            await Task.Delay(500);
+            tab.Connect();
+            await Until(60, () => tab.State == TabState.Connected, $"{name} does not come back.");
+            await Task.Delay(1500);
+            var stays = window.SearchBox is { IsVisible: true, IsActive: true } && Keyboard.Owner() == Environment.ProcessId;
+            Console.WriteLine($"fact {name} signed in behind the search, which {(stays ? "kept" : "lost")} the keyboard");
+            Require(stays, $"{name} took the keyboard from the search when it signed in.");
+            window.SearchBox.Hide();
+            window.Activate();
+        }
 
         async Task Until(double seconds, Func<bool> done, string otherwise, bool required = true)
         {

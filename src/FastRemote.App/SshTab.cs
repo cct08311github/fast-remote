@@ -72,7 +72,8 @@ internal sealed class SshTab : Tab
         var stop = _stop = new CancellationTokenSource();
         try { await SignIn(stop.Token); }
         catch (OperationCanceledException) { /* The tab was closed. */ }
-        catch (SshFailure failure) { ShowFailure(failure); }
+        // A late failure of an attempt that was cancelled or replaced says nothing about the one after it.
+        catch (SshFailure failure) { if (!stop.IsCancellationRequested) ShowFailure(failure); }
         catch (Exception problem) when (problem is not OutOfMemoryException)
         {
             if (stop.IsCancellationRequested) return;
@@ -138,7 +139,7 @@ internal sealed class SshTab : Tab
                 }
                 catch (SshFailure failure) when (failure.Problem == SshProblem.WrongSignIn && saved)
                 {
-                    Window.Refuse(account!.Id);
+                    Refuse(account!);
                     throw;
                 }
             }
@@ -175,7 +176,7 @@ internal sealed class SshTab : Tab
         };
         if (failure.Problem == SshProblem.ServerChanged) ShowCard(title, text, Look.Button("主機已重灌，重新確認身分", Forget), Again());
         else ShowCard(title, text, Again());
-        NothingSent = failure.Problem is SshProblem.Unreachable or SshProblem.ServerNotAccepted or SshProblem.ServerChanged or SshProblem.NoCommonSecurity or SshProblem.KeyFile;
+        NothingSent = !failure.SignInBegan;
         if (_trial is not null) _trial.End = failure.Problem.ToString();
         Set(TabState.Ended, title);
     }
@@ -199,7 +200,8 @@ internal sealed class SshTab : Tab
         _trial!.SignedIn = _trial.Clock.ElapsedMilliseconds;
         ShowScreen();
         Set(TabState.Connected, "已連線");
-        if (Window.Current == this) TakeKeyboard();
+        // Not while a search or a question is in front. The main window gives the keyboard on when it comes back.
+        if (Window.Current == this && Window.IsActive) TakeKeyboard();
         new Thread(() => ReadAll(link)) { IsBackground = true, Name = "SSH output" }.Start();
         _ = Task.Run(() => WriteAll(link));
         // The window can have changed its size while the sign-in was going on.
