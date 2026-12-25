@@ -94,8 +94,7 @@ internal sealed partial class RdpTab : Tab
             {
                 Host = Host.Address, Port = Host.RealPort, User = typed?.User ?? account!.User, Domain = typed?.Domain ?? account!.Domain,
                 AccountId = (typed?.Id ?? account!.Id).ToString(), ProtectedPassword = typed?.Secret ?? account!.Secret,
-            }.With(Book.Now.SettingsOf(Host));
-            Sharing = SettingText.Sharing(_next.Clipboard, _next.Printers, _next.SerialPorts, _next.SmartCards);
+            };
             if (typed is not null) NothingSent = false;
             _trial = Trial.Begin("RDP");
             _wanted = true;
@@ -180,6 +179,11 @@ internal sealed partial class RdpTab : Tab
         if (!IsChecked(settings.Host, settings.Port)) { Connect(); return; }
         try
         {
+            // Here and not when the sign-in was decided on: what is shared is what the list says as it goes out.
+            settings = settings.With(Book.Now.SettingsToSend(Host));
+            Sharing = SettingText.Sharing(settings.Clipboard, settings.Printers, settings.SerialPorts, settings.SmartCards);
+            // For the status line.
+            Set(State, Detail);
             if (_checked?.Accepted is { } accepted) ControlRecord.Write(settings.Host, accepted);
             var (width, height) = LaidOut() ?? WorkingArea();
             RdpProcess? mine = null;

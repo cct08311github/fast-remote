@@ -94,6 +94,30 @@ public sealed class ConnectionOptionsTests : IDisposable
         Assert.NotSame(all, all.WithGroupOptions(Sample.Production, [o => o with { Sound = Sound.Off }]));
     }
 
+    // Sharing switched off while the password card was open must not go out; the tab still has the host as it was.
+    [Fact]
+    public void AnAttemptIsSentWithTheOptionsAndGroupOfTheList()
+    {
+        var all = All().WithHostOptions(Sample.Db, [o => o with { Printers = true }]);
+        var attempt = all.Hosts[0];
+        Assert.True(all.SettingsToSend(attempt).Printers.Value);
+
+        var off = all.WithHostOptions(Sample.Db, [o => o with { Printers = false, Clipboard = false }]);
+        var sent = off.SettingsToSend(attempt);
+        Assert.Equal((false, false), (sent.Printers.Value, sent.Clipboard.Value));
+
+        var moved = all with { Hosts = [attempt with { Group = null, Options = null }] };
+        Assert.Equal((Sound.Here, false, Layer.BuiltIn), (moved.SettingsToSend(attempt).Sound.Value, moved.SettingsToSend(attempt).Printers.Value, moved.SettingsToSend(attempt).Sound.Layer));
+    }
+
+    [Fact]
+    public void AHostThatIsGoneSharesNothing()
+    {
+        var all = All().WithHostOptions(Sample.Db, [o => o with { Printers = true, SerialPorts = true, SmartCards = true, Drives = "C" }]);
+        var sent = (all with { Hosts = [] }).SettingsToSend(all.Hosts[0]);
+        Assert.Equal((false, false, false, false, ""), (sent.Clipboard.Value, sent.Printers.Value, sent.SerialPorts.Value, sent.SmartCards.Value, sent.Drives.Value));
+    }
+
     [Theory]
     [InlineData(false, false, false, false, "分享：無　　磁碟分享：關")]
     [InlineData(true, false, false, false, "分享：剪貼簿　　磁碟分享：關")]

@@ -13,6 +13,15 @@ public sealed partial record Inventory
     public Settings SettingsInside(Guid? group, HostOptions? own) => SettingsOf(new Host { Id = Guid.Empty, Name = "", Address = "", Group = group, Options = own });
 
     /// <summary>
+    /// The settings for an attempt that is about to be sent, begun with the host as it was then. Its options and group are
+    /// those that the list says now, because sharing can have been switched off while a question was open. A host that is
+    /// no longer listed shares nothing.
+    /// </summary>
+    public Settings SettingsToSend(Host attempt) => Hosts.FirstOrDefault(h => h.Id == attempt.Id) is { } listed
+        ? SettingsOf(listed)
+        : SettingsOf(attempt with { Options = (attempt.Options ?? new()) with { Clipboard = false, Drives = "", Printers = false, SerialPorts = false, SmartCards = false } });
+
+    /// <summary>
     /// The edits made to what the host says now, not to what it said when its window was opened, so that nothing that was
     /// written meanwhile is lost. Nothing else of the host changes. The same inventory when there is nothing to change.
     /// </summary>
