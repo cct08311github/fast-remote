@@ -32,15 +32,13 @@ internal static class Container
             }
             var served = listener is null ? null : Task.Run(async () =>
             {
-                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
                 using var accepted = await listener.AcceptTcpClientAsync(limit.Token);
                 await accepted.GetStream().WriteAsync(new byte[] { 1 }, limit.Token);
             });
             if (what != "listen")
             {
-                using var client = new TcpClient();
-                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                client.ConnectAsync(end, limit.Token).AsTask().GetAwaiter().GetResult();
+                using var client = Connect(end);
                 client.ReceiveTimeout = 5000;
                 if (client.GetStream().ReadByte() != 1) return Failed;
             }
@@ -50,6 +48,27 @@ internal static class Container
         catch (OperationCanceledException) { return Failed + (int)SocketError.TimedOut; }
         catch (SocketException problem) { return Failed + (int)problem.SocketErrorCode; }
         catch (IOException problem) when (problem.InnerException is SocketException inner) { return Failed + (int)inner.SocketErrorCode; }
+    }
+
+    /// <summary>A refusal can be a listener that is not up yet: tried again for some 10 seconds.</summary>
+    private static TcpClient Connect(IPEndPoint end)
+    {
+        for (var clock = Stopwatch.StartNew(); ;)
+        {
+            var client = new TcpClient();
+            try
+            {
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                client.ConnectAsync(end, limit.Token).AsTask().GetAwaiter().GetResult();
+                return client;
+            }
+            catch (SocketException problem) when (problem.SocketErrorCode == SocketError.ConnectionRefused && clock.Elapsed.TotalSeconds < 10)
+            {
+                client.Dispose();
+                Thread.Sleep(500);
+            }
+            catch { client.Dispose(); throw; }
+        }
     }
 
     public static void Measure(Action<string, string> row)
@@ -62,6 +81,12 @@ internal static class Container
         try
         {
             var port = 4400;
+            // Without a container, so that a failure inside one is not the test's own.
+            foreach (var address in (string[])["127.0.0.1", "127.0.0.2"])
+            {
+                var code = Child("self", address, ++port);
+                row($"control, no container, {address}", code == 0 ? Said(code) : $"NOT MEASURED: the control failed: {Said(code)}");
+            }
             foreach (var (label, capabilities) in new (string, string[])[] { ("no capability", []), ("internetClient and privateNetworkClientServer", [InternetClient, PrivateNetwork]) })
             {
                 foreach (var address in (string[])["127.0.0.1", "127.0.0.2"])

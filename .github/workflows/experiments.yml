@@ -23,7 +23,7 @@ jobs:
     if: github.event.label.name == 'run-experiments'
     runs-on: windows-latest
     # Above the limits of the steps together, so that a slow step does not take the upload of what was measured with it.
-    timeout-minutes: 80
+    timeout-minutes: 86
     steps:
       # The head commit itself, not its merge with main, which can differ from one run to the next.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -89,7 +89,7 @@ jobs:
       - name: "1: measure"
         if: ${{ !cancelled() && steps.keys.outcome == 'success' }}
         shell: pwsh
-        timeout-minutes: 18
+        timeout-minutes: 24
         run: |
           # The second script wrote these under the names of the first.
           if ('${{ steps.server.outcome }}' -eq 'success') {

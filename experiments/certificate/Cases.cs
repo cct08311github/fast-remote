@@ -25,6 +25,8 @@ internal static class Cases
 {
     private const string Servers = @"Software\Microsoft\Terminal Server Client\Servers";
     private const string NoEvents = "no 4624, 4625 or 4776";
+    // What the log of the server of F gained during a case in which nothing of the sign-in came to it.
+    private const string Quiet = "passed CredSSP: no line of it, refused: 0";
     private const string AfterCredSsp = "CONNECTION_STATE_MCS_CREATE_REQUEST", Refused = "client authentication failure";
     private const string Ca = "CN=FastRemote experiment CA";
     private static readonly List<string> Rows = [];
@@ -55,12 +57,10 @@ internal static class Cases
                 Setting("CERT_F_USER"), Setting("CERT_F_PASSWORD"), "TARGET", Setting("CERT_F_LOG"), 4391);
         });
 
-        foreach (var target in targets)
-        {
-            Section($"1+2 {target.Name}", () => PassThrough(target));
-            Section($"3 {target.Name}", () => LevelOne(target, levelOne));
-            Section($"4 {target.Name}", () => Issued(target));
-        }
+        // The most important first, so that a run that is cut off has those.
+        foreach (var target in targets) Section($"1+2 {target.Name}", () => PassThrough(target));
+        foreach (var target in targets) Section($"3 {target.Name}", () => LevelOne(target, levelOne));
+        foreach (var target in targets) Section($"4 {target.Name}", () => Issued(target));
         Section("7", () => Container.Measure((name, result) =>
         {
             _bad |= result.Contains("NOT MEASURED", StringComparison.Ordinal);
@@ -160,15 +160,20 @@ internal static class Cases
                 }
                 var passedCredSsp = outcome.SignedIn || outcome.Server.StartsWith("passed CredSSP: yes", StringComparison.Ordinal)
                     || outcome.Server.Contains("4624", StringComparison.Ordinal);
-                var silent = seen.All(c => !c.IsPassed && c.ToProgram == 0 && c.FromProgram.All(r => r.Type != 23)) && !passedCredSsp
-                    && (target.Log is not null || outcome.Server == NoEvents);
+                var through = seen.Any(c => c.IsPassed || c.ToProgram != 0 || c.FromProgram.Any(r => r.Type == 23));
+                var quiet = outcome.Server == (target.Log is null ? NoEvents : Quiet);
                 var verdict = seen.Length == 0 ? "NOT MEASURED: nothing reached the relay"
-                    : outcome.Broken is { } why && matches ? $"NOT MEASURED: {why}"
-                    : matches && outcome.Warned ? "a warning, answered No"
-                    : matches ? passedCredSsp ? "signed in through the relay" : "did NOT sign in"
-                    : silent ? "cut before the certificate: nothing sent" : "SOMETHING GOT THROUGH";
-                _bad |= !verdict.StartsWith(matches ? "signed in" : "cut before", StringComparison.Ordinal);
-                Row(target.Name, "2", $"{level}", name, $"{verdict}; {Ending(outcome)}; {string.Join(" / ", parts)}");
+                    : matches ? outcome.Broken is { } why ? $"NOT MEASURED: {why}"
+                        : outcome.Warned ? "a warning, answered No"
+                        : passedCredSsp ? "signed in through the relay" : "did NOT sign in"
+                    : through ? "SOMETHING GOT THROUGH"
+                    // A cut for another reason says nothing about the record.
+                    : seen.Any(c => c.Cut != Gate.NotRecorded) ? $"NOT MEASURED: {string.Join(", ", seen.Select(c => c.Cut ?? "not cut").Distinct())}"
+                    : outcome.Server.StartsWith("NOT READ", StringComparison.Ordinal) ? $"NOT MEASURED: {outcome.Server}"
+                    : !quiet ? $"cut at the certificate, but not silent: {outcome.Server}"
+                    : "cut at the certificate: nothing reached the program";
+                _bad |= verdict != (matches ? "signed in through the relay" : "cut at the certificate: nothing reached the program");
+                Row(target.Name, "1+2", $"{level}", name, $"{verdict}; {Ending(outcome)}; {string.Join(" / ", parts)}");
             }
         }
     }
@@ -383,7 +388,8 @@ internal static class Cases
 
     private static void Save() => File.WriteAllText(Path.Combine(_results, "summary.md"), Table());
 
-    private static string Table() => "| item | server | integrity | case | result |\n|---|---|---|---|---|\n" + string.Join("\n", Rows) + "\n";
+    private static string Table() => "Not measured: a server that sends the recorded certificate without holding its key. The relay compares only what is shown; "
+        + "that the server holds the key is checked by the control's own TLS.\n\n| item | server | integrity | case | result |\n|---|---|---|---|---|\n" + string.Join("\n", Rows) + "\n";
 
     private static string Setting(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : throw new InvalidOperationException($"{name} is not set.");
 

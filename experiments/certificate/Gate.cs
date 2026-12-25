@@ -25,6 +25,7 @@ internal sealed class Gated
 /// </summary>
 internal sealed class Gate
 {
+    public const string NotRecorded = "the public key is not the recorded one";
     private readonly TcpListener _listener;
     private readonly IPEndPoint _server;
     private readonly bool _negotiates;
@@ -111,7 +112,7 @@ internal sealed class Gate
                 held.Write(chunk, 0, count);
             }
             gated.Cut = gated.Server.Cut ?? (gated.Server.PublicKeyHash is not { } shown ? "the server closed before its certificate"
-                : shown.AsSpan().SequenceEqual(record) ? null : "the public key is not the recorded one");
+                : shown.AsSpan().SequenceEqual(record) ? null : NotRecorded);
             if (gated.Cut is not null)
             {
                 // Nothing goes on. What the program still sends for a while is seen.

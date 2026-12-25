@@ -183,8 +183,8 @@ internal static class SelfTest
             ("an alert", Record(21, [2, 40]), "alert"),
             ("a long record", [22, 3, 3, 0xFF, 0xFF, 0], "length"),
             ("a long message", Record(22, [.. Hello(), 11, 0xFF, 0xFF, 0xFF]), "too long"),
-            ("no certificate in it", Record(22, [.. Hello(), .. Message(11, [0, 0, 3, 0, 0, 0])]), "cannot be read"),
-            ("a broken certificate", Record(22, [.. Hello(), .. Message(11, [0, 0, 7, 0, 0, 4, 1, 2, 3, 4])]), "cannot be read"),
+            ("no certificate in it", Record(22, [.. Hello(), .. Message(11, [0, 0, 3, 0, 0, 0])]), "a Certificate message that cannot be read"),
+            ("a broken certificate", Record(22, [.. Hello(), .. Message(11, [0, 0, 7, 0, 0, 4, 1, 2, 3, 4])]), "a certificate that cannot be read"),
             ("another message first", Record(22, Message(14, [])), "no ServerHello"),
         })
         {
@@ -256,7 +256,7 @@ internal static class SelfTest
             var seen = gate.Connections.Single();
             var data = seen.FromProgram.Count(r => r.Type == 23);
             expect($"gate, {(isRecorded ? "recorded key" : "another key")}",
-                isRecorded ? reached && inside == 10 && seen.IsPassed && data > 0 : !reached && inside == 0 && seen.ToProgram == 0 && data == 0 && seen.Cut?.Contains("recorded", StringComparison.Ordinal) == true,
+                isRecorded ? reached && inside == 10 && seen.IsPassed && data > 0 : !reached && inside == 0 && seen.ToProgram == 0 && data == 0 && seen.Cut == Gate.NotRecorded,
                 $"{seen.Offer}; {seen.Cut ?? "passed"}; {seen.ToProgram} bytes to the program, {data} data records from it");
         }
     }
