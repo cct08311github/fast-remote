@@ -5,6 +5,10 @@
 - 開發分支：`claude/project-thread-42tvvt`（PR #1，草稿）。所有工作往前提交，不改寫歷史，不另開遠端分支。
 - 使用者手上的版本：0.1.1（`3448fb9`，Windows build run 51583179795）。
 - 0.1.2 安全版已交付（`5b354be`）。進行中：1.0。
+- **還沒推送的分支，在這台 Mac 的工作樹裡（2026-12-25 13:50）：**
+  - `cert-1`（`artifacts/sandbox`，#24）：主程式先核對並記住憑證。單元測試通過，安全審查中。
+  - `data-2`（`artifacts/core`，#25）：清單改用新檔名與審查修正，進行中。
+  - 接手順序：先完成 `data-2`，再把 `cert-1` 接上（測試 `CertificateTests.KeptInTheSignedList` 直接用檔名 `hosts.json`，要改），然後做階段 1 的畫面。
 - 審查紀錄：[Gemini](../reviews/gemini-0.1.1.md)、[Fable](../reviews/fable-0.1.md)。
 
 ## 必守的規則
@@ -143,7 +147,7 @@
 | 容器內的本機連線 | 同一個容器內可以；容器內外之間、兩個容器之間都不行 |
 | 這台電腦信任的機構簽發的另一張憑證 | 仍出現警告；沒有記錄時也一樣，所以看不出記錄有沒有作用 |
 
-看表格時注意：Windows 伺服器的三列「signed in through the relay」是表格的錯誤，實際上在 TLS 1.3 就切斷了，沒有登入。實驗的自我測試在 Windows 上也失敗一次，原因未查。
+看表格時注意：Windows 伺服器的三列「signed in through the relay」是表格的錯誤，實際上在 TLS 1.3 就切斷了，沒有登入。實驗的自我測試在 Windows 上也失敗一項：測試自己的 TLS 恢復了先前的工作階段。
 
 結論：不做轉送，採用下面第一項的做法。
 
