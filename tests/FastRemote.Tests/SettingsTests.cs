@@ -25,10 +25,10 @@ public sealed class SettingsTests : IDisposable
     public void HasTheBuiltInDefaults()
     {
         var s = new Inventory().SettingsOf(Sample.Host("a", "a.test"));
-        Assert.Equal((true, ScreenMode.FollowWindow, true, 16, Sound.Off, WindowsKeys.ThisComputer, true),
+        Assert.Equal((false, ScreenMode.FollowWindow, false, 32, Sound.Here, WindowsKeys.ThisComputer, true),
             (s.AdminSession.Value, s.Screen.Value, s.SmartSizing.Value, s.ColorDepth.Value, s.Sound.Value, s.WindowsKeys.Value, s.Clipboard.Value));
         Assert.Equal(("", false, false, false), (s.Drives.Value, s.Printers.Value, s.SerialPorts.Value, s.SmartCards.Value));
-        Assert.Equal((false, false, false, false, true), (s.Wallpaper.Value, s.Themes.Value, s.DragContents.Value, s.MenuAnimation.Value, s.BitmapCache.Value));
+        Assert.Equal((true, true, true, true, true), (s.Wallpaper.Value, s.Themes.Value, s.DragContents.Value, s.MenuAnimation.Value, s.BitmapCache.Value));
         Assert.Equal((null, true, 14, "default"), (s.Scaling.Value, s.Reconnect.Value, s.FontSize.Value, s.ColorScheme.Value));
         Assert.Equal(Layer.BuiltIn, s.Sound.Layer);
     }

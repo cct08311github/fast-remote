@@ -103,16 +103,16 @@ internal sealed unsafe partial class RdpControl : IDisposable
             advanced.Set("RedirectSmartCards", settings.SmartCards);
             // Pictures of remote screens do not go to the disk.
             advanced.Set("BitmapPersistence", 0);
-            if (settings.SmartSizing is { } smart) advanced.Set("SmartSizing", smart);
-            if (settings.AdminSession is { } admin) advanced.Set("ConnectToAdministerServer", admin);
-            if (settings.PerformanceFlags is { } flags) advanced.Set("PerformanceFlags", flags);
+            // Only what differs from the control's own, so that a host with nothing set connects as it did before.
+            if (settings.SmartSizing == true) advanced.Set("SmartSizing", true);
+            if (settings.AdminSession == true) advanced.Set("ConnectToAdministerServer", true);
+            if (settings.PerformanceFlags is > 0 and var flags) advanced.Set("PerformanceFlags", flags);
         }
-        if (settings.Sound is not null || settings.WindowsKeys is not null)
+        if (settings.Sound is Sound.There or Sound.Off)
         {
-            // The numbers of both lists are those of the control.
+            // The numbers of this list are those of the control.
             using var secured = _client.GetObject("SecuredSettings2");
-            if (settings.Sound is { } sound) secured.Set("AudioRedirectionMode", (int)sound);
-            if (settings.WindowsKeys is { } keys) secured.Set("KeyboardHookMode", (int)keys);
+            secured.Set("AudioRedirectionMode", (int)settings.Sound.Value);
         }
         // Never without credentials: Windows would ask for them in a window of its own, which comes to the front while the
         // person types somewhere else.

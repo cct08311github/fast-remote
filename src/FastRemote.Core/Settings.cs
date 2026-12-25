@@ -27,8 +27,11 @@ public sealed record HostOptions
 {
     public const int SmallestSide = 200, LargestSide = 8192, SmallestFont = 6, LargestFont = 72;
 
-    /// <summary>The colors of a remote desktop when nothing says otherwise. A measurement may change it.</summary>
-    public const int DefaultColorDepth = 16;
+    /// <summary>
+    /// The colors of a remote desktop when nothing says otherwise: what 0.1.2 asked for. All built-in defaults connect as
+    /// that version did, until a measurement says that another value is better.
+    /// </summary>
+    public const int DefaultColorDepth = 32;
 
     // The one place where the values are. An option is a member of Option and a property here; what goes over all of them,
     // such as Over and Without, reads this and names none.
@@ -175,22 +178,22 @@ public sealed class Settings
         if (defaults is not null) _layers.Add((defaults, Layer.Defaults, null));
     }
 
-    public Setting<bool> AdminSession => Of(Option.AdminSession, true);
+    public Setting<bool> AdminSession => Of(Option.AdminSession, false);
     public Setting<ScreenMode> Screen => Of(Option.Screen, ScreenMode.FollowWindow);
     public Setting<ScreenSize> Size => Of(Option.Size, new ScreenSize(1920, 1080));
-    public Setting<bool> SmartSizing => Of(Option.SmartSizing, true);
+    public Setting<bool> SmartSizing => Of(Option.SmartSizing, false);
     public Setting<int> ColorDepth => Of(Option.ColorDepth, HostOptions.DefaultColorDepth);
-    public Setting<Sound> Sound => Of(Option.Sound, Core.Sound.Off);
+    public Setting<Sound> Sound => Of(Option.Sound, Core.Sound.Here);
     public Setting<WindowsKeys> WindowsKeys => Of(Option.WindowsKeys, Core.WindowsKeys.ThisComputer);
     public Setting<bool> Clipboard => Of(Option.Clipboard, true);
     public Setting<string> Drives => Of(Option.Drives, "");
     public Setting<bool> Printers => Of(Option.Printers, false);
     public Setting<bool> SerialPorts => Of(Option.SerialPorts, false);
     public Setting<bool> SmartCards => Of(Option.SmartCards, false);
-    public Setting<bool> Wallpaper => Of(Option.Wallpaper, false);
-    public Setting<bool> Themes => Of(Option.Themes, false);
-    public Setting<bool> DragContents => Of(Option.DragContents, false);
-    public Setting<bool> MenuAnimation => Of(Option.MenuAnimation, false);
+    public Setting<bool> Wallpaper => Of(Option.Wallpaper, true);
+    public Setting<bool> Themes => Of(Option.Themes, true);
+    public Setting<bool> DragContents => Of(Option.DragContents, true);
+    public Setting<bool> MenuAnimation => Of(Option.MenuAnimation, true);
     public Setting<bool> BitmapCache => Of(Option.BitmapCache, true);
     public Setting<int?> Scaling => Of(Option.Scaling, 0) is var s ? new(s.Value == 0 ? null : s.Value, s.Layer, s.Group) : default;
     public Setting<bool> Reconnect => Of(Option.Reconnect, true);

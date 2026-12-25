@@ -39,7 +39,7 @@ internal sealed class OptionsWindow : SmallWindow
         var size = default(Control);
         Add(Option.Screen, "遠端畫面大小", s => s.Screen, (o, v) => o with { Screen = v }, [ScreenMode.FollowWindow, ScreenMode.Fixed],
             v => v == ScreenMode.Fixed ? "固定大小" : "跟著視窗調整", changed: v => size!.IsEnabled = v == ScreenMode.Fixed);
-        size = Add(Option.Size, "固定大小", s => s.Size, (o, v) => o with { Size = v },
+        size = Add(Option.Size, "固定的寬 × 高", s => s.Size, (o, v) => o with { Size = v },
             [new(1280, 720), new(1366, 768), new(1600, 900), new(1920, 1080), new(2560, 1440), new(3840, 2160)], v => $"{v.Width} × {v.Height}");
         size.IsEnabled = Current(Option.Screen, s => s.Screen).Value == ScreenMode.Fixed;
         Add(Option.Scaling, "文字與圖示大小", s => s.Scaling is var x ? new Setting<int>(x.Value ?? 0, x.Layer, x.Group) : default, (o, v) => o with { Scaling = v },
@@ -48,13 +48,9 @@ internal sealed class OptionsWindow : SmallWindow
             v => v switch { 16 => "16 位元，較省頻寬", 32 => "32 位元，顏色最完整", _ => $"{v} 位元" });
         Add(Option.SmartSizing, "放不下時縮小畫面", s => s.SmartSizing, (o, v) => o with { SmartSizing = v }, both, OnOff);
 
-        Section("聲音與鍵盤");
+        Section("聲音");
         Add(Option.Sound, "遠端的聲音", s => s.Sound, (o, v) => o with { Sound = v }, [Sound.Here, Sound.There, Sound.Off],
             v => v switch { Sound.Here => "在這台電腦播放", Sound.There => "在遠端電腦播放", _ => "不播放" });
-        // There is no full screen yet, so that choice is only shown where a list says it already.
-        Add(Option.WindowsKeys, "Windows 組合鍵", s => s.WindowsKeys, (o, v) => o with { WindowsKeys = v }, [WindowsKeys.ThisComputer, WindowsKeys.RemoteComputer],
-            v => v switch { WindowsKeys.ThisComputer => "留在這台電腦", WindowsKeys.RemoteComputer => "送到遠端電腦", _ => "只有全螢幕時送到遠端" },
-            "Alt+Tab、Windows 鍵這類按鍵要給哪一台電腦。");
 
         Section("分享本機資源", "哪裡都沒有設定時，只分享剪貼簿。只分享給您信任的主機。");
         Add(Option.Clipboard, "剪貼簿", s => s.Clipboard, (o, v) => o with { Clipboard = v }, both, OnOff, "遠端電腦可以讀到您在這台電腦複製的內容，也能放內容進來。");
@@ -69,7 +65,7 @@ internal sealed class OptionsWindow : SmallWindow
         Add(Option.MenuAnimation, "選單動畫", s => s.MenuAnimation, (o, v) => o with { MenuAnimation = v }, both, OnOff);
 
         Section("進階");
-        Add(Option.AdminSession, "管理工作階段", s => s.AdminSession, (o, v) => o with { AdminSession = v }, both, OnOff, "連到伺服器上管理用的工作階段，用於伺服器維護。");
+        Add(Option.AdminSession, "管理工作階段", s => s.AdminSession, (o, v) => o with { AdminSession = v }, both, OnOff, "用於伺服器維護；在遠端桌面工作階段主機上，時區與隨插即用裝置轉向等功能會停用。");
 
         var name = host?.Name ?? group?.Name ?? "";
         var top = Look.Column(4, new TextBlock { Text = $"{name} 的連線設定", FontSize = 16, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },

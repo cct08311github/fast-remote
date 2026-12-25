@@ -25,15 +25,29 @@ public sealed class WireSettingsTests
     }
 
     [Fact]
-    public void WithNothingSetOnlyTheClipboardIsShared()
+    public void WithNothingSetTheConnectionIsThatOf012()
     {
         var wire = Through(Wire(null));
         Assert.Equal((true, false, false, false), (wire.Clipboard, wire.Printers, wire.SerialPorts, wire.SmartCards));
-        Assert.Equal((Sound.Off, WindowsKeys.ThisComputer, 16, true, true, 15, 0),
-            (wire.Sound!.Value, wire.WindowsKeys!.Value, wire.ColorDepth!.Value, wire.AdminSession!.Value, wire.SmartSizing!.Value, wire.PerformanceFlags!.Value, wire.Scaling!.Value));
+        Assert.Equal((Sound.Here, 32, false, false, 0, 0),
+            (wire.Sound!.Value, wire.ColorDepth!.Value, wire.AdminSession!.Value, wire.SmartSizing!.Value, wire.PerformanceFlags!.Value, wire.Scaling!.Value));
         Assert.Equal((null, null), (wire.FixedWidth, wire.FixedHeight));
         Assert.Null(wire.Refusal());
+        Assert.Equal("", new Inventory().SettingsInside(null, null).Drives.Value);
     }
+
+    public static TheoryData<HostOptions> NotAsIn012 => new()
+    {
+        new HostOptions() { AdminSession = true }, new HostOptions() { ColorDepth = 16 }, new HostOptions() { Sound = Sound.Off }, new HostOptions() { SmartSizing = true },
+        new HostOptions() { Wallpaper = false }, new HostOptions() { Themes = false }, new HostOptions() { DragContents = false }, new HostOptions() { MenuAnimation = false },
+        new HostOptions() { Screen = ScreenMode.Fixed }, new HostOptions() { Scaling = 150 }, new HostOptions() { Clipboard = false }, new HostOptions() { Printers = true },
+        new HostOptions() { SerialPorts = true }, new HostOptions() { SmartCards = true },
+    };
+
+    // The reverse check: each of these is seen on the wire.
+    [Theory]
+    [MemberData(nameof(NotAsIn012))]
+    public void WhatIsSetIsNotAsIn012(HostOptions own) => Assert.NotEqual(Wire(null), Wire(own));
 
     // Also the values that are the default of their type, which are left out of the line.
     [Fact]
@@ -41,7 +55,7 @@ public sealed class WireSettingsTests
     {
         var sent = Wire(new()
         {
-            Clipboard = false, Printers = true, SerialPorts = true, SmartCards = true, Sound = Sound.Here, WindowsKeys = WindowsKeys.RemoteComputer,
+            Clipboard = false, Printers = true, SerialPorts = true, SmartCards = true, Sound = Sound.Here,
             ColorDepth = 32, AdminSession = false, SmartSizing = false, Wallpaper = true, Themes = true, DragContents = true, MenuAnimation = true,
             Screen = ScreenMode.Fixed, Size = new(1600, 900), Scaling = 150,
         });
@@ -59,7 +73,7 @@ public sealed class WireSettingsTests
     public void WhatCanBeIsTaken(int width, int height)
     {
         foreach (var depth in new[] { 16, 24, 32 })
-            Assert.Null((Plain with { FixedWidth = width, FixedHeight = height, ColorDepth = depth, Scaling = 500, Sound = Sound.Off, WindowsKeys = WindowsKeys.FullScreenOnly, PerformanceFlags = 15, Port = 65535 }).Refusal());
+            Assert.Null((Plain with { FixedWidth = width, FixedHeight = height, ColorDepth = depth, Scaling = 500, Sound = Sound.Off, PerformanceFlags = 15, Port = 65535 }).Refusal());
         Assert.Null(Plain.Refusal());
     }
 
@@ -70,7 +84,6 @@ public sealed class WireSettingsTests
         { "Port", Plain with { Port = 65536 } },
         { "Sound", Plain with { Sound = (Sound)3 } },
         { "Sound", Plain with { Sound = (Sound)(-1) } },
-        { "WindowsKeys", Plain with { WindowsKeys = (WindowsKeys)3 } },
         { "ColorDepth", Plain with { ColorDepth = 8 } },
         { "ColorDepth", Plain with { ColorDepth = 0 } },
         { "PerformanceFlags", Plain with { PerformanceFlags = 16 } },
@@ -97,7 +110,6 @@ public sealed class WireSettingsTests
     public void TheNumbersAreThoseOfTheControl()
     {
         Assert.Equal((0, 1, 2), ((int)Sound.Here, (int)Sound.There, (int)Sound.Off));
-        Assert.Equal((0, 1, 2), ((int)WindowsKeys.ThisComputer, (int)WindowsKeys.RemoteComputer, (int)WindowsKeys.FullScreenOnly));
     }
 
     [Fact]

@@ -39,7 +39,6 @@ public sealed record ConnectionSettings
     public bool SmartCards { get; init; }
     // What follows is left as the control has it, or as this program always had it, when nothing is said.
     public Sound? Sound { get; init; }
-    public WindowsKeys? WindowsKeys { get; init; }
     public int? ColorDepth { get; init; }
     public bool? AdminSession { get; init; }
     public bool? SmartSizing { get; init; }
@@ -63,7 +62,8 @@ public sealed record ConnectionSettings
 
     /// <summary>
     /// With what counts for the host. Drives are not handed over: the control takes them one by one in a way that is not
-    /// built yet, and it must never be told to share all of them.
+    /// built yet, and it must never be told to share all of them. Nor are the Windows key combinations: nobody has shown on
+    /// Windows that the protection of the keyboard still holds when the control sends them to the remote computer.
     /// </summary>
     public ConnectionSettings With(Settings settings)
     {
@@ -73,7 +73,7 @@ public sealed record ConnectionSettings
         return this with
         {
             Clipboard = settings.Clipboard.Value, Printers = settings.Printers.Value, SerialPorts = settings.SerialPorts.Value, SmartCards = settings.SmartCards.Value,
-            Sound = settings.Sound.Value, WindowsKeys = settings.WindowsKeys.Value, ColorDepth = settings.ColorDepth.Value, AdminSession = settings.AdminSession.Value,
+            Sound = settings.Sound.Value, ColorDepth = settings.ColorDepth.Value, AdminSession = settings.AdminSession.Value,
             SmartSizing = settings.SmartSizing.Value, PerformanceFlags = (int)without, FixedWidth = fixedSize?.Width, FixedHeight = fixedSize?.Height, Scaling = settings.Scaling.Value ?? 0,
         };
     }
@@ -87,7 +87,6 @@ public sealed record ConnectionSettings
         if (string.IsNullOrEmpty(Host)) return nameof(Host);
         if (Port is < 1 or > 65535) return nameof(Port);
         if (Sound is { } sound && !Enum.IsDefined(sound)) return nameof(Sound);
-        if (WindowsKeys is { } keys && !Enum.IsDefined(keys)) return nameof(WindowsKeys);
         if (ColorDepth is not (null or 16 or 24 or 32)) return nameof(ColorDepth);
         if (PerformanceFlags is { } flags && (flags & ~0xF) != 0) return nameof(PerformanceFlags);
         if (FixedWidth is null != FixedHeight is null || FixedWidth is { } width && !isSide(width)) return nameof(FixedWidth);
