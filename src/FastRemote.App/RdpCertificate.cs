@@ -72,7 +72,9 @@ internal sealed partial class RdpTab
                 return false;
             }
         }
-        _certificate = found.Fingerprint;
+        // Only a certificate that the person accepted is written for the control. With a valid chain and no record it
+        // makes its own check.
+        _certificate = found.MayGo && recorded is null ? null : found.Fingerprint;
         Set(TabState.Connecting, "連線中");
         return true;
     }
