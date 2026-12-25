@@ -11,7 +11,7 @@ namespace FastRemote.Rdp;
 /// </summary>
 public static unsafe class SessionHost
 {
-    private const nint ResizeTimer = 1, SignInTimer = 2;
+    private const nint ResizeTimer = 1, SignInTimer = 2, CoverTimer = 3;
     private const uint ResizeDelay = 250, AgainDelay = 1000;
 
     private static readonly ConcurrentQueue<SessionCommand> Commands = new();
@@ -20,7 +20,9 @@ public static unsafe class SessionHost
     private static readonly DateTime Started = StartOfProcess();
     private static StreamWriter _reports = StreamWriter.Null;
     private static bool _forTests;
-    private static nint _window, _dialogs, _prompt, _imeLike, _cling, _clingNext, _unfocused;
+    private static nint _window, _dialogs, _prompt, _imeLike, _cling, _clingNext, _unfocused, _cover;
+    private static SessionCommand? _covers;
+    private static int _coverClicks;
     private static bool _staysActive;
     private static int _keys;
     private static bool _promptRegistered;
@@ -158,7 +160,16 @@ public static unsafe class SessionHost
             // One that is active and gives the focus to no window, so that the keys come to it as system keys. The second
             // one also makes itself active again when it no longer is.
             case "unfocus-prompt" or "cling-active" when _forTests && _prompt == 0: Unfocus(command.Do == "cling-active"); break;
-            case "count-keys" when _forTests: Report("prompt keys", _keys); break;
+            case "count-keys" when _forTests: Report("prompt keys", _keys, _coverClicks); break;
+            // A window that is not a prompt to answer, over a place where the person clicks. It takes the keyboard when it
+            // is clicked. The scale says which: 1 can hardly be seen and stands there, 2 is the same and follows the
+            // pointer, 3 can be seen, stands next to the place and jumps under the pointer once that is there.
+            case "cover" when _forTests && _cover == 0: ShowCover(command); break;
+            case "close-cover" when _forTests && _cover != 0:
+                Win32.KillTimer(_window, CoverTimer);
+                Win32.DestroyWindow(_cover);
+                (_cover, _coverClicks) = (0, 0);
+                break;
             // A window like the list of characters of an input method, which is not a prompt.
             case "ime-window" when _forTests && _imeLike == 0: ShowImeLike(); break;
             case "close-ime-window" when _forTests && _imeLike != 0: Win32.DestroyWindow(_imeLike); _imeLike = 0; break;
@@ -272,6 +283,31 @@ public static unsafe class SessionHost
         Report("ime window", _imeLike != 0 ? 1 : 0);
     }
 
+    private static void ShowCover(SessionCommand command)
+    {
+        const uint popup = 0x80000000, topmost = 0x8, layered = 0x80000, alpha = 2;
+        var isPlain = command.Scale == 3;
+        RegisterPrompt();
+        fixed (char* name = "FastRemote.Prompt", title = "FastRemote test 3")
+            _cover = Win32.CreateWindowEx(topmost | (isPlain ? 0 : layered), name, title, popup,
+                command.X, command.Y + (isPlain ? command.Height : 0), command.Width, command.Height, 0, 0, 0, 0);
+        if (!isPlain) Win32.SetLayeredWindowAttributes(_cover, 0, 1, alpha);
+        // Shown without taking the keyboard.
+        Win32.ShowWindow(_cover, 4);
+        _covers = command;
+        if (command.Scale != 1) Win32.SetTimer(_window, CoverTimer, 10, 0);
+        Report("prompt shown", command.X, command.Y, ((long)_cover).ToString());
+    }
+
+    private static void MoveCover()
+    {
+        const uint noSize = 0x1, noOrder = 0x4, noActivate = 0x10;
+        var at = stackalloc int[2];
+        if (_covers is not { } command || Win32.GetCursorPos(at) == 0) return;
+        if (command.Scale == 3 && (at[0] < command.X || at[0] >= command.X + command.Width || at[1] < command.Y || at[1] >= command.Y + command.Height)) return;
+        Win32.SetWindowPos(_cover, 0, at[0] - command.Width / 2, at[1] - command.Height / 2, 0, 0, noSize | noOrder | noActivate);
+    }
+
     private static void ClosePrompt(string kind)
     {
         var window = _prompt;
@@ -284,7 +320,13 @@ public static unsafe class SessionHost
     [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
     private static nint PromptProcedure(nint window, uint message, nint w, nint l)
     {
-        const uint command = 0x111, killFocus = 0x8, setFocus = 0x7, activate = 0x6;
+        const uint command = 0x111, killFocus = 0x8, setFocus = 0x7, activate = 0x6, buttonDown = 0x201;
+        if (message == buttonDown && window == _cover)
+        {
+            _coverClicks++;
+            Win32.SetForegroundWindow(window);
+            Win32.SetFocus(window);
+        }
         if (message == killFocus && window == _cling) Win32.SetFocus(_clingNext != 0 ? _clingNext : window);
         if (message == killFocus && window == _clingNext) Win32.SetFocus(_cling);
         if (window == _unfocused && window != 0 && message is (setFocus or activate))
@@ -428,6 +470,9 @@ public static unsafe class SessionHost
                 case Win32.WM_TIMER when w == SignInTimer:
                     Win32.KillTimer(window, SignInTimer);
                     SignedIn();
+                    return 0;
+                case Win32.WM_TIMER when w == CoverTimer:
+                    MoveCover();
                     return 0;
                 case Win32.WM_SETFOCUS when _control is not null:
                     Win32.SetFocus(_control.Window);

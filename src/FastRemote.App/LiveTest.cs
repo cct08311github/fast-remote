@@ -326,8 +326,50 @@ internal static partial class LiveTest
             // Active, and no window has the focus: Windows sends the keys to the active window then.
             await DoesNotKeep("unfocus-prompt", "is active without the focus");
             await DoesNotKeep("cling-active", "is active without the focus and makes itself active again");
+
+            // The person clicks the terminal, and what they hit is a window of a connection that they cannot have meant.
+            grabber = await Greedy(isBehind: true);
+            await Covers(1, "a window that can hardly be seen");
+            await Covers(2, "one that can hardly be seen and follows the pointer");
+            await Covers(3, "one that jumps under the pointer");
+            window.Close(grabber);
             silent.Stop();
             window.Select(remote);
+
+            async Task Covers(int kind, string what)
+            {
+                const int width = 240, height = 120;
+                var at = terminal.View!.PointToScreen(new Point(terminal.View.Bounds.Width / 2, terminal.View.Bounds.Height / 3));
+                var isFree = Native.RootAt(at.X, at.Y) == frame;
+                // Away from the place, where it still is from the click before.
+                Native.SetCursorPos(5, 5);
+                Keyboard.Trace = [];
+                var before = await Keys();
+                var (old, takenBack) = (grabber.TestPrompt, Keyboard.TakenBack);
+                grabber.Send(new SessionCommand("cover") { X = at.X - width / 2, Y = at.Y - height / 2, Width = width, Height = height, Scale = kind });
+                await Until(5, () => grabber.TestPrompt != old && grabber.TestPrompt is { Kind: "prompt shown" }, "", required: false);
+                var cover = grabber.TestPrompt is { Kind: "prompt shown", Text: { } text } ? (nint)long.Parse(text) : 0;
+                // Long enough for a real prompt.
+                await Task.Delay(800);
+                var why = Keyboard.WhyHidden(cover);
+                await Stage($"click {at.X} {at.Y}");
+                var (had, clock) = (0L, Stopwatch.StartNew());
+                for (; clock.ElapsedMilliseconds < 1000; await Task.Delay(10))
+                    if (Keyboard.Owner() == grabber.ProcessId) had = clock.ElapsedMilliseconds;
+                var after = await Keys();
+                var clicks = grabber.TestPrompt is { Kind: "prompt keys" } told ? told.Extended : 0;
+                await Stage("type");
+                var typed = await Keys();
+                var isWithout = Keyboard.Owner() != grabber.ProcessId;
+                Console.WriteLine($"fact a click that lands on {what} of a connection: the place was {(isFree ? "free" : "NOT free")} before, it counts as {why ?? "plainly visible"}, it got {clicks} clicks, "
+                    + $"the keyboard was taken back {Keyboard.TakenBack - takenBack} times and last with it {had} ms after the click, keys it got before {before?.ToString() ?? "-"}, after the click {after?.ToString() ?? "-"}, after a real key {typed?.ToString() ?? "-"}, then the keyboard is {(isWithout ? "not with it" : "WITH it")}, {grabber.State}");
+                var good = isFree && cover != 0 && why is null == (kind == 3) && clicks > 0 && had < 500 && before is not null && typed == before && isWithout && grabber.State != TabState.Ended;
+                if (!good) foreach (var line in Keyboard.Trace ?? []) Console.WriteLine($"fact trace {line}");
+                Require(good, $"A click on {what} gives a connection the keyboard.");
+                grabber.Send(new SessionCommand("close-cover"));
+                await Until(3, () => !Native.IsShown(cover), "The window over the terminal does not close.");
+                Keyboard.Trace = null;
+            }
 
             async Task DoesNotKeep(string command, string what)
             {
@@ -826,7 +868,7 @@ internal static partial class LiveTest
             await Task.Delay(500);
             var owner = Native.GetWindow(prompt, 4);
             var isOwn = owner != 0 && owner != frame && Native.ProcessNumber(owner) == (uint)tab.ProcessId;
-            Console.WriteLine($"fact {about}: class {Native.ClassOf(prompt)}, title \"{Native.TextOf(prompt)}\", owner {(owner == 0 ? "none" : owner == frame ? "the main window" : $"{Native.ClassOf(owner)} of {Native.ProcessNumber(owner)}")}, "
+            Console.WriteLine($"fact {about}: class {Native.ClassOf(prompt)}, {Keyboard.WhyHidden(prompt) ?? "plainly visible"}, title \"{Native.TextOf(prompt)}\", owner {(owner == 0 ? "none" : owner == frame ? "the main window" : $"{Native.ClassOf(owner)} of {Native.ProcessNumber(owner)}")}, "
                 + $"main window {(Native.IsWindowEnabled(frame) != 0 ? "enabled" : "disabled")}, in front {Native.ClassOf(Native.GetForegroundWindow())} of {Native.ProcessNumber(Native.GetForegroundWindow())} (connection {tab.ProcessId}, main {Environment.ProcessId}), "
                 + $"parts: {string.Join(", ", Native.Inside(prompt).Select(w => $"{Native.ClassOf(w)} \"{Native.ReadText(w)}\""))}");
             Require(isOwn && Native.IsWindowEnabled(frame) != 0, $"The {about} does not belong to its connection process alone.");

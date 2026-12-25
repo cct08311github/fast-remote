@@ -47,6 +47,8 @@ internal static unsafe partial class Win32
     [LibraryImport("user32", EntryPoint = "PostMessageW")] public static partial int PostMessage(nint window, uint message, nint w, nint l);
     [LibraryImport("user32")] public static partial void PostQuitMessage(int code);
     [LibraryImport("user32")] public static partial int SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+    [LibraryImport("user32")] public static partial int SetLayeredWindowAttributes(nint window, uint key, byte alpha, uint flags);
+    [LibraryImport("user32")] public static partial int GetCursorPos(int* point);
     [LibraryImport("user32")] public static partial int ShowWindow(nint window, int how);
     [LibraryImport("user32", SetLastError = true)] public static partial nint SetFocus(nint window);
     [LibraryImport("user32")] public static partial nint SetActiveWindow(nint window);
