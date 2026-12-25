@@ -45,7 +45,11 @@ internal static unsafe partial class Keyboard
     // front of. By process, because one can use another window each time.
     private static int _promptOwner, _refused, _pushed;
     private static readonly PromptClicks Clicks = new();
+    // The prompts that can be plainly seen, see PromptRule.Hidden, and where they are. Only these can be clicked, and only
+    // these are kept above the main window. And whether a connection shows a window that is none of them.
     private static readonly List<nint> Visible = [];
+    private static readonly List<SeenPrompt> Places = [];
+    private static bool _hasHidden;
     private static long _raiseUntil, _pushedAt;
     private static readonly KeyboardRule Rule = new();
     // Whether the person clicked into the picture of the connection, which then has the keyboard without being given it.
@@ -335,7 +339,7 @@ internal static unsafe partial class Keyboard
             if (IsWindowVisible(window) == 0) continue;
             var owner = ProcessOf(window);
             if (asking.Contains(owner)) return true;
-            if (owner == process && PromptRule.IsPrompt((nuint)GetClassLongPtrW(window, ClassStyle), new string(name, 0, GetClassNameW(window, name, 100)), hasKeyboard: false)) return true;
+            if (owner == process && PromptRule.IsPrompt((nuint)GetClassLongPtrW(window, ClassStyle), new string(name, 0, GetClassNameW(window, name, 100)), hasKeyboard: false) && WhyHidden(window) is null) return true;
         }
         return false;
     }
@@ -488,14 +492,24 @@ internal static unsafe partial class Keyboard
         foreach (var key in (ReadOnlySpan<int>)[TabKey, LetterK]) Shortcuts.Look(key, IsDown(key), control, IsDown(ShiftKey), Environment.TickCount64);
         // Before the buttons are read: what is in this list was there before any press that the next look finds.
         Collect();
+        var now = Environment.TickCount64;
+        Clicks.Saw(Places, now);
+        // One that was clicked and cannot be plainly seen any more: the person does not know that it has the keyboard.
+        if (Clicks.Answering is not 0 and var chosen && IsWindowVisible(chosen) != 0 && !Visible.Contains(chosen))
+        {
+            Note($"the prompt that was clicked is hidden: {WhyHidden(chosen)}");
+            Clicks.Closed(chosen);
+        }
         // Before the buttons: a press that brought a window to the front is then among what they say.
         var inFront = GetForegroundWindow();
         // Read at every look, so that a press from long ago is not counted later.
         int left = GetAsyncKeyState(1), right = GetAsyncKeyState(2);
         var (down, pressed) = ((left | right) < 0, ((left | right) & 1) != 0);
-        var now = Environment.TickCount64;
-        var pressedOn = Clicks.Buttons(down, pressed, down || pressed || Visible.Count > 0 ? UnderPointer() : 0, now);
-        Clicks.Saw(Visible);
+        // These are the buttons of the mouse itself, whichever the person has chosen to click with.
+        const int isSwapped = 23;
+        var mainButton = GetSystemMetrics(isSwapped) != 0 ? right : left;
+        var pressedOn = Clicks.Buttons(down, pressed, mainButton < 0, (mainButton & 1) != 0, down || pressed || Visible.Count > 0 ? UnderPointer() : 0, now);
+        if (Clicks.TakeEarly() is not 0 and var early && Watchdog.Find(ProcessOf(early)) is { } its) Grabs.Pressed(its, now);
         var main = (Application.Current as FastRemoteApp)?.Window;
         var shell = main?.TryGetPlatformHandle()?.Handle ?? 0;
         var box = main?.SearchBox is { IsVisible: true } shown ? shown : null;
@@ -525,7 +539,7 @@ internal static unsafe partial class Keyboard
         }
         // Prompts of Windows appear while a connection signs in, and one that was not clicked must not have the keyboard long.
         // Often while the search is open or the keyboard is held, so that the pointer is read close to where a press was.
-        var isBusy = control || Shortcuts.IsWaitingForRelease || isFresh || _isStuck || hasPrompt || box is not null || Rule.IsHeld || _hadPrompt && _connection is null || _prompt != 0 && Clicks.Answering != _prompt || main?.Tabs.Any(t => t is RdpTab { ProcessId: not 0 } tab && (tab.State == TabState.Connecting || tab.IsAsking)) == true;
+        var isBusy = control || Shortcuts.IsWaitingForRelease || isFresh || _isStuck || hasPrompt || _hasHidden || _refused != 0 || box is not null || Rule.IsHeld || _hadPrompt && _connection is null || _prompt != 0 && Clicks.Answering != _prompt || main?.Tabs.Any(t => t is RdpTab { ProcessId: not 0 } tab && (tab.State == TabState.Connecting || tab.IsAsking)) == true;
         LookEvery(isBusy ? Often : Rarely);
 
         var wasSearching = box is not null;
@@ -609,7 +623,8 @@ internal static unsafe partial class Keyboard
             }
             return;
         }
-        if (isPrompt) (_prompt, _promptOwner) = (root, owner);
+        // One that cannot be plainly seen has no part in anything but losing the keyboard.
+        if (isPrompt && Visible.Contains(root)) (_prompt, _promptOwner) = (root, owner);
         if (isPrompt)
         {
             var step = PromptRule.Next(Clicks.Answering == root, _refused == owner);
@@ -617,7 +632,7 @@ internal static unsafe partial class Keyboard
             {
                 _refused = 0;
                 // It has the keyboard rightly. Another prompt of the same process that takes it from this one does not.
-                if (Watchdog.Find(owner) is { } its) Grabs.Given(its);
+                if (Watchdog.Find(owner) is { } answering) Grabs.Given(answering);
                 Grabs.NowWith(null);
                 return;
             }
@@ -645,7 +660,7 @@ internal static unsafe partial class Keyboard
         }
         // Taking the keyboard back brings the main window forward. The prompt stays where it can be seen and clicked. Not
         // over another program, and a search or a question of this program stays above it, see Raise.
-        if (_prompt != 0 && Clicks.Answering != _prompt && Environment.TickCount64 < _raiseUntil && shell != 0 && IsIconic(shell) == 0 && IsOursInFront()) Raise(_prompt, shell);
+        if (Visible.Contains(_prompt) && Clicks.Answering != _prompt && Environment.TickCount64 < _raiseUntil && shell != 0 && IsIconic(shell) == 0 && IsOursInFront()) Raise(_prompt, shell);
         if (isPrompt) return;
         // A prompt of a connection does not belong to the main window, so nothing else keeps it above that one. Raised
         // without giving it the keyboard. Only while the person is at the main window itself: it must not come up over what
@@ -809,10 +824,12 @@ internal static unsafe partial class Keyboard
         if (Rule.IsHeld) main?.KeepToFrame();
     }
 
-    /// <summary>The prompts that are visible now.</summary>
+    /// <summary>The prompts that can be seen now.</summary>
     private static void Collect()
     {
         Visible.Clear();
+        Places.Clear();
+        _hasHidden = false;
         _focusRoot = RootOf(WindowWithKeyboard());
         if (Watchdog.HasAny) EnumWindows(&Add, 0);
     }
@@ -827,10 +844,51 @@ internal static unsafe partial class Keyboard
         {
             var name = stackalloc char[64];
             var length = GetClassNameW(window, name, 64);
-            if (PromptRule.IsPrompt((nuint)GetClassLongPtrW(window, ClassStyle), new string(name, 0, length), window == _focusRoot)) Visible.Add(window);
+            if (PromptRule.IsPrompt((nuint)GetClassLongPtrW(window, ClassStyle), new string(name, 0, length), window == _focusRoot))
+            {
+                if (WhyHidden(window) is not null) _hasHidden = true;
+                else
+                {
+                    Visible.Add(window);
+                    Places.Add(new(window, area[0], area[1], area[2], area[3], Under(window, area)));
+                }
+            }
         }
         return 1;
     }
+
+    /// <summary>How many windows of this program lie over a part of this one.</summary>
+    private static int Under(nint window, int* area)
+    {
+        var its = stackalloc int[4];
+        var count = 0;
+        for (var above = GetWindow(window, Above); above != 0; above = GetWindow(above, Above))
+            if (IsWindowVisible(above) != 0 && ProcessOf(above) == Environment.ProcessId && IsIconic(above) == 0 && GetWindowRect(above, its) != 0
+                && its[0] < area[2] && its[2] > area[0] && its[1] < area[3] && its[3] > area[1]) count++;
+        return count;
+    }
+
+    /// <summary>Why the person may not see this window as a prompt, or null, see <see cref="PromptRule.Hidden"/>.</summary>
+    public static string? WhyHidden(nint window)
+    {
+        const uint cloaked = 14;
+        var area = stackalloc int[4];
+        if (GetWindowRect(window, area) == 0) return "gone";
+        var (width, height) = (area[2] - area[0], area[3] - area[1]);
+        uint key, flags;
+        byte alpha;
+        (byte, uint)? layer = GetLayeredWindowAttributes(window, &key, &alpha, &flags) != 0 ? (alpha, flags) : null;
+        if (_region == 0) _region = CreateRectRgn(0, 0, 0, 0);
+        var region = GetWindowRgn(window, _region);
+        var box = stackalloc int[4];
+        var isWhole = region != 0 && GetRgnBox(_region, box) != 0 && box[0] <= 0 && box[1] <= 0 && box[2] >= width && box[3] >= height;
+        var why = 0;
+        var isCloaked = DwmGetWindowAttribute(window, cloaked, &why, sizeof(int)) == 0 && why != 0;
+        return PromptRule.Hidden(new(width, height, GetWindowLongPtrW(window, ExtendedStyle), layer, region, isWhole, isCloaked));
+    }
+
+    // Used again each time, for a copy of the region of a window.
+    private static nint _region;
 
     /// <summary>The tab in front, when the pointer is over the picture of its connection.</summary>
     private static Tab? PictureUnderPointer(MainWindow? main)
@@ -895,6 +953,12 @@ internal static unsafe partial class Keyboard
     [LibraryImport("user32")] private static partial int SetForegroundWindow(nint window);
     [LibraryImport("user32")] private static partial nint GetForegroundWindow();
     [LibraryImport("user32")] private static partial int SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+    [LibraryImport("user32")] private static partial int GetSystemMetrics(int index);
+    [LibraryImport("user32")] private static partial int GetLayeredWindowAttributes(nint window, uint* key, byte* alpha, uint* flags);
+    [LibraryImport("user32")] private static partial int GetWindowRgn(nint window, nint region);
+    [LibraryImport("gdi32")] private static partial nint CreateRectRgn(int left, int top, int right, int bottom);
+    [LibraryImport("gdi32")] private static partial int GetRgnBox(nint region, int* box);
+    [LibraryImport("dwmapi")] private static partial int DwmGetWindowAttribute(nint window, uint which, int* value, uint size);
     [LibraryImport("user32")] private static partial int GetCursorPos(Point* point);
     [LibraryImport("user32")] private static partial nint WindowFromPoint(Point point);
 }

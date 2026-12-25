@@ -340,10 +340,10 @@ public sealed class KeyboardTests
     public void ASecondPromptDoesNotEndTheAnswerToTheFirst(bool isPrompt, bool stays)
     {
         var clicks = new PromptClicks();
-        clicks.Saw([Prompt]);
-        // The pointer is on it already.
-        clicks.Buttons(false, false, Prompt, 0);
-        clicks.Buttons(true, true, Prompt, 0);
+        // It stands there for long enough, and the pointer is on it already.
+        foreach (var now in new[] { -PromptClicks.Stands, 0, 0 }) clicks.Saw([new(Prompt, 0, 0, 400, 200, 0)], now);
+        clicks.Buttons(false, false, false, false, Prompt, 0);
+        clicks.Buttons(true, true, true, true, Prompt, 0);
         Assert.Equal(Prompt, clicks.TakeClick(0));
         clicks.Focus(Prompt, 10);
         clicks.Focus(Program, 20, isPrompt);

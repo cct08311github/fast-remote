@@ -48,6 +48,12 @@ public sealed class GrabRule<T> where T : class
     /// <summary>The most that the time between two looks counts for holding on, in milliseconds.</summary>
     public const int MostOfALook = 100;
 
+    /// <summary>
+    /// So long after a press of the person on a prompt, that does not choose it, it is not counted that the prompt has the
+    /// keyboard. In milliseconds, and only once in <see cref="Span"/>.
+    /// </summary>
+    public const int Excused = 1000;
+
     private sealed class Grabs
     {
         public readonly Queue<long> Times = [];
@@ -57,6 +63,7 @@ public sealed class GrabRule<T> where T : class
         public long CountedAt;
         // How long it was seen to hold on since the last count, and when it was last seen.
         public long Held, SeenAt;
+        public long? PressedAt;
     }
 
     private readonly Dictionary<T, Grabs> _all = [];
@@ -122,6 +129,7 @@ public sealed class GrabRule<T> where T : class
     private bool Count(Grabs its, long now)
     {
         (its.IsHolding, its.IsMoved, its.CountedAt, its.Held, its.SeenAt) = (true, false, now, 0, now);
+        if (now - its.PressedAt <= Excused) return false;
         while (its.Times.TryPeek(out var old) && now - old >= Span) its.Times.Dequeue();
         its.Times.Enqueue(now);
         Highest = Math.Max(Highest, its.Times.Count);
@@ -141,6 +149,13 @@ public sealed class GrabRule<T> where T : class
         if (!_all.TryGetValue(who, out var its)) return;
         its.Times.Clear();
         (its.IsMoved, its.Held) = (false, 0);
+    }
+
+    /// <summary>The person pressed on a prompt of it that this does not choose. What Windows does then is no grab.</summary>
+    public void Pressed(T who, long now)
+    {
+        var its = Of(who);
+        if (its.PressedAt is not { } before || now - before >= Span) its.PressedAt = now;
     }
 
     /// <summary>It has ended.</summary>

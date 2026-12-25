@@ -21,7 +21,36 @@ public static class PromptRule
     /// </summary>
     public static bool IsPrompt(nuint classStyle, string className, bool hasKeyboard) =>
         hasKeyboard || (classStyle & ImeStyle) == 0 && className is not ("IME" or "MSCTFIME UI" or "Default IME");
+
+    // Smaller than any prompt, which has a title, a text and a button.
+    private const int LeastWidth = 100, LeastHeight = 50;
+
+    /// <summary>
+    /// Why the person may not see this window as a prompt, or null when it is plainly there. A click can only choose one
+    /// that is: over one that cannot be seen the person means what is under it, and would go on typing into that one.
+    /// Only what Windows tells about a window is known here, not what it paints.
+    /// </summary>
+    public static string? Hidden(WindowLook look)
+    {
+        const nint transparent = 0x20, layered = 0x00080000, ownPicture = 0x00200000;
+        const uint colorKey = 1, alpha = 2;
+        const int none = 0, simple = 2;
+        if (look.Width < LeastWidth || look.Height < LeastHeight) return "too small";
+        if (look.IsCloaked) return "cloaked";
+        if ((look.ExtendedStyle & transparent) != 0) return "transparent";
+        if ((look.ExtendedStyle & ownPicture) != 0) return "without a picture that Windows keeps";
+        // Without these attributes it is not shown yet, or each of its pixels has a transparency of its own.
+        if ((look.ExtendedStyle & layered) != 0 && look.Layer is not { } layer) return "layered";
+        if ((look.ExtendedStyle & layered) != 0 && look.Layer is { } its && ((its.Flags & colorKey) != 0 || (its.Flags & alpha) != 0 && its.Alpha < 255)) return "see-through";
+        return look.Region is none || look.Region is simple && look.IsRegionWhole ? null : "cut out";
+    }
 }
+
+/// <summary>What Windows says about how a window is shown.</summary>
+/// <param name="Layer">Of a layered window: its alpha, and which of alpha and colour key are used. Null when it has none.</param>
+/// <param name="Region">What GetWindowRgn returns: 0 for no region, 1 for an empty one, 2 for a rectangle and 3 for more.</param>
+/// <param name="IsRegionWhole">The rectangle leaves nothing of the window out.</param>
+public readonly record struct WindowLook(int Width, int Height, nint ExtendedStyle, (byte Alpha, uint Flags)? Layer, int Region, bool IsRegionWhole, bool IsCloaked);
 
 /// <summary>What a report of a connection process may lead to. It is only believed where it fits what the program knows.</summary>
 public static class ReportRule
@@ -37,44 +66,79 @@ public static class ReportRule
 }
 
 /// <summary>
-/// Which prompt the person has clicked, from what each look at the mouse and the windows says. A click is a press on a
-/// prompt that was there to be seen at the look before, with the pointer already on it then. So one that comes up under
-/// the pointer, also while a button is held, is not clicked, and neither is one that the pointer is moved to after a press
-/// somewhere else.
+/// Which prompt the person has clicked, from what each look at the mouse and the windows says. A click is a press of the
+/// main button on a prompt that had stood in its place for <see cref="Stands"/> already, with the pointer on it at the look
+/// before. So one that comes up under the pointer, also while a button is held, is not clicked, and neither is one that
+/// follows the pointer or jumps under it, nor one that the pointer is moved to after a press somewhere else.
 /// </summary>
 public sealed class PromptClicks
 {
+    /// <summary>So long a prompt has to be in one place before a press chooses it, in milliseconds. Time to see it.</summary>
+    public const int Stands = 500;
+
     // The keyboard can arrive a moment after the press. An older press is about something else.
     private const long Fresh = 1000, Arrival = 500;
-    private readonly List<nint> _seen = [];
-    private bool _isDown, _arrived;
-    private nint _on, _under;
-    private long _pressedAt, _clickedAt;
+    // Where each prompt is, and since when. At this look and at the one before.
+    private Dictionary<nint, (SeenPrompt Prompt, long Since)> _seen = [], _before = [];
+    private bool _isDown, _isMainDown, _arrived;
+    private nint _on, _under, _early;
+    private long _pressedAt, _clickedAt, _lookedAt, _lookedBefore;
 
     /// <summary>The prompt that may have the keyboard because it was clicked, or 0.</summary>
     public nint Answering { get; private set; }
 
     /// <summary>
     /// What the buttons say, and the window under the pointer. That is read at the look and not at the press, so it is
-    /// needed at every look while a prompt is visible. Returns the window that a new press is on, or 0.
+    /// needed at every look while a prompt is visible. After <see cref="Saw"/>. Returns the window that a new press is on,
+    /// or 0.
     /// </summary>
-    public nint Buttons(bool isDown, bool wasPressed, nint underPointer, long now)
+    /// <param name="isDown">Any of the two buttons.</param>
+    /// <param name="wasPressed">Since the look before.</param>
+    /// <param name="isMainDown">The button that a person clicks with.</param>
+    /// <param name="wasMainPressed">Since the look before.</param>
+    public nint Buttons(bool isDown, bool wasPressed, bool isMainDown, bool wasMainPressed, nint underPointer, long now)
     {
         var isNew = wasPressed || isDown && !_isDown;
         if (isNew)
         {
-            (_on, _pressedAt) = (_seen.Contains(underPointer) && underPointer == _under ? underPointer : 0, now);
+            var isMain = wasMainPressed || isMainDown && !_isMainDown;
+            var isPrompt = _seen.TryGetValue(underPointer, out var on);
+            // The press can be as old as the look before, so the time ends there. And it can itself have brought the prompt
+            // up from under a window of the program, of which a part could be seen and was clicked.
+            var counts = isPrompt && isMain && underPointer == _under && _before.TryGetValue(underPointer, out var was)
+                && was.Prompt.IsWhere(on.Prompt) && _lookedBefore - was.Since >= Stands;
+            (_on, _early, _pressedAt) = (counts ? underPointer : 0, isPrompt && !counts && underPointer != Answering ? underPointer : 0, now);
             if (underPointer != Answering) Answering = 0;
         }
-        (_isDown, _under) = (isDown, underPointer);
+        (_isDown, _isMainDown, _under) = (isDown, isMainDown, underPointer);
         return isNew ? underPointer : 0;
     }
 
-    /// <summary>The prompts that are visible now, for the next look.</summary>
-    public void Saw(List<nint> visible)
+    /// <summary>
+    /// The prompts that can be seen at this look. The time of one starts again when it moves, changes its size, was gone,
+    /// or comes up over a window of the program that was above it.
+    /// </summary>
+    public void Saw(IReadOnlyList<SeenPrompt> visible, long now)
     {
-        _seen.Clear();
-        _seen.AddRange(visible);
+        var seen = new Dictionary<nint, (SeenPrompt, long)>();
+        foreach (var prompt in visible)
+        {
+            var isSame = _seen.TryGetValue(prompt.Window, out var was) && was.Prompt.IsWhere(prompt) && prompt.Under >= was.Prompt.Under;
+            seen[prompt.Window] = (prompt, isSame ? was.Since : now);
+        }
+        (_before, _seen) = (_seen, seen);
+        (_lookedBefore, _lookedAt) = (_lookedAt, now);
+    }
+
+    /// <summary>
+    /// The prompt that was just pressed on and not chosen by it, or 0: too soon, or with the other button. Each press says
+    /// it once. Windows gives it the keyboard for that press, and the person did nothing wrong.
+    /// </summary>
+    public nint TakeEarly()
+    {
+        var early = _early;
+        _early = 0;
+        return early;
     }
 
     /// <summary>The prompt that was just clicked, or 0. Each press says it once.</summary>
@@ -102,6 +166,7 @@ public sealed class PromptClicks
     public void Closed(nint window)
     {
         if (_on == window) _on = 0;
+        if (_early == window) _early = 0;
         if (Answering == window) Answering = 0;
     }
 
@@ -112,7 +177,14 @@ public sealed class PromptClicks
     public void Forget()
     {
         Discard();
-        (_isDown, _under) = (false, 0);
+        (_isDown, _isMainDown, _under, _early) = (false, false, 0, 0);
         _seen.Clear();
+        _before.Clear();
     }
+}
+
+/// <summary>A prompt that can be seen, where it is, and under how many windows of the program itself that overlap it.</summary>
+public readonly record struct SeenPrompt(nint Window, int Left, int Top, int Right, int Bottom, int Under)
+{
+    public bool IsWhere(SeenPrompt other) => (Left, Top, Right, Bottom) == (other.Left, other.Top, other.Right, other.Bottom);
 }

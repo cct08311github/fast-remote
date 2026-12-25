@@ -71,6 +71,23 @@ public sealed class GrabRuleTests
         Assert.Equal(1, _rule.Highest);
     }
 
+    [Fact]
+    public void APressThatCameTooSoonIsNoGrabOnceInTheSpan()
+    {
+        _rule.Pressed("a", 0);
+        Assert.False(_rule.Took("a", 20));
+        Assert.Equal(0, _rule.Highest);
+        _rule.NowWith(null);
+        // Another one right after it excuses no more.
+        _rule.Pressed("a", 900);
+        Assert.False(_rule.Took("a", 1100));
+        Assert.Equal(1, _rule.Highest);
+        _rule.NowWith(null);
+        _rule.Pressed("a", Span);
+        Assert.False(_rule.Took("a", Span + 20));
+        Assert.Equal(1, _rule.Highest);
+    }
+
     // A look every 30 ms, in the order of the program, at a keyboard that is in a window like "a1", the first of "a". Each
     // time the program takes it, it is where the first function says, and at the next look where the second one says. Says
     // who was ended and when.
