@@ -44,19 +44,6 @@ public static unsafe partial class Labels
         return LabelRule.Protects(ReadObject(-1), false, true);
     }
 
-    /// <summary>
-    /// A process or thread that this program has just made with fewer rights: a label of the program's own level, which the
-    /// others of its kind cannot open it past. True only when it is there when read back.
-    /// </summary>
-    public static bool ProtectObject(nint handle)
-    {
-        var descriptor = Descriptor(LabelRule.Sddl(false, true, Level()));
-        if (descriptor == 0) return false;
-        var isSet = SetKernelObjectSecurity(handle, Label, descriptor) != 0;
-        LocalFree(descriptor);
-        return isSet && LabelRule.Protects(ReadObject(handle), false, true);
-    }
-
     private static bool Protect(string path, bool isFolder)
     {
         var now = Read(path);

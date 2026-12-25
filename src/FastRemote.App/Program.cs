@@ -15,7 +15,7 @@ internal static partial class Program
     private static int Main(string[] arguments)
     {
         var isConnection = arguments is ["--rdp-session", ..];
-        // Not in a connection process: its own label refuses it the way to the start time, and nothing there uses it.
+        // Only the start of the main program is timed.
         if (!isConnection) Trial.MarkStart();
         var refused = OperatingSystem.IsWindows() ? ProcessHardening.Apply(isConnection) : [];
         if (isConnection)

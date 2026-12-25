@@ -16,13 +16,16 @@ internal sealed class Session : IDisposable
     public List<SessionEvent> Seen { get; } = [];
     public Stopwatch Clock { get; } = Stopwatch.StartNew();
     public nint Window { get; private set; }
+    /// <summary>The first line of its standard error that names an exception.</summary>
+    public volatile string? Error;
     /// <summary>How often it said that it did not get the keyboard.</summary>
     public int NotGot;
 
     private readonly SessionCommand _open;
 
     /// <param name="signsIn">It signs in to this computer, which a process of low integrity cannot.</param>
-    public Session(string program, string name, nint parent = 0, int x = 0, int y = 0, int width = 800, int height = 600, bool signsIn = false)
+    /// <param name="beforeOpen">Done to the process once it is started and before it gets its first command.</param>
+    public Session(string program, string name, nint parent = 0, int x = 0, int y = 0, int width = 800, int height = 600, bool signsIn = false, Action<ConnectionProcess>? beforeOpen = null)
     {
         _name = name;
         _open = new SessionCommand("open") { Parent = parent, X = x, Y = y, Width = width, Height = height };
@@ -34,7 +37,11 @@ internal sealed class Session : IDisposable
             try
             {
                 while (errors.ReadLine() is { } text)
-                    if (text.Length > 0) Console.WriteLine($"    {_name} error: {text}");
+                {
+                    if (text.Length == 0) continue;
+                    Console.WriteLine($"    {_name} error: {text}");
+                    if (text.Contains("Exception")) Error ??= text;
+                }
             }
             catch (Exception problem) when (problem is IOException or ObjectDisposedException) { }
         }) { IsBackground = true }.Start();
@@ -54,6 +61,7 @@ internal sealed class Session : IDisposable
             catch (Exception problem) when (problem is IOException or ObjectDisposedException) { }
             _events.CompleteAdding();
         }) { IsBackground = true }.Start();
+        beforeOpen?.Invoke(Child);
         Send(_open);
     }
 

@@ -30,8 +30,8 @@ public static unsafe class SessionHost
     private static bool _signedIn, _keepSize, _refuseSize;
 
     /// <summary>
-    /// Asked through the handle that stands for the own process, which no label is checked against. Process.StartTime opens
-    /// the process by its number, which the label of a connection process refuses to itself, see <see cref="ConnectionProcess"/>.
+    /// Asked through the handle that stands for the own process, which no label or access list is checked against.
+    /// Process.StartTime opens the process by its number, which can be refused.
     /// </summary>
     private static DateTime StartOfProcess()
     {

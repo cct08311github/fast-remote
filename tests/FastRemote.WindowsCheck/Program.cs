@@ -111,7 +111,7 @@ Check("A connection process runs at low integrity, without administrator rights"
 
 Check("A connection process is refused the list, the key, the program's memory and the person's folders", () => Probe.Check(program, results, Fact));
 
-Check("A connection process cannot open another one", () => Probe.Siblings(program, Fact));
+Check("What a connection process can open of another is told", () => Probe.Siblings(program, Fact));
 
 Check("What a low process learns of the keys of the main window is measured", () => KeysCheck.Run(Fact));
 
@@ -380,6 +380,10 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
     Require(far.IsEmpty, "The program connected to somewhere else.");
     Require(Process.GetProcessesByName("FastRemote").Length == 0, "A process stayed behind.");
 });
+
+// Last, so that nothing that it does reaches another check.
+Check("What a label on a connection process would do is told", () =>
+    Probe.Labelled(program, new SessionCommand("connect") { Settings = Settings(password) }, Fact));
 
 File.WriteAllLines($"{results}/facts.txt", facts);
 Console.WriteLine();

@@ -132,31 +132,86 @@ internal static unsafe partial class Probe
         return all.Result.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     }
 
-    /// <summary>One connection process tries to open another.</summary>
-    public static void Siblings(string program, Action<string> fact)
+    /// <summary>
+    /// What one connection process can open of another. Only told: they are not kept apart, see
+    /// <see cref="ConnectionProcess"/>. A probe at low stands for one that a server has taken over.
+    /// </summary>
+    public static void Siblings(string program, Action<string> fact) => Tell(fact, "opening another connection process", () =>
     {
         using var main = new MainWindow(640, 480);
         using var sibling = new Session(program, "sibling", main.AddHolder(0, 0, 300, 200));
         sibling.Ready();
         sibling.Process.Refresh();
-        string[] processes = [$"vmread|{sibling.Process.Id}", $"vmwrite|{sibling.Process.Id}", $"dup|{sibling.Process.Id}"];
-        string[] threads = [.. sibling.Process.Threads.Cast<ProcessThread>().OrderBy(t => t.StartTime).Select(t => $"context|{t.Id}")];
-        foreach (var level in new[] { ConnectionLevel.Low, ConnectionLevel.Medium })
+        string[] targets =
+        [
+            $"vmread|{sibling.Process.Id}", $"vmwrite|{sibling.Process.Id}", $"dup|{sibling.Process.Id}",
+            .. sibling.Process.Threads.Cast<ProcessThread>().Select(t => $"context|{t.Id}"),
+        ];
+        var answers = Ask(ConnectionLevel.Low, targets);
+        foreach (var one in answers.Take(3)) fact($"a low process opening another connection process: {one}");
+        fact($"threads of another connection process that a low process can take over: {answers.Skip(3).Count(a => a.StartsWith("granted|", StringComparison.Ordinal))} of {targets.Length - 3} ({answers.Length} of {targets.Length} attempts answered)");
+    });
+
+    /// <summary>
+    /// What the label that was taken off does when it is set from outside, to confirm that it was the cause and to say where a
+    /// later one could be set: before the control of Windows is made, or after. Only told.
+    /// </summary>
+    public static void Labelled(string program, SessionCommand connect, Action<string> fact)
+    {
+        Tell(fact, "a label before \"open\"", () =>
         {
-            var answers = Ask(level, [.. processes, .. threads]);
-            foreach (var one in answers) fact($"a probe at {level} opening another connection process: {one}");
-            Require(answers.Length == processes.Length + threads.Length, "Not every attempt was answered.");
-            // An elevated check gives its own, higher label, which also keeps the control out. Then the control is only told.
-            if (level == ConnectionLevel.Medium && Environment.IsPrivilegedProcess) continue;
-            var expected = level == ConnectionLevel.Low ? "refused|" : "granted|";
-            Require(answers.Take(processes.Length).All(a => a.StartsWith(expected, StringComparison.Ordinal)), $"At {level} the process was not {expected.TrimEnd('|')}.");
-            // The first thread has a label of its own. Those that the process made later are a known rest, so only told.
-            if (level == ConnectionLevel.Low)
+            var said = "not set";
+            using var session = new Session(program, "label before open", beforeOpen: child =>
             {
-                fact($"threads of another connection process that a low process can take over: {answers.Skip(processes.Length).Count(a => a.StartsWith("granted|", StringComparison.Ordinal))} of {threads.Length}");
-                Require(answers[processes.Length].StartsWith(expected, StringComparison.Ordinal), "The first thread was not refused.");
+                // The runtime has started by then, so that only what comes with "open" is under the label.
+                Thread.Sleep(2000);
+                said = Label(child);
+            });
+            var end = session.TryWait(12, "ready", "fatal", "problem");
+            Thread.Sleep(500);
+            fact($"LABEL | before \"open\" | {said} | {(end is null ? "no \"ready\"" : $"\"{end.Kind}\"")}, ended with {(session.Child.ExitCode(500) is { } code ? $"{code:X8}" : "nothing, it runs")}, {session.Error ?? "no exception"}");
+        });
+        Tell(fact, "a label after \"ready\"", () =>
+        {
+            // At medium: a process of low integrity cannot sign in to the computer it runs on.
+            using var session = new Session(program, "label after ready", signsIn: true);
+            if (session.TryWait(6, "ready") is null)
+            {
+                fact($"LABEL | after \"ready\" | NOT MEASURED, no \"ready\", {session.Error ?? "no exception"}");
+                return;
             }
-        }
+            var said = Label(session.Child);
+            session.Send(connect);
+            var end = session.TryWait(10, "signed in", "disconnected", "problem", "fatal");
+            if (end?.Kind == "signed in") session.Send("disconnect");
+            Thread.Sleep(500);
+            fact($"LABEL | after \"ready\", then a sign-in at medium | {said} | {(end is null ? "no answer within 10 s" : $"\"{end.Kind}\" {end.Code}/{end.Extended}")}, {session.Error ?? "no exception"}, reports: {string.Join(", ", session.Seen.Select(e => e.Kind))}");
+        });
+    }
+
+    private static void Tell(Action<string> fact, string what, Action measure)
+    {
+        try { measure(); }
+        catch (Exception problem) { fact($"{what}: NOT MEASURED, {problem.Message}"); }
+    }
+
+    /// <summary>A label of this program's level on the process and its first thread, as the product once set it.</summary>
+    private static string Label(ConnectionProcess child)
+    {
+        const uint label = 0x10, writeOwner = 0x80000;
+        nint descriptor;
+        var sddl = LabelRule.Sddl(false, true, Environment.IsPrivilegedProcess ? LabelRule.High : LabelRule.Medium);
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, &descriptor, 0) == 0) return "no descriptor";
+        // A copy, because the address of the other one is taken.
+        var made = descriptor;
+        string Set(nint handle) => handle != 0 && SetKernelObjectSecurity(handle, label, made) != 0 ? "set" : $"refused (error {Marshal.GetLastPInvokeError()})";
+        var onProcess = Set(child.Process.DangerousGetHandle());
+        using var process = Process.GetProcessById(child.Id);
+        var thread = OpenThread(writeOwner, 0, process.Threads.Cast<ProcessThread>().OrderBy(t => t.StartTime).First().Id);
+        var onThread = Set(thread);
+        if (thread != 0) CloseHandle(thread);
+        LocalFree(descriptor);
+        return $"label on the process {onProcess}, on its first thread {onThread}";
     }
 
     /// <summary>On a FAT32 disk image, which needs administrator rights, so only on GitHub.</summary>
@@ -203,4 +258,8 @@ internal static unsafe partial class Probe
     [LibraryImport("kernel32", SetLastError = true)] private static partial nint OpenProcess(uint access, int inherit, int process);
     [LibraryImport("kernel32")] private static partial int CloseHandle(nint handle);
     [LibraryImport("kernel32", SetLastError = true)] private static partial nint OpenThread(uint access, int inherit, int thread);
+    [LibraryImport("kernel32")] private static partial nint LocalFree(nint memory);
+    [LibraryImport("advapi32", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int ConvertStringSecurityDescriptorToSecurityDescriptorW(string text, uint revision, nint* descriptor, nint size);
+    [LibraryImport("advapi32", SetLastError = true)] private static partial int SetKernelObjectSecurity(nint handle, uint information, nint descriptor);
 }
