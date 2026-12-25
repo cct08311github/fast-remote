@@ -109,6 +109,11 @@ internal sealed class Relay
             var ended = await Task.WhenAny(up, down);
             passed.How = ended == up ? "the client ended it" : "the server ended it";
             passed.Closed = Stopwatch.GetTimestamp();
+            // The other direction gets a little more time, so that what is still on its way is seen.
+            var other = ended == up ? down : up;
+            await Task.WhenAny(other, Task.Delay(TimeSpan.FromSeconds(5)));
+            // One that is still reading fails when the streams are closed below, which then means nothing.
+            _ = other.ContinueWith(task => task.Exception, TaskScheduler.Default);
             await ended;
         }
         catch (Exception problem) when (problem is not OutOfMemoryException)
@@ -122,13 +127,24 @@ internal sealed class Relay
     {
         var messages = new TsRequests((length, kinds) => passed.Add(new Sent(Stopwatch.GetTimestamp(), fromClient, length, kinds)));
         var buffer = new byte[16384];
-        while (await from.ReadAsync(buffer) is var read and > 0)
+        var isPassing = true;
+        try
         {
-            // Noted first: what the client sent has arrived, whatever becomes of passing it on.
-            messages.Add(buffer.AsSpan(0, read));
-            await to.WriteAsync(buffer.AsMemory(0, read));
-            await to.FlushAsync();
+            while (await from.ReadAsync(buffer) is var read and > 0)
+            {
+                // Noted first: what was sent has arrived, whatever becomes of passing it on.
+                messages.Add(buffer.AsSpan(0, read));
+                if (!isPassing) continue;
+                try
+                {
+                    await to.WriteAsync(buffer.AsMemory(0, read));
+                    await to.FlushAsync();
+                }
+                // Reading goes on: the other side being gone does not stop the sender.
+                catch (Exception problem) when (problem is IOException or ObjectDisposedException or InvalidOperationException) { isPassing = false; }
+            }
         }
+        finally { messages.End(); }
     }
 
     /// <summary>One TPKT, which is 3, 0, its length in two bytes, and the rest.</summary>

@@ -31,7 +31,56 @@ internal static class SelfTest
         foreach (var one in (byte[])[.. first, .. password]) stream.Add([one]);
         stream.Add([3, 0, 0, 4]);
         stream.Add(password);
-        Expect("byte by byte, then other data", found.Count == 3 && found[1] == "authInfo(1234 bytes)" && found[2] == TsRequest.NotOne, string.Join(" / ", found));
+        stream.End();
+        Expect("byte by byte, then other data", found.Count == 4 && found[1] == "authInfo(1234 bytes)" && found[2] == TsRequest.NotOne && found[3] == TsRequest.NotOne, string.Join(" / ", found));
+
+        // Every byte of other data is counted, also of a message that never became whole.
+        var other = 0;
+        var counted = new TsRequests((length, kinds) => other += kinds == TsRequest.NotOne ? length : 0);
+        counted.Add([3, 0, 0, 4]);
+        counted.Add([1, 2, 3]);
+        counted.End();
+        var half = new TsRequests((length, kinds) => other += kinds == TsRequest.NotOne ? length : 0);
+        half.Add(password.AsSpan(0, 100));
+        half.End();
+        Expect("other data and half a message", other == 7 + 100, $"{other} bytes");
+
+        // The server drops the connection after the first message; what the program still sends is seen all the same.
+        {
+            using var key = RSA.Create(2048);
+            using var real = Certificates.Make(key, "server.test");
+            var server = new TcpListener(IPAddress.Loopback, 0);
+            server.Start();
+            var serving = Task.Run(async () =>
+            {
+                using var accepted = await server.AcceptTcpClientAsync();
+                await using var tls = new SslStream(accepted.GetStream());
+                await tls.AuthenticateAsServerAsync(real);
+                await tls.ReadExactlyAsync(new byte[first.Length]);
+                accepted.Client.LingerState = new LingerOption(true, 0);
+                accepted.Close();
+            });
+            var relay = new Relay(new IPEndPoint(IPAddress.Loopback, 0), (IPEndPoint)server.LocalEndpoint, false, key.ExportSubjectPublicKeyInfo()) { Certificate = real };
+            using var client = new TcpClient();
+            client.Connect(IPAddress.Loopback, relay.Port);
+            using (var tls = new SslStream(client.GetStream(), false, (_, _, _, _) => true))
+            {
+                tls.AuthenticateAsClient("server.test");
+                tls.Write(first);
+                serving.Wait(TimeSpan.FromSeconds(10));
+                Thread.Sleep(500);
+                tls.Write(proof);
+                Thread.Sleep(500);
+                tls.Write(password);
+                tls.Write([3, 0, 0, 4]);
+            }
+            client.Close();
+            Thread.Sleep(1000);
+            server.Stop();
+            var sent = relay.Connections.Single().Messages.Where(m => m.FromClient).ToArray();
+            Expect("the server is gone, the program sends on", sent.Any(m => m.Kinds.StartsWith(TsRequest.Credentials, StringComparison.Ordinal)) && sent.Where(m => m.Kinds == TsRequest.NotOne).Sum(m => m.Length) == 4,
+                string.Join(" / ", sent.Select(m => m.Kinds)) + $"; {relay.Connections.Single().How}");
+        }
 
         foreach (var negotiates in (bool[])[false, true])
         {

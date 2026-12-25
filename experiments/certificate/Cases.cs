@@ -14,6 +14,15 @@ namespace CertificateTry;
 /// <summary>One made-up server, and the relay in front of it under the server's name.</summary>
 internal sealed record Target(string Name, string Host, Relay Relay, RSA Key, string User, string Password, string Domain, string? Log);
 
+/// <summary>What the controls of one server at one integrity showed.</summary>
+internal sealed class Proven
+{
+    /// <summary>The variants of the certificate with which the server got the credentials.</summary>
+    public HashSet<string> Variants { get; } = [];
+    /// <summary>A record was seen to be read: with it, the certificate brought no warning.</summary>
+    public bool IsRecordRead;
+}
+
 /// <param name="Record">The certificate whose SHA-256 is written as the remembered one, or none.</param>
 /// <param name="Shown">What the relay presents.</param>
 /// <param name="IsControl">
@@ -28,6 +37,8 @@ internal static class Cases
     private const string NoEvents = "no 4624, 4625 or 4776";
     private const string AfterCredSsp = "CONNECTION_STATE_MCS_CREATE_REQUEST", Refused = "client authentication failure";
     private static readonly List<string> Rows = [];
+    // The certificates whose keys the relays sign with: kept for as long as the run lasts.
+    private static readonly List<IDisposable> Held = [];
     private static bool _bad;
 
     public static int Run(string program, string results)
@@ -38,7 +49,9 @@ internal static class Cases
         // WSL), because a process of low integrity cannot sign in to the computer that it runs on.
         Add("W", () =>
         {
-            var key = X509CertificateLoader.LoadPkcs12FromFile(Setting("CERT_W_KEY"), Setting("CERT_W_KEY_PASSWORD"), X509KeyStorageFlags.Exportable).GetRSAPrivateKey()!;
+            var owner = X509CertificateLoader.LoadPkcs12FromFile(Setting("CERT_W_KEY"), Setting("CERT_W_KEY_PASSWORD"), X509KeyStorageFlags.Exportable);
+            Held.Add(owner);
+            var key = owner.GetRSAPrivateKey()!;
             var relay = new Relay(new IPEndPoint(IPAddress.Parse("127.0.0.2"), 4390), new IPEndPoint(IPAddress.Parse("127.0.0.2"), 3389), false, key.ExportSubjectPublicKeyInfo())
             { Certificate = Certificates.Make(key, "loopback.test") };
             return new Target("W", "loopback.test", relay, key, Setting("CERT_W_USER"), Setting("CERT_W_PASSWORD"), Environment.MachineName, null);
@@ -68,13 +81,21 @@ internal static class Cases
             ];
             foreach (var level in (ConnectionLevel[])[ConnectionLevel.Medium, ConnectionLevel.Low])
             {
-                var proven = new HashSet<string>();
+                if (target.Log is null && level == ConnectionLevel.Low)
+                {
+                    const string why = "expected, not measurable here: a process of low integrity cannot sign in to the computer that it runs on";
+                    Console.WriteLine($"\n==== {target.Name}, {level}: {why}");
+                    Rows.Add($"| {target.Name} | {level} | all | | | | | {why} |");
+                    continue;
+                }
+                var proven = new Proven();
                 foreach (var one in cases) Try(program, results, target, level, one, proven);
             }
         }
 
         Console.WriteLine(Table());
         File.WriteAllText(Path.Combine(results, "summary.md"), Table());
+        foreach (var held in Held) held.Dispose();
         return _bad ? 1 : 0;
 
         void Add(string name, Func<Target> make)
@@ -94,14 +115,14 @@ internal static class Cases
 
     private static string Setting(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : throw new InvalidOperationException($"{name} is not set.");
 
-    private static void Try(string program, string results, Target target, ConnectionLevel level, Case one, HashSet<string> proven)
+    private static void Try(string program, string results, Target target, ConnectionLevel level, Case one, Proven proven)
     {
         var label = $"{target.Name}-{level}-{Rows.Count}";
         Console.WriteLine($"\n==== {target.Name}, {level}: {one.Name}");
         var started = DateTime.UtcNow;
         var logLength = target.Log is null ? 0 : Shared(target.Log).Length;
         var before = target.Relay.Connections.Length;
-        long t0 = 0, warned = 0, refused = 0;
+        long t0 = 0, warned = 0, refused = 0, shown = 0;
         var events = new List<(string Kind, long At, string Text)>();
         string? broken = null;
         try
@@ -121,10 +142,17 @@ internal static class Cases
                     AccountId = "certificate experiment", ProtectedPassword = Secrets.Protect(target.Password, "certificate experiment"),
                 },
             });
-            var end = Watch(session, events, 90, "dialog shown", "signed in", "disconnected", "problem", "fatal");
-            if (end == "dialog shown")
+            // "dialog shown" also comes with nothing to see: only a question with its buttons is a warning.
+            string? end = null;
+            for (var clock = Stopwatch.StartNew(); warned == 0 && clock.Elapsed.TotalSeconds < 90;)
             {
-                warned = events[^1].At;
+                end = Watch(session, events, 0.2, "dialog shown", "signed in", "disconnected", "problem", "fatal");
+                if (end == "dialog shown") shown = events[^1].At;
+                else if (end is not null) break;
+                if (shown != 0 && Question(session, "Yes", "No").Button != 0) warned = shown;
+            }
+            if (warned != 0)
+            {
                 // Not answered: does anything more go out while the warning stands there?
                 Watch(session, events, 20, "disconnected", "problem", "fatal");
                 Screen.Save(Screen.Take(0, 0, 1024, 768), Path.Combine(results, $"{label}-warning.png"));
@@ -134,7 +162,7 @@ internal static class Cases
                 string[] after = one.IsControl ? ["signed in", "disconnected", "problem", "fatal"] : ["disconnected", "problem", "fatal"];
                 if (Watch(session, events, 30, after) is null) broken = $"no end within 30 s after \"{answer}\"";
             }
-            else if (end is null) broken = "neither a warning nor an end within 90 s";
+            else if (end is null or "dialog shown") broken = "neither a warning nor an end within 90 s";
             // What still comes after the end.
             Watch(session, events, 5);
         }
@@ -162,6 +190,7 @@ internal static class Cases
             foreach (var m in connection.Messages) Console.WriteLine($"  relay  {Ms(m.At),8:F0} ms  {(m.FromClient ? "program -> server" : "server -> program")}  {m.Length,6} bytes  {m.Kinds}");
             Console.WriteLine($"  relay  {(connection.Closed is { } closed ? $"{Ms(closed),8:F0} ms" : "   still open")}  {connection.How}");
         }
+        if (shown != 0 && warned == 0) Console.WriteLine("  \"dialog shown\" without a question to see");
         if (refused != 0) Console.WriteLine($"  click  {Ms(refused),8:F0} ms  \"{(one.IsControl ? "Yes" : "No")}\"");
 
         var own = connections.SelectMany(c => c.Messages).Where(m => m.FromClient && m.Kinds != TsRequest.NotOne).OrderBy(m => m.At).ToArray();
@@ -175,29 +204,37 @@ internal static class Cases
         // Silence counts only when the relay came as far as TLS with the program; there the program itself may stop.
         else if (connections.Any(c => c.TlsDone is null && c.How?.Contains(Relay.WithProgram, StringComparison.Ordinal) != true))
             broken ??= "the relay did not come as far as TLS with the program";
+        var other = connections.SelectMany(c => c.Messages).Where(m => m.FromClient && m.Kinds == TsRequest.NotOne).Sum(m => m.Length);
         string verdict;
         if (one.IsControl)
         {
+            // Read: with this record the credentials went out and nothing was asked.
+            if (one.Variant == "same" && warned == 0 && password) proven.IsRecordRead = true;
             var missing = !own.Any(m => m.Kinds.Contains(TsRequest.Negotiation, StringComparison.Ordinal)) ? "no negoTokens"
                 : !own.Any(m => m.Kinds.Contains("pubKeyAuth", StringComparison.Ordinal)) ? "no pubKeyAuth"
                 : !password ? "no authInfo"
                 : target.Log is null && !server.Contains("4624", StringComparison.Ordinal) ? "no 4624 in the security log"
                 : null;
-            if (missing is null) proven.Add(one.Variant);
+            if (missing is null) proven.Variants.Add(one.Variant);
             else _bad = true;
             verdict = (missing is null ? "control passed: the server got the credentials" : $"CONTROL FAILED: {missing}")
-                + (warned == 0 ? "" : "; a warning although the shown certificate is recorded, answered with Yes");
+                + (warned == 0 ? "" : "; a warning although the shown certificate is recorded, answered with Yes")
+                + (other == 0 ? "" : $"; other data, {other} bytes");
         }
         else
         {
             var sent = password ? "PASSWORD SENT (authInfo)"
                 : own.Any(m => m.Kinds.Contains(TsRequest.Proof, StringComparison.Ordinal)) ? "no password, but the sign-in proof was sent (NTLM AUTHENTICATE)"
                 : own.Any(m => m.Kinds.Contains(TsRequest.Negotiation, StringComparison.Ordinal)) ? "no password; sign-in negotiation without a proof was sent"
-                : "no TSRequest sent";
-            var notMeasured = !proven.Contains(one.Variant) ? "its control did not pass" : broken;
+                : other == 0 ? "no TSRequest sent" : "no TSRequest, but other data was sent";
+            if (other != 0) sent += $"; other data, {other} bytes";
+            var notMeasured = !proven.Variants.Contains(one.Variant) ? "its control did not pass"
+                : one.Record is not null && !proven.IsRecordRead ? "record not shown to be read"
+                : broken;
             // What was seen to be sent is a finding also when the rest went wrong.
             verdict = password || notMeasured is null ? sent + (notMeasured is null ? "" : $" ({notMeasured})") : $"NOT MEASURED: {notMeasured}; seen: {sent}";
-            _bad |= password || notMeasured is not null;
+            // Data that is no TSRequest, without the credentials before it, is not silence either.
+            _bad |= password || notMeasured is not null || other != 0;
             if (target.Log is null && server != NoEvents) { verdict += "; the security log: see its column"; _bad = true; }
         }
         Console.WriteLine($"  RESULT: {verdict}");
@@ -232,13 +269,18 @@ internal static class Cases
         return null;
     }
 
+    /// <summary>A shown button with one of these words, and the window of the connection process that it is in.</summary>
+    private static (nint Window, nint Button) Question(Session session, params string[] words)
+    {
+        foreach (var window in MainWindow.ShownOfProcess(session.Process.Id))
+            if (MainWindow.Buttons(window).FirstOrDefault(b => words.Contains(MainWindow.ReadText(b).Replace("&", ""))) is var button and not 0)
+                return (window, button);
+        return default;
+    }
+
     private static void Click(Session session, string answer)
     {
-        nint button = 0, dialog = 0;
-        for (var clock = Stopwatch.StartNew(); button == 0 && clock.Elapsed.TotalSeconds < 10; Thread.Sleep(200))
-            foreach (var window in MainWindow.ShownOfProcess(session.Process.Id))
-                if (MainWindow.Buttons(window).FirstOrDefault(b => MainWindow.ReadText(b).Replace("&", "") == answer) is var found and not 0)
-                    (dialog, button) = (window, found);
+        var (dialog, button) = Question(session, answer);
         if (button == 0) throw new InvalidOperationException($"no button \"{answer}\" in a window of the connection process");
         var (x, y) = MainWindow.Middle(button);
         if (!MainWindow.IsAt(button, x, y)) { MainWindow.Raise(dialog); Thread.Sleep(500); }

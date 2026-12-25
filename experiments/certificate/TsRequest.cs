@@ -60,7 +60,7 @@ internal static class TsRequest
             }
             return parts.Count == 0 ? "TSRequest with the version only" : string.Join("+", parts);
         }
-        catch (Exception problem) when (problem is AsnContentException or InvalidOperationException or OverflowException) { return "a TSRequest that could not be read"; }
+        catch (Exception problem) when (problem is AsnContentException or InvalidOperationException or OverflowException) { return NotOne; }
     }
 
     private static string Kind(byte[] token)
@@ -79,7 +79,8 @@ internal sealed class TsRequests(Action<int, string> found)
 
     public void Add(ReadOnlySpan<byte> bytes)
     {
-        if (_over) return;
+        // Every byte after what is no TSRequest is counted, so that nothing the program sent is left out.
+        if (_over) { found(bytes.Length, TsRequest.NotOne); return; }
         _rest.AddRange(bytes);
         while (_rest.Count > 0)
         {
@@ -96,5 +97,12 @@ internal sealed class TsRequests(Action<int, string> found)
             found(length, TsRequest.Describe(all.AsMemory(0, length)));
             _rest.RemoveRange(0, length);
         }
+    }
+
+    /// <summary>At the end of the stream: what never became a whole TSRequest is other data.</summary>
+    public void End()
+    {
+        if (_rest.Count > 0) found(_rest.Count, TsRequest.NotOne);
+        _rest.Clear();
     }
 }
