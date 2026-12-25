@@ -326,7 +326,8 @@ internal static unsafe partial class Keyboard
 
     /// <summary>
     /// Whether the person can see something to answer for this connection: a window of its own, like a certificate warning,
-    /// or the window in which Windows asks for a sign-in, which belongs to another process.
+    /// or the window in which Windows asks for a sign-in, which belongs to another process. Also one that is minimized or on
+    /// another virtual desktop, where the person can still go.
     /// </summary>
     public static bool ShowsPrompt(int process)
     {
@@ -339,7 +340,7 @@ internal static unsafe partial class Keyboard
             if (IsWindowVisible(window) == 0) continue;
             var owner = ProcessOf(window);
             if (asking.Contains(owner)) return true;
-            if (owner == process && PromptRule.IsPrompt((nuint)GetClassLongPtrW(window, ClassStyle), new string(name, 0, GetClassNameW(window, name, 100)), hasKeyboard: false) && WhyHidden(window) is null) return true;
+            if (owner == process && PromptRule.IsPrompt((nuint)GetClassLongPtrW(window, ClassStyle), new string(name, 0, GetClassNameW(window, name, 100)), hasKeyboard: false)) return true;
         }
         return false;
     }
