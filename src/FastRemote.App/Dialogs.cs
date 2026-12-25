@@ -230,6 +230,12 @@ internal sealed class HostWindow : SmallWindow
         var keyRow = new DockPanel { Children = { clear, pick, keyFile } };
         foreach (var button in new[] { clear, pick }) { DockPanel.SetDock(button, Dock.Right); button.Margin = new Thickness(6, 0, 0, 0); }
         var keyField = Field("SSH 金鑰檔", keyRow);
+        // For a host that is in the list: the settings are written to it at once, apart from this window.
+        var options = Look.Button("連線設定…", async () =>
+        {
+            if (book.Now.Hosts.FirstOrDefault(h => h.Id == host?.Id) is { } listed) await new OptionsWindow(main, listed).ShowDialog(this);
+        });
+        options.HorizontalAlignment = HorizontalAlignment.Left;
 
         var account = new ComboBox();
         (string Name, Guid? Value)[] accounts = [];
@@ -243,6 +249,7 @@ internal sealed class HostWindow : SmallWindow
             account.SelectedIndex = Math.Max(0, Array.FindIndex(accounts, a => a.Value == select));
             port.PlaceholderText = $"{trial.RealPort}";
             keyField.IsVisible = kind == Protocol.Ssh;
+            options.IsVisible = host is not null && kind == Protocol.Rdp;
         }
         Guid? Chosen() => account.SelectedIndex >= 0 && account.SelectedIndex < accounts.Length ? accounts[account.SelectedIndex].Value : null;
         FillAccounts(host?.Account);
@@ -270,6 +277,8 @@ internal sealed class HostWindow : SmallWindow
             // Who types an address approves it. Any other change keeps what was approved, and it no longer fits when the
             // account is another one, so the question comes when connecting.
             var typedAddress = host is null || !string.Equals(host.Address, next.Address, StringComparison.OrdinalIgnoreCase) || host.RealPort != next.RealPort && host.Protocol == next.Protocol;
+            // As the list says them now: they have a window of their own, which may have saved while this one was open.
+            next = next with { Options = (book.Now.Hosts.FirstOrDefault(h => h.Id == next.Id) ?? next).Options };
             if (Try(() => book.Put(typedAddress ? next with { Allowed = book.Now.AllowanceFor(next) } : next))) Close();
         }, "primary");
         good.IsDefault = true;
@@ -277,7 +286,7 @@ internal sealed class HostWindow : SmallWindow
         Fill(host is null ? "新增主機" : "編輯主機", 500, Look.Column(12,
             Look.Text(host is null ? "新增主機" : host.Name, size: 16, weight: FontWeight.SemiBold),
             Field("名稱", name), Beside((Field("位址", address), 3), (Field("連接埠", port), 1)), Beside((Field("連線方式", protocol), 1), (Field("群組", group), 1)),
-            Field("登入帳號", new DockPanel { Children = { add, account } }), keyField, Field("備註", note), favorite),
+            Field("登入帳號", new DockPanel { Children = { add, account } }), keyField, Field("備註", note), favorite, options),
             Look.Button("取消", Close), good);
         account.HorizontalAlignment = HorizontalAlignment.Stretch;
         Opened += (_, _) => name.Focus();
@@ -302,6 +311,7 @@ internal sealed class GroupWindow : SmallWindow
         {
             if (name.Text?.Trim() is not { Length: > 0 } given) { Say("請輸入名稱。"); return; }
             var next = (group ?? new Group { Id = Guid.NewGuid(), Name = "" }) with { Name = given, Place = places[place.SelectedIndex].Value, Parent = parents[inside.SelectedIndex].Value, Account = accounts[account.SelectedIndex].Value };
+            next = next with { Options = (book.Now.Groups.FirstOrDefault(g => g.Id == next.Id) ?? next).Options };
             if (Try(() => book.Put(next))) Close();
         }, "primary");
         good.IsDefault = true;

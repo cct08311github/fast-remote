@@ -419,6 +419,8 @@ internal sealed class MainWindow : Window
 
     public Task Edit(Host? host, Guid? inGroup = null) => new HostWindow(this, host, inGroup).ShowDialog(this);
     public Task Edit(Group? group, Guid? parent = null) => new GroupWindow(this, group, parent).ShowDialog(this);
+    public Task EditOptions(Host host) => new OptionsWindow(this, host).ShowDialog(this);
+    public Task EditOptions(Group group) => new OptionsWindow(this, group).ShowDialog(this);
     public Task ShowAccounts() => new AccountsWindow(this).ShowDialog(this);
     public Task ShowTrial() => new TrialWindow().ShowDialog(this);
 

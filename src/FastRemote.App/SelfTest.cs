@@ -4,6 +4,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using FastRemote.Core;
 
 namespace FastRemote.App;
@@ -352,8 +353,14 @@ internal static class SelfTest
             await Settle(400);
             Save(window.SearchBox, "search");
             window.SearchBox.Hide();
+            // Some settings of the group and of the host, for a picture that shows all three kinds of source.
+            var unset = window.Book.Now;
+            var desktopHost = unset.Hosts.First(h => h.Protocol == Protocol.Rdp && h.Group == unset.Groups[0].Id);
+            window.Book.Change(i => i.WithGroupOptions(i.Groups[0].Id, [o => o with { Sound = Sound.Here }])
+                .WithHostOptions(desktopHost.Id, [o => o with { Printers = true, Screen = ScreenMode.Fixed }]));
             foreach (var (name, dialog) in new (string, Window)[]
             {
+                ("options", new OptionsWindow(window, window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id))), ("host-rdp", new HostWindow(window, desktopHost)), ("options-group", new OptionsWindow(window, window.Book.Now.Groups[0])),
                 ("host", new HostWindow(window, hosts[2])), ("group", new GroupWindow(window, window.Book.Now.Groups[0])), ("account", new AccountWindow(window, window.Book.Now.Accounts[0], Protocol.Rdp, "主機上次拒絕了這組密碼。為了避免帳號被鎖，請先確認密碼。")),
                 ("accounts", new AccountsWindow(window)), ("trial", new TrialWindow()),
             })
@@ -361,8 +368,27 @@ internal static class SelfTest
                 dialog.Show(window);
                 await Settle(300);
                 Save(dialog, name);
+                if (dialog is OptionsWindow)
+                {
+                    // It is longer than the window.
+                    dialog.GetVisualDescendants().OfType<ScrollViewer>().First().ScrollToEnd();
+                    await Settle(200);
+                    Save(dialog, name + "-end");
+                }
                 dialog.Close();
             }
+            // Set here and save, then back to inheriting and save: only that option changes.
+            foreach (var (index, expected) in new (int, bool?)[] { (1, true), (0, null) })
+            {
+                var options = new OptionsWindow(window, window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id));
+                options.Show(window);
+                await Settle(300);
+                options.GetVisualDescendants().OfType<ComboBox>().First(c => Avalonia.Automation.AutomationProperties.GetName(c) == "序列埠").SelectedIndex = index;
+                options.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == "儲存").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                var saved = window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id).Options;
+                Require(!options.IsVisible && saved?.SerialPorts == expected && saved?.Printers == true, $"The settings window saved serial ports as {saved?.SerialPorts} and printers as {saved?.Printers}.");
+            }
+            window.Book.Change(_ => unset);
             for (var i = 0; i < 20; i++) { window.Select(window.Tabs[i % 2]); await Settle(20); }
             await FirstTurns(window, Require);
             await Questions(window, Require);

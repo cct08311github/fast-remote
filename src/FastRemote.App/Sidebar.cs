@@ -119,8 +119,9 @@ internal sealed class Sidebar : Border
         else row.Children.Add(Look.Row(7, Look.Icon(line.Open ? Look.DownIcon : Look.RightIcon, 12, Look.Quiet), Look.Square(line.Place), Look.Text(line.Title, weight: FontWeight.SemiBold)));
         var area = new Border { Background = Brushes.Transparent, Child = row };
         area.ContextFlyout = line.Host is { } target
-            ? Menu(("連線", () => { _window.Open(target); return Task.CompletedTask; }), (target.Favorite ? "移出常用" : "放進常用", () => _window.Change(() => _window.Book.Put(Latest(target) with { Favorite = !target.Favorite }))), ("編輯…", () => _window.Edit(Latest(target))), ("刪除…", () => _window.Remove(target)))
-            : line.Group is { } group ? Menu(("在這裡新增主機…", () => _window.Edit((Host?)null, group.Id)), ("在這裡新增群組…", () => _window.Edit((Group?)null, group.Id)), ("編輯…", () => _window.Edit(group)), ("刪除…", () => _window.Remove(group))) : null;
+            ? Menu([("連線", () => { _window.Open(target); return Task.CompletedTask; }), (target.Favorite ? "移出常用" : "放進常用", () => _window.Change(() => _window.Book.Put(Latest(target) with { Favorite = !target.Favorite }))), ("編輯…", () => _window.Edit(Latest(target))),
+                .. target.Protocol == Protocol.Rdp ? new (string, Func<Task>)[] { ("連線設定…", () => _window.EditOptions(Latest(target))) } : [], ("刪除…", () => _window.Remove(target))])
+            : line.Group is { } group ? Menu(("在這裡新增主機…", () => _window.Edit((Host?)null, group.Id)), ("在這裡新增群組…", () => _window.Edit((Group?)null, group.Id)), ("編輯…", () => _window.Edit(group)), ("連線設定…", () => _window.EditOptions(group)), ("刪除…", () => _window.Remove(group))) : null;
         area.Tapped += (_, _) =>
         {
             if (line.Host is null) Use(line);
