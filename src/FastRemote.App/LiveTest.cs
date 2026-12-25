@@ -884,7 +884,13 @@ internal static partial class LiveTest
             Require(isOwn && Native.IsWindowEnabled(frame) != 0, $"The {about} does not belong to its connection process alone.");
             await Stage($"certificate-{level}");
             // Once, with the rights that the person's connections have.
-            if (!accepts && level == "low") await IsLeftAlone(tab, prompt, about);
+            var tookFirst = Keyboard.TakenBack > takenBack;
+            if (!accepts && level == "low")
+            {
+                await IsLeftAlone(tab, prompt, about);
+                // What was taken back there says nothing about what follows.
+                takenBack = Keyboard.TakenBack;
+            }
             if (!accepts)
             {
                 var had = false;
@@ -893,7 +899,7 @@ internal static partial class LiveTest
                 await Task.Delay(500);
                 var alone = Native.IsShown(prompt) && Native.Root(Keyboard.WindowWithKeyboard()) != prompt;
                 var took = Keyboard.TakenBack > takenBack;
-                if (!took && !had) Console.WriteLine($"fact NOT TESTED: the {about} never had the keyboard by itself, so taking it back was not checked");
+                if (!tookFirst && !took && !had) Console.WriteLine($"fact NOT TESTED: the {about} never had the keyboard by itself, so taking it back was not checked");
                 // On the title bar, where there is nothing that could accept.
                 var (x, y) = Native.Title(prompt);
                 var seen = Native.RootAt(x, y) == prompt;
@@ -943,29 +949,34 @@ internal static partial class LiveTest
             const int few = 6;
             var (clock, times, most, longest, first) = (Stopwatch.StartNew(), 0, 0, 0L, 0);
             var since = (Stopwatch?)null;
-            var (isEnabled, reached) = (true, 0);
-            for (var isNew = false; clock.ElapsedMilliseconds < 15_000 && tab.State == TabState.Connecting; await Task.Delay(10))
+            var (isEnabled, reached, inFront) = (true, 0, 0);
+            // A grab is counted at the look that takes the keyboard back, so none is missed between two looks here.
+            for (int? before = null; clock.ElapsedMilliseconds < 15_000 && tab.State == TabState.Connecting; await Task.Delay(10))
             {
                 if (times < 3 && clock.ElapsedMilliseconds >= 6000 + times * 3000)
                 {
                     if (times++ == 0) first = most;
-                    isNew = true;
+                    // Only the program in front may give the front away.
+                    if (Native.ProcessNumber(Native.GetForegroundWindow()) == (uint)Environment.ProcessId) inFront++;
+                    before = Keyboard.GrabsOf(tab.ProcessId);
                     Native.SetForegroundWindow(prompt);
                 }
-                most = Math.Max(most, Keyboard.GrabsOf(tab.ProcessId));
+                var count = Keyboard.GrabsOf(tab.ProcessId);
+                most = Math.Max(most, count);
+                if (count > before) (reached, before) = (reached + 1, null);
                 isEnabled &= Native.IsWindowEnabled(frame) != 0;
                 if (Native.Root(Keyboard.WindowWithKeyboard()) == prompt)
                 {
-                    if (isNew) reached++;
-                    isNew = false;
                     longest = Math.Max(longest, (since ??= Stopwatch.StartNew()).ElapsedMilliseconds);
                 }
                 else since = null;
             }
             var isThere = tab.State == TabState.Connecting && Native.IsShown(prompt);
             Console.WriteLine($"fact {about}: left alone for {clock.ElapsedMilliseconds} ms it is {(isThere ? "still there" : $"GONE, {tab.State}, \"{tab.CardText.ReplaceLineEndings(" | ")}\"")}, {first} grabs counted before it was brought to the front without a click, "
-                + $"{most} after {times} times, of which it had the keyboard {reached} times, the limit is {GrabRule<RdpProcess>.Most}, it had the keyboard for at most {longest} ms, the main window was {(isEnabled ? "always enabled" : "DISABLED for a time")}");
+                + $"{most} after {times} times, the program was in front {inFront} times before that and took the keyboard back from it {reached} times after it, the limit is {GrabRule<RdpProcess>.Most}, it had the keyboard for at most {longest} ms, the main window was {(isEnabled ? "always enabled" : "DISABLED for a time")}");
             Require(isThere && times == 3 && most <= few, $"The {about} does not stay when nobody answers it.");
+            Require(inFront == 3, $"NOT MEASURED: the program was in front only {inFront} of 3 times before it brought the {about} to the front.");
+            Require(reached == 3, $"NOT MEASURED: the {about} got the keyboard only {reached} of 3 times that it was brought to the front.");
         }
 
         // Without a saved password the program asks, in the tab. The account window of Windows must never come.
