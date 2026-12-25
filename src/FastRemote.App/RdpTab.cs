@@ -9,8 +9,8 @@ namespace FastRemote.App;
 [SupportedOSPlatform("windows")]
 internal sealed class RdpTab : Tab
 {
-    /// <summary>The card of a connection that was ended for taking the keyboard.</summary>
-    public const string GrabbingTitle = "這條連線一直搶走鍵盤，已為您中止";
+    /// <summary>The card of a connection that was ended for taking the keyboard, or for keeping it, also because it hangs.</summary>
+    public const string GrabbingTitle = "這條連線占用鍵盤，已為您中止";
     private readonly RemoteView _view = new();
     private RdpProcess? _process;
     private ConnectionSettings? _next;
@@ -284,7 +284,7 @@ internal sealed class RdpTab : Tab
                 EndProcess();
                 _trial!.End = "行為異常";
                 if (report.Text == RdpProcess.Grabbing)
-                    ShowCard(GrabbingTitle, "您沒有點它，它卻一再把鍵盤拿走。其他連線不受影響。重新連線之前，請確認連到的主機是正確的。", Again());
+                    ShowCard(GrabbingTitle, "您沒有點它，鍵盤卻一再或一直在它那裡，也可能是它停止回應、沒有把鍵盤交還。其他連線不受影響。重新連線之前，請確認連到的主機是正確的。", Again());
                 else ShowCard("這條連線的行為不正常", "連線程序送出了不合規定或過多的訊息，FastRemote 已把它結束。其他連線不受影響。如果一再發生，請確認連到的主機是正確的。", Again());
                 Set(TabState.Ended, "行為異常");
                 break;
