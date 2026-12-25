@@ -289,6 +289,84 @@ internal static class SelfTest
         window.Book.Change(_ => before);
     }
 
+    /// <summary>A file that is never read to its end.</summary>
+    private sealed class Endless : MemoryStream
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+    }
+
+    /// <summary>Many hosts from one paste and one file.</summary>
+    private static async Task<string> Many(MainWindow window, Action<bool, string> require, Action<Window, string> save, Func<int, Task> settle)
+    {
+        var before = window.Book.Now;
+        static T Named<T>(Window from, string name) where T : Control => from.GetVisualDescendants().OfType<T>().First(c => Avalonia.Automation.AutomationProperties.GetName(c) == name);
+        static Button Labelled(Window from, string text) => from.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == text);
+        static void Press(Button button) => button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        static bool Says(Window from, string text) => from.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text?.Contains(text, StringComparison.Ordinal) == true);
+
+        var into = before.Groups[3].Id;
+        var many = new ManyWindow(window, into);
+        many.Show(window);
+        await settle(300);
+        Named<TextBox>(many, "貼上清單").Text = string.Join("\n", Enumerable.Range(1, 18).Select(i => $"備援主機 {i:00}\t198.51.100.{i}")) + "\n報表主機 01\t192.0.2.10\n打錯的\t不是位址\n";
+        await settle(600);
+        save(many, "many-paste");
+        require(Says(many, "將加入 18 台，略過 2 台") && Says(many, "清單裡已經有") && Says(many, "位址或連線方式讀不出來"), "The preview of the pasted lines is wrong.");
+        var list = Named<ListBox>(many, "預覽清單，空白鍵選取或取消一列");
+        // The two that are left out come first.
+        list.SelectedIndex = 2;
+        list.ContainerFromIndex(2)!.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Space });
+        require(Says(many, "將加入 17 台，略過 3 台"), "Space does not leave a line out.");
+        Press(Labelled(many, "加入"));
+        await settle(200);
+        var added = window.Book.Now.Hosts.Where(h => before.Hosts.All(o => o.Id != h.Id)).ToList();
+        require(!many.IsVisible && added.Count == 17 && added.All(h => h.Group == into && h.Allowed is null && !window.Book.Now.SettingsOf(h).Clipboard.Value), $"Saving added {added.Count} hosts, or not as hosts that share nothing.");
+
+        // A long list stays quick to move through.
+        many = new ManyWindow(window);
+        many.Show(window);
+        await settle(300);
+        Named<TextBox>(many, "貼上清單").Text = string.Join("\n", Enumerable.Range(0, 1000).Select(i => $"主機 {i}\t198.18.{i / 250}.{i % 250 + 1}"));
+        await settle(800);
+        list = Named<ListBox>(many, "預覽清單，空白鍵選取或取消一列");
+        require(Says(many, "將加入 1000 台") && list.GetRealizedContainers().Count() is > 0 and < 40, $"A list of 1000 lines makes {list.GetRealizedContainers().Count()} rows.");
+        var longest = 0.0;
+        for (var i = 0; i < 1000; i += 37)
+        {
+            var one = System.Diagnostics.Stopwatch.StartNew();
+            list.ScrollIntoView(i);
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            longest = Math.Max(longest, one.Elapsed.TotalMilliseconds);
+        }
+        require(longest < 250, $"A step through 1000 lines takes {longest:0} ms.");
+
+        // One file, and one that is given up.
+        const string rdg = "<RDCMan><file><properties><name>辦公室</name></properties><group><properties><name>資料庫</name></properties>"
+            + "<server><properties><displayName>帳務資料庫</displayName><name>198.51.100.40</name></properties><logonCredentials inherit=\"None\"><userName>sa</userName><password>not-read</password></logonCredentials></server>"
+            + "<server><properties><name>192.0.2.10</name></properties></server><server><properties><name>不是位址</name></properties></server></group>"
+            + "<server><properties><name>files.example.local</name></properties></server></file></RDCMan>";
+        Named<RadioButton>(many, "選擇檔案").IsChecked = true;
+        await settle(200);
+        await many.Read([("辦公室.rdg", () => Task.FromResult<Stream>(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(rdg))))]);
+        await settle(300);
+        save(many, "many-file");
+        require(Says(many, "將加入 2 台，略過 2 台") && Says(many, "密碼不會匯入"), "The preview of the file is wrong.");
+        var reading = many.Read([("大.rdg", () => Task.FromResult<Stream>(new Endless()))]);
+        await settle(100);
+        Press(Labelled(many, "取消讀取"));
+        require(await Task.WhenAny(reading, Task.Delay(2000)) == reading && Says(many, "已取消讀取"), "Reading a file cannot be ended.");
+        reading = many.Read([("大.rdg", () => Task.FromResult<Stream>(new Endless()))]);
+        await settle(100);
+        many.Close();
+        require(await Task.WhenAny(reading, Task.Delay(2000)) == reading, "Closing the window does not end the reading.");
+        window.Book.Change(_ => before);
+        return $"longest step through 1000 lines {longest:0} ms";
+    }
+
     public static async void Run(MainWindow window, string folder, IClassicDesktopStyleApplicationLifetime desktop)
     {
         var problems = new List<string>();
@@ -407,13 +485,14 @@ internal static class SelfTest
             window.Book.Put(window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id) with { Group = null });
             Require(window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id).Options?.Clipboard == false, "Moving a host switched the clipboard on.");
             window.Book.Change(_ => unset);
+            var steps = await Many(window, Require, Save, Settle);
             for (var i = 0; i < 20; i++) { window.Select(window.Tabs[i % 2]); await Settle(20); }
             await FirstTurns(window, Require);
             await Questions(window, Require);
             Refusal(window, Require);
             OldFiles(folder, Require);
             if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FASTREMOTE_TEST_HOST") is { Length: > 0 } host) await LiveTest.Run(window, host, problems, desktop);
-            File.WriteAllText(Path.Combine(folder, "selftest.txt"), $"searchable after {Trial.SearchableAfter:0} ms\n20000 lines in {flood} ms\nlongest wait in ms during a flood:{worst}\nsearch {Trial.Middle(Trial.Searches)}\nswitch {Trial.Middle(Trial.Switches)}\nrefused protections: {string.Join(", ", Trial.RefusedProtections)}\n{(problems.Count == 0 ? "passed" : "FAILED\n" + string.Join('\n', problems))}\n");
+            File.WriteAllText(Path.Combine(folder, "selftest.txt"), $"searchable after {Trial.SearchableAfter:0} ms\n{steps}\n20000 lines in {flood} ms\nlongest wait in ms during a flood:{worst}\nsearch {Trial.Middle(Trial.Searches)}\nswitch {Trial.Middle(Trial.Switches)}\nrefused protections: {string.Join(", ", Trial.RefusedProtections)}\n{(problems.Count == 0 ? "passed" : "FAILED\n" + string.Join('\n', problems))}\n");
         }
         catch (Exception problem)
         {

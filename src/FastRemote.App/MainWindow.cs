@@ -396,7 +396,6 @@ internal sealed class MainWindow : Window
             Close();
             return;
         }
-        _import?.Cancel();
         foreach (var tab in _tabs) tab.Close();
     }
 
@@ -441,67 +440,22 @@ internal sealed class MainWindow : Window
         catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { await Ask.Tell(this, "無法儲存主機清單", problem.Message); return false; }
     }
 
-    private CancellationTokenSource? _import;
+    public Task AddMany(Guid? inGroup = null, ManyWindow.From from = ManyWindow.From.Paste) => new ManyWindow(this, inGroup, from).ShowDialog(this);
 
-    public async Task ImportHosts()
+    public async Task ExportHosts()
     {
-        // The dialog of the system is not among the windows of the program, and no question may come on top of it.
-        IReadOnlyList<IStorageFile> files;
+        if (!await Ask.Show(this, "匯出清單", "匯出的 CSV 檔沒有密碼，但有主機名稱和位址，也有帳號名稱和備註。請存在只有您能看到的地方。", "匯出…")) return;
+        IStorageFile? file;
         _picking = true;
-        try
-        {
-            files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-            {
-                Title = "匯入主機", AllowMultiple = true, FileTypeFilter = [new FilePickerFileType("CSV、.rdp、.rdg 或 mRemoteNG 的 .xml") { Patterns = ["*.csv", "*.txt", "*.rdp", "*.rdg", "*.xml"] }],
-            });
-        }
+        try { file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions { Title = "匯出清單", SuggestedFileName = "FastRemote 主機清單.csv", DefaultExtension = "csv", FileTypeChoices = [new FilePickerFileType("CSV") { Patterns = ["*.csv"] }] }); }
         finally { _picking = false; }
-        if (files.Count == 0) return;
-        var contents = new List<(string Name, byte[] Bytes)>();
+        if (file is null) return;
         try
         {
-            foreach (var file in files)
-            {
-                await using var stream = await file.OpenReadAsync();
-                using var bytes = new MemoryStream();
-                var part = new byte[81920];
-                while (await stream.ReadAsync(part) is > 0 and var count)
-                {
-                    if (bytes.Length + count > 20 * 1024 * 1024) throw new IOException("檔案太大。");
-                    bytes.Write(part, 0, count);
-                }
-                contents.Add((file.Name, bytes.ToArray()));
-            }
+            await using var stream = await file.OpenWriteAsync();
+            await stream.WriteAsync(Export.Csv(Book.Now));
         }
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { await Ask.Tell(this, "無法讀取檔案", problem.Message); return; }
-        // Away from the thread of the window: a large file takes a while. One at a time; closing the window ends it.
-        _import?.Cancel();
-        var cancel = (_import = new CancellationTokenSource()).Token;
-        var start = Book.Now;
-        List<(string File, Import.Result Result)> results;
-        Inventory next;
-        try
-        {
-            (next, results) = await Task.Run(() =>
-            {
-                var list = start;
-                var all = new List<(string File, Import.Result Result)>();
-                foreach (var (name, bytes) in contents)
-                {
-                    var result = Import.Add(list, name, bytes, cancel: cancel);
-                    list = result.Inventory;
-                    all.Add((name, result));
-                }
-                return (list, all);
-            }, cancel);
-        }
-        catch (OperationCanceledException) { return; }
-        // Also when it was ended after the last look: nothing is saved then.
-        if (cancel.IsCancellationRequested) return;
-        // Not tried again by itself: a list that keeps changing would keep it running.
-        if (!ReferenceEquals(start, Book.Now)) { await Ask.Tell(this, "沒有匯入任何主機", "匯入期間主機清單有變更。請再匯入一次。"); return; }
-        var saved = await Change(() => { if (!ReferenceEquals(next, start)) Book.Change(_ => next); });
-        var (title, text) = Import.Report(results, saved && Book.Problem is null);
-        await Ask.Tell(this, title, text);
+        // The message of the system can have the path in it, so it is not shown.
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { await Ask.Tell(this, "沒有匯出", "無法寫入這個檔案。"); }
     }
 }

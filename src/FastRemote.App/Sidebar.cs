@@ -43,11 +43,17 @@ internal sealed class Sidebar : Border
         _list.TextInput += (_, e) => { if (e.Text is { Length: > 0 } text && !text.Any(char.IsControl) && text != " ") window.Find(text); };
 
         var more = Look.IconButton(Look.MoreIcon, "更多", () => { });
-        more.Flyout = Menu(("新增群組…", () => window.Edit((Group?)null)), ("帳號…", window.ShowAccounts), ("匯入主機…", window.ImportHosts), ("試用結果…", window.ShowTrial));
+        more.Flyout = Menu(("新增群組…", () => window.Edit((Group?)null)), ("帳號…", window.ShowAccounts), ("匯入主機…", () => window.AddMany(from: ManyWindow.From.File)), ("匯出清單…", window.ExportHosts), ("試用結果…", window.ShowTrial));
         DockPanel.SetDock(more, Dock.Right);
         var add = new Button { Content = Look.Row(6, Look.Icon(Look.PlusIcon), Look.Text("新增主機")), Classes = { "bar" }, HorizontalAlignment = HorizontalAlignment.Left };
-        add.Click += async (_, _) => await window.Edit((Host?)null, (_list.SelectedItem as Line)?.Group?.Id ?? (_list.SelectedItem as Line)?.Host?.Group);
-        var bottom = new Border { Padding = new Thickness(8, 5), BorderBrush = Look.Line, BorderThickness = new Thickness(0, 1, 0, 0), Child = new DockPanel { Children = { more, add } } };
+        Guid? Picked() => (_list.SelectedItem as Line)?.Group?.Id ?? (_list.SelectedItem as Line)?.Host?.Group;
+        add.Click += async (_, _) => await window.Edit((Host?)null, Picked());
+        var many = new Button { Content = Look.Text("多台…"), Classes = { "bar" } };
+        Avalonia.Automation.AutomationProperties.SetName(many, "加入多台主機");
+        ToolTip.SetTip(many, "加入多台主機");
+        many.Click += async (_, _) => await window.AddMany(Picked());
+        DockPanel.SetDock(add, Dock.Left);
+        var bottom = new Border { Padding = new Thickness(8, 5), BorderBrush = Look.Line, BorderThickness = new Thickness(0, 1, 0, 0), Child = new DockPanel { Children = { more, add, many }, LastChildFill = false } };
         DockPanel.SetDock(find, Dock.Top);
         DockPanel.SetDock(bottom, Dock.Bottom);
         Child = new DockPanel { Children = { find, bottom, _list } };
@@ -121,7 +127,7 @@ internal sealed class Sidebar : Border
         area.ContextFlyout = line.Host is { } target
             ? Menu([("連線", () => { _window.Open(target); return Task.CompletedTask; }), (target.Favorite ? "移出常用" : "放進常用", () => _window.Change(() => _window.Book.Put(Latest(target) with { Favorite = !target.Favorite }))), ("編輯…", () => _window.Edit(Latest(target))),
                 .. target.Protocol == Protocol.Rdp ? new (string, Func<Task>)[] { ("連線設定…", () => _window.EditOptions(Latest(target))) } : [], ("刪除…", () => _window.Remove(target))])
-            : line.Group is { } group ? Menu(("在這裡新增主機…", () => _window.Edit((Host?)null, group.Id)), ("在這裡新增群組…", () => _window.Edit((Group?)null, group.Id)), ("編輯…", () => _window.Edit(group)), ("連線設定…", () => _window.EditOptions(group)), ("刪除…", () => _window.Remove(group))) : null;
+            : line.Group is { } group ? Menu(("在這裡新增主機…", () => _window.Edit((Host?)null, group.Id)), ("在這裡加入多台主機…", () => _window.AddMany(group.Id)), ("在這裡新增群組…", () => _window.Edit((Group?)null, group.Id)), ("編輯…", () => _window.Edit(group)), ("連線設定…", () => _window.EditOptions(group)), ("刪除…", () => _window.Remove(group))) : null;
         area.Tapped += (_, _) =>
         {
             if (line.Host is null) Use(line);
