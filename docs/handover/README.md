@@ -93,6 +93,16 @@
 - [ ] 遠端剪貼簿與調整大小：測試伺服器不提供，低完整性下**未驗證**。
 - [ ] 完整產品以低完整性登入另一台主機。登入證據來自實驗程式，它使用產品的連線程序程式碼。
 
+### 0.1.2 驗證完、1.0 開始前：減少檢查費用
+
+四個私人儲存庫共用每月 10 美元的上限。0.1.2 仍照原計畫完整檢查。之後改 `windows.yml`，和其他必要的推送合併，本身不觸發檢查：
+
+- [ ] `pull_request` 只在貼標籤時跑，和 `low-sign-in.yml` 相同；保留推送到 `main` 與 `workflow_dispatch`
+- [ ] 標籤 `check` 只跑 `build`；`check-release` 另加 `ime` 與 `ssh`。平常 SSH 用 `tools/ssh-check.sh` 在本機檢查，改到輸入相關程式才加跑 `ime`
+- [ ] `ime` 使用 `build` 上傳的成品，不重新建置
+- [ ] 工作用 `if` 檢查標籤名稱；`concurrency` 的 group 加上標籤名稱，貼其他標籤才不會取消正在跑的檢查
+- [ ] 規則寫進 `AGENTS.md`：出版的提交必須跑過 `check-release` 與 `run-low-sign-in`，受測成品與交付成品的雜湊相同，項目不可減少；同一輪的問題收齊、一次修完再觸發；連續兩次失敗，先在本機查清原因
+
 ### 留到 1.0
 
 - **第一項：主程式自己記住每台主機的憑證**，第一次與改變時才問。實測顯示，在 `HKCU\Software\Microsoft\Terminal Server Client\Servers\<主機>` 寫入 `CertHash`（憑證的 SHA-256）後，低完整性的元件只接受那一張。不可放寬 AuthenticationLevel，也不可讓低完整性寫入那個位置。
