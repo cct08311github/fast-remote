@@ -20,6 +20,8 @@ internal sealed class LowSignInRelay
     /// connection first.
     /// </summary>
     public bool ServerClosedAfterNegotiating { get; private set; }
+    /// <summary>Whether the server selected CredSSP for the relay's negotiation on any connection.</summary>
+    public bool ServerSelectedCredSsp { get; private set; }
     public int Connections => Volatile.Read(ref _connections);
 
     public LowSignInRelay(IPEndPoint server, bool negotiates)
@@ -63,6 +65,7 @@ internal sealed class LowSignInRelay
                     return;
                 }
                 Say("the server selects CredSSP; from here every byte is passed on as it is");
+                ServerSelectedCredSsp = true;
             }
             await to.GetStream().WriteAsync(first.AsMemory(0, read));
             var fromServer = to.GetStream().CopyToAsync(from.GetStream());

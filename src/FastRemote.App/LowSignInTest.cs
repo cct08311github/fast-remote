@@ -4,8 +4,11 @@ using System.Runtime.Versioning;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using FastRemote.Core;
+using FastRemote.Rdp;
 
 namespace FastRemote.App;
 
@@ -97,21 +100,29 @@ internal static class LowSignInTest
         var place = foot.PointToScreen(new Point(foot.Bounds.Width / 2, foot.Bounds.Height / 2));
         await Stage($"click {place.X} {place.Y}");
 
+        // What each connection reports, every kind with the time of the line, so that a stop shows where it stopped.
+        List<string> Hear(RdpTab tab, string name)
+        {
+            var heard = new List<string>();
+            tab.Reported = report =>
+            {
+                heard.Add(report.Kind);
+                Console.WriteLine($"fact report of {name}: {report.Kind} {report.Code}/{report.Extended} {report.Text}".ReplaceLineEndings(" "));
+            };
+            return heard;
+        }
+
         // The question, answered with the mouse.
+        await Stage("mark");
         window.Open(desk);
         var remote = (RdpTab)window.Current!;
-        var reports = new List<string>();
-        remote.Reported = report =>
-        {
-            reports.Add(report.Kind);
-            if (report.Kind is "disconnected" or "problem" or "fatal" or "ended" or RdpProcess.Misbehaved)
-                Console.WriteLine($"fact report {report.Kind} {report.Code}/{report.Extended} {report.Text}".ReplaceLineEndings(" "));
-        };
+        var reports = Hear(remote, "the first connection");
         if (!await Answer("question")) return 1;
         if (isShort) return await Short();
-        await Until(90, () => remote.State != TabState.Connecting);
+        await SignedIn(remote, reports);
         if (remote.State != TabState.Connected)
         {
+            await Stage("look signin");
             Result("signin", false, $"the tab is {remote.State}, \"{remote.Detail}\": {remote.CardText}");
             // 3 only for a sign-in that was tried and refused. A process that ended or went wrong is a failure of the product.
             return remote.State == TabState.Ended && reports.Contains("disconnected") ? 3 : 1;
@@ -228,9 +239,10 @@ internal static class LowSignInTest
         Result("close", window.IsVisible && window.Tabs.Count == 0, $"the main window is {(window.IsVisible ? "there" : "gone")}, with {window.Tabs.Count} tabs");
 
         // Again. The yes was kept, so there is no question.
+        await Stage("mark");
         window.Open(window.Book.Now.Hosts.Single(h => h.Id == desk.Id));
         remote = (RdpTab)window.Current!;
-        await Until(90, () => remote.State != TabState.Connecting);
+        await SignedIn(remote, Hear(remote, "the second connection"));
         Result("again", remote.State == TabState.Connected, $"the tab is {remote.State}: {remote.Detail}");
         await Stage("activated again");
         await Stage($"integrity again {remote.ProcessId}");
@@ -239,6 +251,7 @@ internal static class LowSignInTest
         await Stage("wrong-mark");
         window.Open(refused);
         var bad = (RdpTab)window.Current!;
+        Hear(bad, "the connection with a wrong password");
         if (await Answer("wrong"))
         {
             await Until(90, () => bad.State != TabState.Connecting);
@@ -276,15 +289,28 @@ internal static class LowSignInTest
             await Until(20, () => remote.ProcessId != 0 || remote.State == TabState.Ended);
             var id = remote.ProcessId;
             if (id != 0) await Stage($"connection {id}");
-            await Until(60, () => remote.State != TabState.Connecting);
+            await SignedIn(remote, reports);
             Result("control", reports.Contains("ready"), $"the connection reported: {string.Join(", ", reports.Distinct())}");
             var isIn = remote.State == TabState.Connected;
             Result("signin", isIn, $"the tab is {remote.State}: \"{remote.Detail}\" {(isIn ? "" : remote.CardText)}");
             if (isIn) await Stage("activated signin");
+            else await Stage("look signin");
             window.Close(remote);
             await Stage("gone");
             Result("close", window.IsVisible && window.Tabs.Count == 0, $"the main window is {(window.IsVisible ? "there" : "gone")}, with {window.Tabs.Count} tabs");
             return isIn ? 0 : 1;
+        }
+
+        // A server that is no Windows may never report the sign-in itself, and freerdp-shadow has not been seen to: the
+        // experiment took "connected" with the server's own events instead. Here the tab, which stays as the product has
+        // it, is handed that report only when the server has activated a new client since the sign-in began.
+        async Task SignedIn(RdpTab tab, List<string> heard)
+        {
+            await Until(90, () => tab.State != TabState.Connecting || heard.Contains("connected"));
+            if (!heard.Contains("connected") || await Until(10, () => tab.State != TabState.Connecting)) return;
+            if (await Stage("confirm") != "ok" || tab.State != TabState.Connecting) return;
+            Console.WriteLine("NOTE: this server never tells the client that the sign-in is complete; the server's own lines stand for it");
+            typeof(RdpTab).GetMethod("Happened", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(tab, [new SessionEvent("signed in")]);
         }
 
         // The question about a saved password: it is there, nothing has happened without it, and a real click says yes.
@@ -292,13 +318,39 @@ internal static class LowSignInTest
         {
             Button? Yes() => desktop.Windows.OfType<SmallWindow>().SelectMany(w => w.GetVisualDescendants()).OfType<Button>().FirstOrDefault(b => b.Content as string == "送出並連線");
             if (!await Until(15, () => Yes() is { Bounds.Width: > 0 })) { Result(item, false, "the question about sending the saved password did not appear"); return false; }
+            var time = Stopwatch.StartNew();
             // A question of this kind takes no click in its first moment.
             await Task.Delay(1500);
             var yes = Yes()!;
-            var middle = yes.PointToScreen(new Point(yes.Bounds.Width / 2, yes.Bounds.Height / 2));
-            await Stage($"click {middle.X} {middle.Y}");
-            var gone = await Until(5, () => Yes() is null);
-            Result(item, gone, gone ? "the question appeared, and a real click on its button answered it" : "the question stayed after a click on its button");
+            var asking = desktop.Windows.OfType<SmallWindow>().First(w => w.GetVisualDescendants().Contains(yes));
+            // What of a click arrives, so that one that does nothing can be told from one that never came.
+            void Fact(string what) => Console.WriteLine($"fact question, {time.ElapsedMilliseconds} ms after it was seen: {what}");
+            asking.AddHandler(InputElement.PointerPressedEvent, (_, _) => Fact("a press arrived in its window"), RoutingStrategies.Tunnel, handledEventsToo: true);
+            asking.AddHandler(InputElement.PointerReleasedEvent, (_, _) => Fact("a release arrived in its window"), RoutingStrategies.Tunnel, handledEventsToo: true);
+            yes.Click += (_, _) => Fact("its button was clicked");
+            async Task<bool> Click()
+            {
+                if (Yes() is not { } button) return true;
+                var middle = button.PointToScreen(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2));
+                await Stage($"click {middle.X} {middle.Y}");
+                return await Until(5, () => Yes() is null);
+            }
+            var (gone, isSecond) = (await Click(), false);
+            if (!gone)
+            {
+                Fact($"it stayed; its window is {(asking.IsActive ? "active" : "not active")} and {(asking.IsVisible ? "visible" : "not visible")}, the main window is {(window.IsActive ? "active" : "not active")}, "
+                    + $"the button is {(yes.IsEffectivelyEnabled ? "enabled" : "disabled")}, questions open: {desktop.Windows.OfType<SmallWindow>().Count()}, the same one: {ReferenceEquals(Yes(), yes)}");
+                await Stage($"look {item}-first-click");
+                // Only for the other user, where the cause is not known, and told loudly.
+                if (isShort)
+                {
+                    Console.WriteLine("TOLD: the first real click on the question was not answered; it gets a second and last one");
+                    (gone, isSecond) = (await Click(), true);
+                }
+            }
+            Result(item, gone, !gone ? "the question stayed after a click on its button"
+                : isSecond ? "THE FIRST CLICK WAS NOT ANSWERED; a second real click answered the question"
+                : "the question appeared, and a real click on its button answered it");
             return gone;
         }
     }

@@ -80,7 +80,7 @@ jobs:
             Say "NOT PASSED: the unchanged product did not sign in, reason not known; the changed one $($changed ? 'failed' : 'passed')."
             exit 1
           }
-          $why = 'because this server refuses a client that did not negotiate the protocol, so the unchanged product cannot sign in to it'
+          $why = 'because this server cannot go on with a client that did not negotiate the protocol, so the unchanged product cannot get a session from it'
           if ($changed) { Say "NOT PASSED: the product with one value changed (PutNegotiateSecurity true) failed; it was built and run $why."; exit 1 }
           Say "PASSED: not the unchanged product, but the product with one value changed (PutNegotiateSecurity true), $why."
       # The product as an ordinary user gets it: started by a user who is made here and removed again, with the token that
@@ -124,7 +124,8 @@ jobs:
             Remove-LocalUser -Name $name
           }
           if ($code) { Say "NOT PASSED: started by an ordinary user, $which failed."; exit 1 }
-          Say "PASSED: started by an ordinary user, $which."
+          $told = (Test-Path "$results/first-click-not-answered.txt") ? ' The first click on its question was NOT answered; a second one was.' : ''
+          Say "PASSED: started by an ordinary user, $which.$told"
       - name: Remove the ordinary user
         if: always()
         shell: pwsh

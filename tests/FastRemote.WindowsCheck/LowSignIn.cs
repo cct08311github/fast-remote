@@ -55,22 +55,27 @@ internal static unsafe partial class LowSignIn
         {
             ("clipboard", "freerdp-shadow 3.33.1 opens no clipboard channel (server/shadow/shadow_channels.c)"),
         };
+        var appId = 0;
+        var lastClick = ((int X, int Y)?)null;
         void Set(string item, bool passed, string facts)
         {
             if (!said.TryGetValue(item, out var list)) said[item] = list = [];
             list.Add((passed, facts));
             Console.WriteLine($"  = {item}: {(passed ? "pass" : "FAIL")}: {facts}");
+            if (!passed && list.Count(s => !s.Passed) == 1) Scene(results, item, appId, lastClick);
         }
 
-        const string activation = "shadow_client_post_connect]: Client from", refusal = "client authentication failure";
+        const string refusal = "client authentication failure";
         // The server writes one log for every run of this job.
-        var activations = Count(serverLog, activation);
+        var activations = Count(serverLog, Activation);
+        var (mark, neverTold) = (activations, false);
         var sawNote = false;
         var (connectionsBefore, refusalsBefore) = (0, 0);
         (int Width, int Height) screenBefore = default;
         Process? watched = null;
         var folder = Directory.CreateDirectory($"{results}/app").FullName;
         using var app = new MainProgram(program, "--selftest-low", folder);
+        appId = app.Id;
         using var process = Process.GetProcessById(app.Id);
         _ = process.SafeHandle;
         using var tooLong = new Timer(_ => { try { process.Kill(true); } catch (Exception) { } }, null, 480_000, Timeout.Infinite);
@@ -82,12 +87,18 @@ internal static unsafe partial class LowSignIn
         {
             Console.WriteLine($"    {clock.ElapsedMilliseconds,6} ms: {line}");
             if (line.StartsWith(Note, StringComparison.Ordinal)) sawNote = true;
+            if (line.StartsWith(NeverTold, StringComparison.Ordinal)) neverTold = true;
             if (line.Split('\t') is ["result", var item, var verdict, var facts]) Set(item, verdict == "pass", facts);
             if (!line.StartsWith("stage ", StringComparison.Ordinal)) continue;
             var stage = line.Split(' ');
-            try { Stage(stage); }
+            var answer = "ok";
+            try
+            {
+                if (CommonStage(stage, serverLog, results, app.Id, lastClick, ref mark) is { } told) answer = told;
+                else Stage(stage);
+            }
             catch (Exception problem) when (problem is not OutOfMemoryException) { Set($"stage {stage[1]}", false, $"{problem.GetType().Name}: {problem.Message}"); }
-            app.Input.Write("ok\n"u8);
+            app.Input.Write(Encoding.UTF8.GetBytes(answer + "\n"));
             app.Input.Flush();
         }
         var exit = process.WaitForExit(20_000) ? process.ExitCode : -1;
@@ -97,11 +108,12 @@ internal static unsafe partial class LowSignIn
             switch (stage)
             {
                 case ["stage", "click", var x, var y]:
-                    MainWindow.Click(int.Parse(x), int.Parse(y));
+                    lastClick = (int.Parse(x), int.Parse(y));
+                    MainWindow.Click(lastClick.Value.X, lastClick.Value.Y);
                     break;
                 case ["stage", "activated", var item]:
-                    var seen = Until(15_000, () => Count(serverLog, activation) > activations);
-                    activations = Count(serverLog, activation);
+                    var seen = Until(15_000, () => Count(serverLog, Activation) > activations);
+                    activations = Count(serverLog, Activation);
                     Set(item == "signin" ? "signin" : "again", seen, seen ? "the server's log says that the client is activated" : "the server's log says nothing of an activated client");
                     break;
                 case ["stage", "integrity", var item, var id]:
@@ -171,13 +183,19 @@ internal static unsafe partial class LowSignIn
         if (!isChanged && exit == 3)
         {
             string Log() => Shared(serverLog) is var all ? all[Math.Min(logBefore, all.Length)..] : "";
-            var isKnown = Passed("question") && Until(5000, () => LowSignInVerdict.IsNotNegotiated(Log(), relay.ServerClosedAfterNegotiating));
+            var (isSilent, isInside) = (false, false);
+            var isKnown = Passed("question") && Until(5000, () =>
+                (isSilent = LowSignInVerdict.IsNotNegotiated(Log(), relay.ServerClosedAfterNegotiating))
+                | (isInside = LowSignInVerdict.IsRequestInsideTls(Log(), relay.ServerSelectedCredSsp)));
             var reason = string.Join("; ", said.GetValueOrDefault("signin", []).Select(s => s.Facts));
             var errors = Log().Split('\n').Where(l => l.Contains("[ERROR]", StringComparison.Ordinal)).TakeLast(8).ToArray();
             foreach (var error in errors) Console.WriteLine($"    server: {error.Trim()}");
-            var line = isKnown
-                ? $"UNCHANGED PRODUCT | not possible with this server: it refuses a client whose serverSelectedProtocol is not the negotiated protocol, and this client did not negotiate. Seen: {reason}"
-                : $"UNCHANGED PRODUCT did not sign in, reason not known: {reason}";
+            var line = !isKnown ? $"UNCHANGED PRODUCT did not sign in, reason not known: {reason}"
+                : isInside ? "UNCHANGED PRODUCT | not possible with this server: after CredSSP the program sends its X.224 connection request inside TLS, which FreeRDP does not expect there. "
+                    + "Shown by the server's own line: its state CONNECTION_STATE_MCS_CREATE_REQUEST is reached only after CredSSP was passed, so it took the credentials of the unchanged product at low integrity. "
+                    + $"Not shown: a session, a picture, keys, or anything after that. Seen: {reason}"
+                : isSilent ? $"UNCHANGED PRODUCT | not possible with this server: it refuses a client whose serverSelectedProtocol is not the negotiated protocol, and this client did not negotiate. Seen: {reason}"
+                : reason;
             Console.WriteLine(line);
             File.WriteAllText($"{results}/unchanged.txt", line + "\n" + string.Concat(errors.Select(e => e.Trim() + "\n")));
             if (isKnown) return 3;
@@ -192,6 +210,7 @@ internal static unsafe partial class LowSignIn
         var table = new List<string> { isChanged ? "THE PRODUCT WITH ONE VALUE CHANGED: PutNegotiateSecurity is true, false in the product" : "THE UNCHANGED PRODUCT, the relay negotiating" };
         foreach (var item in Required.Concat(said.Keys).Distinct())
             table.Add($"{(Passed(item) ? "PASS" : "FAIL")} | {item} | {(said.TryGetValue(item, out var list) ? string.Join("; ", list.Select(s => s.Facts)) : "not reached")}");
+        if (neverTold) table.Add("NOTE | signin | this server never tells the client that the sign-in is complete; the server's own lines stand for that report, and everything after it is the program's own");
         table.AddRange(notTested.Select(n => $"NOT TESTED | {n.Item} | {n.Why}"));
         Console.WriteLine();
         foreach (var row in table) Console.WriteLine(row);

@@ -55,7 +55,6 @@ internal static unsafe partial class LowSignIn
         var user = (SecurityIdentifier)new NTAccount(Environment.MachineName, name).Translate(typeof(SecurityIdentifier));
         var serverLog = Setting("FASTREMOTE_NLA_LOG");
         var relay = new LowSignInRelay(IPEndPoint.Parse(Setting("FASTREMOTE_NLA_SERVER")), negotiates: !isChanged);
-        const string activation = "shadow_client_post_connect]: Client from";
 
         // The user's own token, to look at that user's processes where an administrator may not.
         if (LogonUserW(name, ".", secret, 2, 0, out var asUser) == 0) throw new InvalidOperationException($"LogonUser failed, error {Marshal.GetLastPInvokeError()}.");
@@ -67,7 +66,8 @@ internal static unsafe partial class LowSignIn
         }
 
         var already = ProcessesOf(program);
-        var activations = Count(serverLog, activation);
+        var activations = Count(serverLog, Activation);
+        var (mark, lastClick) = (activations, ((int X, int Y)?)null);
         var folder = $"{results}/app";
         var start = new ProcessStartInfo(program)
         {
@@ -92,21 +92,33 @@ internal static unsafe partial class LowSignIn
             app.StandardInput.WriteLine(string.Join('|', Setting("FASTREMOTE_TEST_USER"), Setting("FASTREMOTE_TEST_HOST"), relay.Port, Setting("FASTREMOTE_TEST_PASSWORD")));
             var isFirstClick = true;
             var clock = Stopwatch.StartNew();
+            var hasScene = new HashSet<string>();
+            void Result(string item, bool passed, string facts)
+            {
+                set(item, passed, facts);
+                if (!passed && hasScene.Add(item)) Scene(results, item, app.Id, lastClick);
+            }
             while (app.StandardOutput.ReadLine() is { } line)
             {
                 Console.WriteLine($"    {clock.ElapsedMilliseconds,6} ms: {line}");
-                if (line.Split('\t') is ["result", var item, var verdict, var facts]) set(item, verdict == "pass", facts);
+                if (line.StartsWith(NeverTold, StringComparison.Ordinal)) set("note", true, "this server never tells the client that the sign-in is complete; the server's own lines stand for it");
+                if (line.StartsWith(FirstClick, StringComparison.Ordinal)) File.WriteAllText($"{results}/first-click-not-answered.txt", line);
+                if (line.Split('\t') is ["result", var item, var verdict, var facts]) Result(item, verdict == "pass", facts);
                 if (!line.StartsWith("stage ", StringComparison.Ordinal)) continue;
                 var stage = line.Split(' ');
+                var answer = "ok";
                 try
                 {
-                    switch (stage)
+                    if (CommonStage(stage, serverLog, results, app.Id, lastClick, ref mark) is { } told) answer = told;
+                    else switch (stage)
                     {
                         case ["stage", "click", var x, var y]:
                             // A window of a process that was not started from the window in front can come up behind.
-                            if (isFirstClick) foreach (var window in MainWindow.ShownOfProcess(app.Id)) MainWindow.Raise(window);
+                            // Raised, and not left above all others: the question must be able to come up above it.
+                            if (isFirstClick) foreach (var window in MainWindow.ShownOfProcess(app.Id)) { MainWindow.Raise(window); Lower(window); }
                             isFirstClick = false;
-                            MainWindow.Click(int.Parse(x), int.Parse(y));
+                            lastClick = (int.Parse(x), int.Parse(y));
+                            MainWindow.Click(lastClick.Value.X, lastClick.Value.Y);
                             break;
                         case ["stage", "connection", var id]:
                             var made = int.Parse(id);
@@ -117,23 +129,23 @@ internal static unsafe partial class LowSignIn
                                 connection = OpenProcess(synchronize | queryLimited, 0, made);
                                 return connection != 0 ? TokenOf(connection).User : throw new InvalidOperationException($"OpenProcess, error {Marshal.GetLastPInvokeError()}");
                             });
-                            set("connection", level == 0x1000 && whose == user && has is ["SeChangeNotifyPrivilege"],
+                            Result("connection", level == 0x1000 && whose == user && has is ["SeChangeNotifyPrivilege"],
                                 $"the connection process {made} has integrity 0x{level:X}, user {(whose == user ? "the made one" : whose.Value)}, the label \"{label}\" and the privileges {string.Join(" ", has)}");
                             break;
                         case ["stage", "activated", _]:
-                            var isSeen = Until(15_000, () => Count(serverLog, activation) > activations);
-                            set("signin", isSeen, isSeen ? "the server's log says that the client is activated" : "the server's log says nothing of an activated client");
+                            var isSeen = Until(15_000, () => Count(serverLog, Activation) > activations);
+                            Result("signin", isSeen, isSeen ? "the server's log says that the client is activated" : "the server's log says nothing of an activated client");
                             break;
                         case ["stage", "gone"]:
                             var time = Stopwatch.StartNew();
                             var ended = connection != 0 && WaitForSingleObject(connection, 10_000) == 0;
-                            set("close", ended && time.ElapsedMilliseconds < 4000,
+                            Result("close", ended && time.ElapsedMilliseconds < 4000,
                                 ended ? $"the process ended {time.ElapsedMilliseconds} ms after the tab was closed" : "the connection process was not seen to end");
                             break;
                     }
                 }
-                catch (Exception problem) when (problem is not OutOfMemoryException) { set(stage[1], false, $"{problem.GetType().Name}: {problem.Message}"); }
-                app.StandardInput.WriteLine("ok");
+                catch (Exception problem) when (problem is not OutOfMemoryException) { Result(stage[1], false, $"{problem.GetType().Name}: {problem.Message}"); }
+                app.StandardInput.WriteLine(answer);
             }
             set("connecting", relay.Connections > 0, $"{relay.Connections} connection(s) of the program arrived at the relay");
             var exit = app.WaitForExit(20_000) ? app.ExitCode : -1;
@@ -146,6 +158,15 @@ internal static unsafe partial class LowSignIn
             if (!app.HasExited) app.Kill();
             if (connection != 0) CloseHandle(connection);
         }
+    }
+
+    private const string FirstClick = "TOLD: the first real click";
+
+    private static void Lower(nint window)
+    {
+        const nint notTopmost = -2;
+        const uint noSize = 0x1, noMove = 0x2, noActivate = 0x10;
+        SetWindowPos(window, notTopmost, 0, 0, 0, 0, noSize | noMove | noActivate);
     }
 
     private static int[] ProcessesOf(string program) => [.. Process.GetProcessesByName(Path.GetFileNameWithoutExtension(program)).Select(p => p.Id)];
@@ -221,6 +242,7 @@ internal static unsafe partial class LowSignIn
 
     [LibraryImport("advapi32", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     private static partial int LogonUserW(string name, string domain, string password, int type, int provider, out SafeAccessTokenHandle token);
+    [LibraryImport("user32")] private static partial int SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
     [LibraryImport("kernel32")] private static partial int WaitForSingleObject(nint handle, uint milliseconds);
     [LibraryImport("kernel32")] private static partial uint GetCurrentThreadId();
     [LibraryImport("user32", SetLastError = true)] private static partial nint GetProcessWindowStation();
