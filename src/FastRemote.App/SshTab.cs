@@ -117,14 +117,15 @@ internal sealed class SshTab : Tab
         byte[]? password = null;
         try
         {
-            var user = account?.User;
+            var user = Another ? Typed : account?.User;
             if (saved && OperatingSystem.IsWindows()) password = Secrets.Open(account!.Secret!, account.Id.ToString());
-            else if (Host.KeyFile is null || user is null)
+            else if (Another || Host.KeyFile is null || user is null)
             {
                 while (!Window.MayAsk(this))
                     if (!await WaitToAsk("登入這台主機需要帳號或密碼。", account, false, IsWanted)) return;
-                if (await PasswordWindow.Ask(Window, Host, user, withPassword: Host.KeyFile is null) is not { } typed) { stop.ThrowIfCancellationRequested(); NotConnected("沒有送出任何帳號或密碼。"); return; }
+                if (await PasswordWindow.Ask(Window, Host, user, withPassword: Another || Host.KeyFile is null) is not { } typed) { stop.ThrowIfCancellationRequested(); NotConnected("沒有送出任何帳號或密碼。"); return; }
                 (user, password) = (typed.User, typed.Password);
+                if (Another) Typed = user;
             }
             stop.ThrowIfCancellationRequested();
             _trial = Trial.Begin("SSH");
@@ -141,7 +142,7 @@ internal sealed class SshTab : Tab
                 if (saved && !MayStillSendHere(account!)) return;
                 var settings = new SshSettings
                 {
-                    Host = Host.Address, Port = Host.RealPort, User = user!, Password = password is { Length: > 0 } ? password : null, KeyFile = Host.KeyFile, KeyPassphrase = passphrase,
+                    Host = Host.Address, Port = Host.RealPort, User = user!, Password = password is { Length: > 0 } ? password : null, KeyFile = Another ? null : Host.KeyFile, KeyPassphrase = passphrase,
                     Columns = columns, Rows = rows,
                 };
                 var keys = new HostKeys(Book.Now.Servers.Where(s => s.Kind != CertificateRule.Kind).Select(s => new HostKey(s.Host, s.Port, s.Kind, s.Fingerprint)));

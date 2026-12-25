@@ -19,11 +19,11 @@ internal sealed class CredentialCard
     private readonly TaskCompletionSource<TypedSignIn?> _done = new();
     private readonly TextBox _user, _domain, _password = PasswordBox.Make();
 
-    public CredentialCard(Account? account)
+    public CredentialCard(Account? account, bool mayKeep = true)
     {
         _user = new TextBox { Text = account?.User ?? "", MaxLength = 200 };
         _domain = new TextBox { Text = account?.Domain ?? "", MaxLength = 200, PlaceholderText = "沒有就留空" };
-        var keep = new CheckBox { Content = "加密儲存密碼（只有您的 Windows 帳號能解開）", IsChecked = false };
+        var keep = new CheckBox { Content = "加密儲存密碼（只有您的 Windows 帳號能解開）", IsChecked = false, IsVisible = mayKeep };
         var problem = Look.Paragraph("", Look.Danger);
         problem.IsVisible = false;
         void Say(string text) => (problem.Text, problem.IsVisible) = (text, true);

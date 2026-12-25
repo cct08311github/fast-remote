@@ -390,6 +390,46 @@ internal static class SelfTest
     }
 
     /// <summary>Several hosts chosen in the side list, with a list of 1000.</summary>
+    /// <summary>A host whose saved password may be sent, opened with another account instead.</summary>
+    private static async Task AnotherAccount(MainWindow window, Action<bool, string> require, Action<Window, string> save, Func<int, Task> settle)
+    {
+        var before = window.Book.Now;
+        var account = new Account { Id = Guid.NewGuid(), Name = "存好的", User = "saved", Protocol = Protocol.Ssh, Secret = [1, 2, 3] };
+        var host = new Host { Id = Guid.NewGuid(), Name = "別的帳號", Address = "127.0.0.1", Port = 1, Protocol = Protocol.Ssh, Account = account.Id };
+        window.Book.Change(n => n with { Accounts = [.. n.Accounts, account], Hosts = [.. n.Hosts, host] });
+        window.Book.Change(n => n with { Hosts = [.. n.Hosts.Select(h => h.Id == host.Id ? h with { Allowed = n.AllowanceFor(h) } : h)] });
+        var listed = window.Book.Now;
+        require(listed.MaySendPassword(listed.Hosts.Single(h => h.Id == host.Id)), "The made-up host may not get its saved password.");
+        window.Activate();
+        _ = window.OpenAs(host);
+        await settle(800);
+        var tab = window.Tabs.Single(t => t.Host.Id == host.Id);
+        PasswordWindow? Question() => window.OwnedWindows.OfType<PasswordWindow>().SingleOrDefault();
+        var question = Question();
+        require(question is not null, "With another account nothing is asked, so the saved password would be used.");
+        require(!tab.UsesSavedPassword, "With another account the attempt still holds the saved password.");
+        if (question is not null)
+        {
+            var boxes = question.GetVisualDescendants().OfType<TextBox>().ToArray();
+            (boxes[0].Text, boxes[1].Text) = ("otherperson", "made-up");
+            Press(question, "連線");
+            await settle(1500);
+            require(tab.Typed == "otherperson" && window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "帳號 otherperson"), "The tab does not say which account it uses.");
+            save(window, "another");
+            var now = window.Book.Now;
+            require(now.Accounts.SequenceEqual(listed.Accounts) && now.Hosts.SequenceEqual(listed.Hosts) && !window.Book.Undo.Can, "Something of the typed account is in the list.");
+            tab.Connect();
+            await settle(800);
+            var again = Question();
+            require(again?.GetVisualDescendants().OfType<TextBox>().Select(b => b.Text ?? "").SequenceEqual(["otherperson", ""]) == true, "A reconnect does not ask for the password again.");
+            again?.Close();
+            await settle(300);
+        }
+        window.Close(tab);
+        window.Book.Change(_ => before);
+        await settle(200);
+    }
+
     private static void Press(Window window, string title) => window.GetVisualDescendants().OfType<Button>()
         .First(b => b.Content as string == title || (b.Content as TextBlock)?.Text == title).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
 
@@ -558,6 +598,7 @@ internal static class SelfTest
         {
             await Settle(600);
             Save(window, "empty");
+            await AnotherAccount(window, Require, Save, Settle);
             var hosts = window.Book.Now.Hosts;
             var other = new SshTab(window, hosts[42]);
             window.Add(other);

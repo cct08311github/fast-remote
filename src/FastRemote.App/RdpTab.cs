@@ -78,6 +78,7 @@ internal sealed partial class RdpTab : Tab
                     Set(TabState.Ended, "尚未連線");
                     return;
                 }
+                if (Another) Typed = typed.Domain.Length > 0 ? $"{typed.Domain}\\{typed.User}" : typed.User;
                 // The password was typed for the address that was shown, not for one that has been written since.
                 if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } listed)
                 {
@@ -111,7 +112,8 @@ internal sealed partial class RdpTab : Tab
     /// </summary>
     private async Task<TypedSignIn?> AskHere(Account? account)
     {
-        var asking = _asking = new CredentialCard(account);
+        var asking = _asking = new CredentialCard(account, mayKeep: !Another);
+        if (Another) asking.User.Text = Typed ?? "";
         var domain = account?.Domain is { Length: > 0 } given ? $"，網域 {given}" : "";
         ShowCard($"登入 {Host.Address}", $"連接埠 {Host.RealPort}{domain}。密碼只送出一次；沒有勾選儲存就只用在這次連線。", asking.View);
         Set(TabState.Ended, "等待帳號密碼");

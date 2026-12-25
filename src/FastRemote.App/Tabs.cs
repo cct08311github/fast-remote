@@ -33,6 +33,15 @@ internal abstract class Tab : ISigningIn
     protected MainWindow Window { get; }
     protected HostBook Book => Window.Book;
     public Host Host { get; protected set; }
+    /// <summary>
+    /// Opened to sign in with an account that the person types. No saved account or key file is used, nothing typed is
+    /// stored, and every connect asks again.
+    /// </summary>
+    public bool Another { get; set; }
+    /// <summary>In such a tab, the user name that was typed last, for the tab and for the next question. Never a password.</summary>
+    public string? Typed { get; protected set; }
+    /// <summary>For the self-test: whether the attempt under way is one with a saved password.</summary>
+    public bool UsesSavedPassword => _sent is not null;
     public string HostName => Host.Name;
     public Panel Content { get; } = new() { Background = Look.Desk };
     public TabState State { get; private set; }
@@ -52,7 +61,7 @@ internal abstract class Tab : ISigningIn
     {
         var now = Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) ?? Host;
         // A tab speaks one protocol, and so does an account.
-        if (now.Protocol != Host.Protocol) { Window.Close(this); Window.Open(now, byPerson: false); return; }
+        if (now.Protocol != Host.Protocol) { Window.Close(this); if (!Another) Window.Open(now, byPerson: false); return; }
         Host = now;
         NothingSent = true;
         (_sent, _proving, _attempt, _dontWait) = (null, false, null, false);
@@ -201,6 +210,7 @@ internal abstract class Tab : ISigningIn
         // A tab speaks one protocol, so another one takes its place.
         if (listed.Protocol != Host.Protocol) { Connect(); return null; }
         Host = listed;
+        if (Another) return (null, false);
         var account = Book.Now.AccountOf(Host);
         // A remote desktop takes no password without a user name, so there is nothing to ask about then.
         if (account?.Secret is null || Host.Protocol == Protocol.Rdp && account.User.Length == 0) return (account, false);
@@ -258,7 +268,7 @@ internal abstract class Tab : ISigningIn
                 return false;
             }
             // What would be asked is about the host and the account as they were.
-            if (now.Protocol != Host.Protocol || now.Address != Host.Address || now.RealPort != Host.RealPort || now.KeyFile != Host.KeyFile || !ReferenceEquals(Book.Now.AccountOf(now), account))
+            if (now.Protocol != Host.Protocol || now.Address != Host.Address || now.RealPort != Host.RealPort || now.KeyFile != Host.KeyFile || !Another && !ReferenceEquals(Book.Now.AccountOf(now), account))
             {
                 Connect();
                 return false;

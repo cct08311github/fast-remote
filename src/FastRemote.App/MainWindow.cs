@@ -159,6 +159,24 @@ internal sealed class MainWindow : Window
         if (byPerson) Dispatcher.UIThread.Post(() => Remember(host.Id), DispatcherPriority.Background);
     }
 
+    /// <summary>
+    /// A tab that signs in with what the person types, for this tab only. A connection that is open is not ended for it.
+    /// </summary>
+    public async Task OpenAs(Host host)
+    {
+        if (TabOf(host) is { } open)
+        {
+            if (open.State != TabState.Ended) { Select(open); await Ask.Tell(this, "這台主機已經有開著的分頁", "請先關閉那個分頁，再用其他帳號連線。"); return; }
+            Close(open);
+        }
+        var tab = Make(host);
+        tab.Another = true;
+        Add(tab);
+        _justOpened = tab;
+        tab.Connect();
+        Dispatcher.UIThread.Post(() => Remember(host.Id), DispatcherPriority.Background);
+    }
+
     /// <summary>For 「最近使用」. It is no more than a convenience: a list that cannot be written says so elsewhere.</summary>
     private void Remember(Guid host)
     {
@@ -264,6 +282,7 @@ internal sealed class MainWindow : Window
             Background = current ? Look.Panel : Brushes.Transparent, BorderBrush = current ? Look.Of(place) : Brushes.Transparent, BorderThickness = new Thickness(0, 3, 0, 0),
             CornerRadius = new CornerRadius(5, 5, 0, 0), Height = 35, Padding = new Thickness(12, 0, 5, 0), Child = Look.Row(8, square, name, close),
         };
+        if (tab.Another) ((StackPanel)head.Child).Children.Insert(2, Look.Text(tab.Typed is { } who ? $"帳號 {who}" : "其他帳號", Look.Quiet, 11));
         // A question waits until the person comes here.
         if (tab.IsWaitingForAnswer) ((StackPanel)head.Child).Children.Insert(2, Look.Text("需要回答", Look.Danger, 11, FontWeight.SemiBold));
         ToolTip.SetTip(head, $"{Book.Now.PathOf(tab.Host)}\n{tab.Host.Address}　{tab.Detail}".Trim());
