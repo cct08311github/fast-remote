@@ -9,6 +9,8 @@ namespace FastRemote.Identity;
 internal static unsafe partial class Native
 {
     public struct SidAndAttributes { public nint Sid; public uint Attributes; }
+    public struct UnicodeString { public ushort Length, Maximum; public char* Buffer; }
+    public struct ObjectAttributes { public uint Length; public nint Root; public UnicodeString* Name; public uint Attributes; public nint Security, Quality; }
     public struct SecurityAttributes { public uint Length; public nint Descriptor; public int Inherit; }
     public struct SecurityCapabilities { public nint Container; public SidAndAttributes* Capabilities; public uint Count, Reserved; }
     public struct ProcessInformation { public nint Process, Thread; public uint ProcessId, ThreadId; }
@@ -44,23 +46,36 @@ internal static unsafe partial class Native
         return SendInput(2, both, sizeof(Input));
     }
 
-    public static bool PutClipboard(nint window, string text)
+    // Another program can have the clipboard open for a moment.
+    private static bool Open(nint window, out int error)
+    {
+        for (var clock = System.Diagnostics.Stopwatch.StartNew(); ; Thread.Sleep(50))
+        {
+            var opened = OpenClipboard(window) != 0;
+            error = opened ? 0 : Marshal.GetLastPInvokeError();
+            if (opened || clock.ElapsedMilliseconds > 1000) return opened;
+        }
+    }
+
+    public static bool PutClipboard(nint window, string text, out int error)
     {
         var memory = GlobalAlloc(0x2, (nuint)((text.Length + 1) * 2));
         var to = (char*)GlobalLock(memory);
         text.CopyTo(new Span<char>(to, text.Length));
         to[text.Length] = '\0';
         GlobalUnlock(memory);
-        if (OpenClipboard(window) == 0) return false;
+        if (!Open(window, out error)) return false;
         EmptyClipboard();
         var put = SetClipboardData(13, memory) != 0;
+        if (!put) error = Marshal.GetLastPInvokeError();
         CloseClipboard();
         return put;
     }
 
-    public static string GetClipboard()
+    /// <summary>The text there, empty without one, or null when the clipboard could not be opened.</summary>
+    public static string? GetClipboard(out int error)
     {
-        if (OpenClipboard(0) == 0) return "";
+        if (!Open(0, out error)) return null;
         var memory = GetClipboardData(13);
         var from = memory != 0 ? (char*)GlobalLock(memory) : null;
         var text = from != null ? new string(from) : "";
@@ -118,6 +133,11 @@ internal static unsafe partial class Native
     [LibraryImport("advapi32", SetLastError = true)] public static partial int ConvertStringSecurityDescriptorToSecurityDescriptorW(char* text, uint revision, nint* descriptor, nint size);
     [LibraryImport("advapi32", SetLastError = true)] public static partial int GetSecurityDescriptorDacl(nint descriptor, int* present, nint* acl, int* defaulted);
     [LibraryImport("advapi32", SetLastError = true)] public static partial int SetKernelObjectSecurity(nint handle, uint information, nint descriptor);
+    [LibraryImport("ntdll")] public static partial int NtOpenEvent(nint* handle, uint access, ObjectAttributes* attributes);
+    [LibraryImport("ntdll")] public static partial uint RtlNtStatusToDosError(int status);
+    [LibraryImport("kernel32", SetLastError = true)] public static partial int GetAppContainerNamedObjectPath(nint token, nint sid, uint length, char* path, uint* needed);
+    [LibraryImport("kernel32")] public static partial int ProcessIdToSessionId(uint process, uint* session);
+    [LibraryImport("user32")] public static partial nint FindWindowExW(nint parent, nint after, nint kind, nint title);
     [LibraryImport("userenv")] public static partial int CreateAppContainerProfile(char* name, char* display, char* description, SidAndAttributes* capabilities, uint count, nint* sid);
     [LibraryImport("userenv")] public static partial int DeleteAppContainerProfile(char* name);
     [LibraryImport("user32", SetLastError = true)] public static partial nint CreateWindowExW(uint extended, char* windowClass, char* title, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint data);
@@ -132,9 +152,9 @@ internal static unsafe partial class Native
     [LibraryImport("user32")] public static partial nint CallNextHookEx(nint hook, int code, nint w, nint l);
     [LibraryImport("user32")] private static partial uint MapVirtualKeyW(uint code, uint kind);
     [LibraryImport("user32")] private static partial uint SendInput(uint count, Input* inputs, int size);
-    [LibraryImport("user32")] private static partial int OpenClipboard(nint window);
+    [LibraryImport("user32", SetLastError = true)] private static partial int OpenClipboard(nint window);
     [LibraryImport("user32")] private static partial int EmptyClipboard();
-    [LibraryImport("user32")] private static partial nint SetClipboardData(uint format, nint memory);
+    [LibraryImport("user32", SetLastError = true)] private static partial nint SetClipboardData(uint format, nint memory);
     [LibraryImport("user32")] private static partial nint GetClipboardData(uint format);
     [LibraryImport("user32")] private static partial int CloseClipboard();
 }

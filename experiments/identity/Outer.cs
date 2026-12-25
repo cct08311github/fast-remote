@@ -20,9 +20,11 @@ internal static class Outer
             }
         }
         foreach (var stream in new[] { parent.Output, parent.Errors }) Started.Lines(stream, Keep);
-        var finished = Native.WaitForSingleObject(parent.Process, 15 * 60 * 1000) == 0;
+        // Above what the ways can take together, each with the time to end it; the parent writes its table after each.
+        var limit = Way.All.Sum(w => w.Seconds + 30) + 90;
+        var finished = Native.WaitForSingleObject(parent.Process, (uint)limit * 1000) == 0;
         Thread.Sleep(1000);
-        Keep($"the parent {(finished ? parent.State : "did not finish in 15 minutes")}");
+        Keep($"the parent {(finished ? parent.State : $"did not finish in {limit} s")}");
         uint code = 1;
         unsafe { if (finished) Native.GetExitCodeProcess(parent.Process, &code); }
         return (int)code;

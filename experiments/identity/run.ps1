@@ -17,7 +17,14 @@ if ($LASTEXITCODE) { throw "icacls results: $LASTEXITCODE" }
 
 # The server with accounts of its own, unless an earlier step of the job has set it up. What the script leaves for
 # later steps is taken over here.
-if (-not $env:FASTREMOTE_NLA_SERVER) {
+$answers = $false
+if ($env:FASTREMOTE_NLA_SERVER) {
+    $ip, $port = $env:FASTREMOTE_NLA_SERVER -split ':'
+    $probe = [Net.Sockets.TcpClient]::new()
+    try { $probe.Connect($ip, [int]$port); $answers = $true } catch { } finally { $probe.Dispose() }
+    if (-not $answers) { "the server of the earlier step does not answer: setting it up again"; wsl --unregister target; $global:LASTEXITCODE = 0 }
+}
+if (-not $answers) {
     $before = @(Get-Content $env:GITHUB_ENV -ErrorAction Ignore).Count
     & "$root/tools/prepare-nla-server.ps1"
     foreach ($line in @(Get-Content $env:GITHUB_ENV) | Select-Object -Skip $before) {
@@ -32,5 +39,10 @@ $kept = @(Get-Content $hosts) | Where-Object { $_ -notmatch '\btarget\.test\b' }
 Set-Content $hosts ($kept + "$address target.test")
 Clear-DnsClientCache
 
+# No password of an earlier step goes on to the processes of this one; the parent takes the server's from the rest.
+Get-ChildItem env: | Where-Object { $_.Name -match 'PASSWORD' -and $_.Name -ne 'FASTREMOTE_TEST_PASSWORD' } |
+    ForEach-Object { Remove-Item "env:$($_.Name)" }
+& "$published/Identity.exe" selftest
+if ($LASTEXITCODE) { throw "selftest: $LASTEXITCODE" }
 & "$published/Identity.exe" outer $results
 exit $LASTEXITCODE
