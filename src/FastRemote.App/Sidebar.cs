@@ -28,6 +28,10 @@ internal sealed class Sidebar : Border
     private readonly HashSet<Guid> _shut = [];
     private Dictionary<Guid, TabState> _states = [];
     private Tab? _followed;
+    private (Point At, IReadOnlyList<Guid> Hosts, Guid? Group)? _press;
+    private bool _dragging;
+    private IPointer? _held;
+    private Border? _marked;
 
     public Sidebar(MainWindow window)
     {
@@ -56,6 +60,40 @@ internal sealed class Sidebar : Border
             menu.ShowAt((Control)e.Source!, showAtPointer: true);
             e.Handled = true;
         });
+
+        // Dragging. The list itself holds the pointer, so that leaving a row does not end it.
+        _list.AddHandler(PointerPressedEvent, (_, e) =>
+        {
+            _press = null;
+            if (!e.GetCurrentPoint(_list).Properties.IsLeftButtonPressed || (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Shift | KeyModifiers.Meta)) != 0) return;
+            if (LineOf(e.Source) is not { } line || line.Host is null && line.Group is null) return;
+            // Said now: the press on one of several chosen rows chooses that one alone.
+            var chosen = Chosen;
+            _press = (e.GetPosition(_list), line.Host is { } host ? chosen.Contains(host.Id) ? chosen : [host.Id] : [], line.Group?.Id);
+        }, RoutingStrategies.Tunnel);
+        _list.AddHandler(PointerMovedEvent, (_, e) =>
+        {
+            if (_press is not { } press) return;
+            if (!e.GetCurrentPoint(_list).Properties.IsLeftButtonPressed) { EndDrag(); return; }
+            var at = e.GetPosition(_list);
+            if (!_dragging && Math.Abs(at.X - press.At.X) + Math.Abs(at.Y - press.At.Y) < 8) return;
+            _dragging = true;
+            e.Pointer.Capture(_list);
+            _held = e.Pointer;
+            Over(at);
+        }, handledEventsToo: true);
+        _list.AddHandler(PointerReleasedEvent, (_, e) =>
+        {
+            if (_dragging && _press is { } press && Target(e.GetPosition(_list), press) is { } target) Drop(press.Hosts, press.Group, target.Into);
+            EndDrag();
+        }, handledEventsToo: true);
+        _list.PointerCaptureLost += (_, _) => EndDrag();
+        _list.AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (e.Key != Key.Escape || !_dragging) return;
+            EndDrag();
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel);
 
         var more = Look.IconButton(Look.MoreIcon, "更多", () => { });
         more.Flyout = Menu(("新增群組…", () => window.Edit((Group?)null)), ("帳號…", window.ShowAccounts), ("匯入主機…", () => window.AddMany(from: ManyWindow.From.File)), ("匯出清單…", window.ExportHosts), ("試用結果…", window.ShowTrial));
@@ -148,7 +186,7 @@ internal sealed class Sidebar : Border
             ToolTip.SetTip(row, $"{host.Address}{(host.Note.Length > 0 ? "\n" + host.Note : "")}");
         }
         else row.Children.Add(Look.Row(7, Look.Icon(line.Open ? Look.DownIcon : Look.RightIcon, 12, Look.Quiet), Look.Square(line.Place), Look.Text(line.Title, weight: FontWeight.SemiBold)));
-        var area = new Border { Background = Brushes.Transparent, Child = row };
+        var area = new Border { Background = Brushes.Transparent, CornerRadius = new CornerRadius(5), Child = row };
         area.Tapped += (_, e) =>
         {
             // With Ctrl or Shift the click only chooses.
@@ -159,6 +197,58 @@ internal sealed class Sidebar : Border
         area.DoubleTapped += (_, _) => { if (line.Host is not null) Use(line); };
         return area;
     }
+
+    /// <summary>Where letting go would put what is dragged, or null where it would do nothing.</summary>
+    private (Guid? Into, Control? Row)? Target(Point at, (Point At, IReadOnlyList<Guid> Hosts, Guid? Group) press)
+    {
+        if (at.X < 0 || at.Y < 0 || at.X > _list.Bounds.Width || at.Y > _list.Bounds.Height) return null;
+        var row = (_list.InputHitTest(at) as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true);
+        // Below the last row is the top.
+        Guid? into = null;
+        if (row?.DataContext is Line line)
+        {
+            if (line.Among || line.Id == Favorites) return null;
+            into = line.Group?.Id ?? line.Host?.Group;
+        }
+        var now = _window.Book.Now;
+        var may = press.Group is { } group
+            ? now.MayMoveGroup(group, into) && now.Groups.FirstOrDefault(g => g.Id == group)?.Parent != into
+            : now.Hosts.Any(h => press.Hosts.Contains(h.Id) && h.Group != into);
+        return may ? (into, row) : null;
+    }
+
+    private void Over(Point at)
+    {
+        // Near an edge the list goes on, so that a group out of sight can be reached.
+        if (_list.Scroll is { } scroll && (at.Y < 24 || at.Y > _list.Bounds.Height - 24))
+            scroll.Offset = scroll.Offset.WithY(scroll.Offset.Y + (at.Y < 24 ? -20 : 20));
+        var target = _press is { } press ? Target(at, press) : null;
+        Mark(target?.Row?.GetVisualDescendants().OfType<Border>().FirstOrDefault(b => b.Child is DockPanel));
+        _list.Cursor = new Cursor(target is null ? StandardCursorType.No : StandardCursorType.DragMove);
+    }
+
+    private void Mark(Border? row)
+    {
+        if (_marked is not null) _marked.Background = Brushes.Transparent;
+        _marked = row;
+        if (row is null) return;
+        row.Background = Look.Line;
+    }
+
+    private void EndDrag()
+    {
+        var held = _held;
+        (_press, _dragging, _held) = (null, false, null);
+        held?.Capture(null);
+        Mark(null);
+        _list.Cursor = Cursor.Default;
+    }
+
+    internal void Drop(IReadOnlyList<Guid> hosts, Guid? group, Guid? into) =>
+        _ = _window.Change(() => _window.Book.Change(i => i.Moved(hosts, group is { } id ? [id] : [], into)));
+
+    /// <summary>The row of a host or a group, not the one among the favorites; -1 when it is not shown.</summary>
+    internal int RowOf(Guid id) => (_list.ItemsSource as List<Line>)?.FindIndex(l => l.Id == id && !l.Among) ?? -1;
 
     private static Line? LineOf(object? source) => (source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext as Line;
 

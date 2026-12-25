@@ -422,6 +422,36 @@ internal static class SelfTest
         window.SearchBox.Hide();
         require(all < 100 && move < 100 && search < 100, $"Too slow with 1000 hosts: all {all:0}, move {move:0}, search {search:0} ms.");
         window.Book.Change(_ => before);
+        await settle(300);
+
+        // With the pointer: a host onto another group, given up with Esc and then let go.
+        Group one = new() { Id = Guid.NewGuid(), Name = "甲" }, two = new() { Id = Guid.NewGuid(), Name = "乙" };
+        var dragged = new Host { Id = Guid.NewGuid(), Name = "拖我", Address = "192.0.2.1", Group = one.Id };
+        window.Book.Change(_ => new Inventory { Groups = [one, two], Hosts = [dragged] });
+        await settle(300);
+        using var pointer = new Avalonia.Input.Pointer(1, PointerType.Mouse, true);
+        var held = new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed);
+        var let = new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased);
+        Point On(Guid id) => list.ContainerFromIndex(sidebar.RowOf(id))!.TranslatePoint(new Point(60, 14), window)!.Value;
+        foreach (var giveUp in new[] { true, false })
+        {
+            var source = list.ContainerFromIndex(sidebar.RowOf(dragged.Id))!.GetVisualDescendants().OfType<Border>().First(x => x.Child is DockPanel);
+            var (start, goal) = (On(dragged.Id), On(two.Id));
+            source.RaiseEvent(new PointerPressedEventArgs(source, pointer, window, start, 0, held, KeyModifiers.None));
+            source.RaiseEvent(new PointerEventArgs(InputElement.PointerMovedEvent, source, pointer, window, goal, 0, held, KeyModifiers.None));
+            await settle(100);
+            if (!giveUp) save(window, "drag");
+            if (giveUp) list.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
+            list.RaiseEvent(new PointerReleasedEventArgs(list, pointer, window, goal, 0, let, KeyModifiers.None, MouseButton.Left));
+            await settle(100);
+            require(window.Book.Now.Hosts.Single().Group == (giveUp ? one.Id : two.Id), giveUp ? "Esc does not give up a drag." : "Dragging a host onto a group does not move it.");
+        }
+        sidebar.Drop([], two.Id, one.Id);
+        await settle(100);
+        require(window.Book.Now.Groups.Single(g => g.Id == two.Id).Parent == one.Id, "A dropped group does not move.");
+        sidebar.Drop([], one.Id, two.Id);
+        require(window.Book.Now.Groups.Single(g => g.Id == one.Id).Parent is null, "A group went into one of its own.");
+        window.Book.Change(_ => before);
         return $"1000 hosts: choose all {all:0} ms, move 500 {move:0} ms, search {search:0} ms";
     }
 
