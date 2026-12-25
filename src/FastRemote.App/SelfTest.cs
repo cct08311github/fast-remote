@@ -388,6 +388,18 @@ internal static class SelfTest
                 var saved = window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id).Options;
                 Require(!options.IsVisible && saved?.SerialPorts == expected && saved?.Printers == true, $"The settings window saved serial ports as {saved?.SerialPorts} and printers as {saved?.Printers}.");
             }
+            // The settings of another group than the saved one are not offered.
+            var editor = new HostWindow(window, window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id));
+            editor.Show(window);
+            await Settle(300);
+            var button = editor.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == "連線設定…");
+            var picker = editor.GetVisualDescendants().OfType<ComboBox>().First(c => Avalonia.Automation.AutomationProperties.GetName(c) == "群組");
+            var (was, first) = (picker.SelectedIndex, button.IsEnabled);
+            picker.SelectedIndex = 0;
+            var onOther = button.IsEnabled;
+            picker.SelectedIndex = was;
+            Require(first && !onOther && button.IsEnabled, "The settings button does not follow the group.");
+            editor.Close();
             window.Book.Change(_ => unset);
             for (var i = 0; i < 20; i++) { window.Select(window.Tabs[i % 2]); await Settle(20); }
             await FirstTurns(window, Require);
