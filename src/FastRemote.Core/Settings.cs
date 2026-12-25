@@ -244,6 +244,45 @@ public sealed partial record Inventory
     }
 
     /// <summary>
+    /// Moving a host or a group never switches sharing on by itself. For each one that sits elsewhere than in
+    /// <paramref name="before"/> and would now share more, "not shared" is written there; a move that adds nothing writes
+    /// nothing. The same inventory when there is nothing to write.
+    /// </summary>
+    public Inventory WithoutNewSharing(Inventory before)
+    {
+        static HostOptions? NotMore(HostOptions? own, Settings was, Settings now)
+        {
+            static bool? Off(Setting<bool> was, Setting<bool> now) => !was.Value && now.Value ? false : null;
+            var from = new HostOptions
+            {
+                Clipboard = Off(was.Clipboard, now.Clipboard), Printers = Off(was.Printers, now.Printers), SerialPorts = Off(was.SerialPorts, now.SerialPorts),
+                SmartCards = Off(was.SmartCards, now.SmartCards), Drives = now.Drives.Value.Any(c => !was.Drives.Value.Contains(c)) ? was.Drives.Value : null,
+            };
+            return from.IsEmpty ? own : (own ?? new()).KeepingUnshared(from, new() { Drives = now.Drives.Value });
+        }
+
+        var result = this;
+        // Groups first: what is written at a moved group holds for all that is inside it.
+        var groups = before.Groups.DistinctBy(g => g.Id).ToDictionary(g => g.Id);
+        foreach (var group in Groups)
+        {
+            if (!groups.TryGetValue(group.Id, out var old) || old.Parent == group.Parent) continue;
+            var next = NotMore(group.Options, before.SettingsInside(old.Parent, old.Options), result.SettingsInside(group.Parent, group.Options));
+            if (!Equals(next, group.Options)) result = result with { Groups = [.. result.Groups.Select(g => g.Id == group.Id ? g with { Options = next } : g)] };
+        }
+
+        var hosts = before.Hosts.DistinctBy(h => h.Id).ToDictionary(h => h.Id);
+        var written = new Dictionary<Guid, HostOptions?>();
+        foreach (var host in Hosts)
+        {
+            if (!hosts.TryGetValue(host.Id, out var old) || old.Group == host.Group) continue;
+            var next = NotMore(host.Options, before.SettingsOf(old), result.SettingsOf(host));
+            if (!Equals(next, host.Options)) written[host.Id] = next;
+        }
+        return written.Count == 0 ? result : result with { Hosts = [.. result.Hosts.Select(h => written.TryGetValue(h.Id, out var options) ? h with { Options = options } : h)] };
+    }
+
+    /// <summary>
     /// Makes what counts for this host the defaults for all hosts, sharing included. What nobody has said stays unsaid, so
     /// that it keeps following the program.
     /// </summary>

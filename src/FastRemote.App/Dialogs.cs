@@ -34,6 +34,8 @@ internal abstract class SmallWindow : Window
         catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { Say("無法儲存：" + problem.Message); return false; }
     }
 
+    protected const string SharingStays = "換群組不會自動打開分享；要分享請到「連線設定」開啟。";
+
     protected static Control Field(string name, Control input, string? hint = null)
     {
         Avalonia.Automation.AutomationProperties.SetName(input, name);
@@ -220,6 +222,7 @@ internal sealed class HostWindow : SmallWindow
         var protocol = Choice(protocols, host?.Protocol ?? Protocol.Rdp);
         (string Name, Guid? Value)[] groups = [("不分組", null), .. GroupList.Paths(book.Now).Select(g => (g.Path, (Guid?)g.Group.Id))];
         var group = Choice(groups, host is null ? inGroup : host.Group);
+        var moved = new TextBlock { Text = SharingStays, Foreground = Look.Quiet, FontSize = 12, TextWrapping = TextWrapping.Wrap, IsVisible = false };
         var keyFile = new TextBox { Text = host?.KeyFile ?? "", PlaceholderText = "用密碼登入就留空", IsReadOnly = true };
         var pick = Look.Button("選擇…", async () =>
         {
@@ -254,6 +257,7 @@ internal sealed class HostWindow : SmallWindow
             options.IsVisible = host is not null && kind == Protocol.Rdp;
             options.IsEnabled = book.Now.Hosts.FirstOrDefault(h => h.Id == host?.Id) is not { } saved || saved.Group == groups[group.SelectedIndex].Value;
             saveFirst.IsVisible = options.IsVisible && !options.IsEnabled;
+            moved.IsVisible = saveFirst.IsVisible;
         }
         Guid? Chosen() => account.SelectedIndex >= 0 && account.SelectedIndex < accounts.Length ? accounts[account.SelectedIndex].Value : null;
         FillAccounts(host?.Account);
@@ -289,7 +293,7 @@ internal sealed class HostWindow : SmallWindow
 
         Fill(host is null ? "新增主機" : "編輯主機", 500, Look.Column(12,
             Look.Text(host is null ? "新增主機" : host.Name, size: 16, weight: FontWeight.SemiBold),
-            Field("名稱", name), Beside((Field("位址", address), 3), (Field("連接埠", port), 1)), Beside((Field("連線方式", protocol), 1), (Field("群組", group), 1)),
+            Field("名稱", name), Beside((Field("位址", address), 3), (Field("連接埠", port), 1)), Beside((Field("連線方式", protocol), 1), (Field("群組", group), 1)), moved,
             Field("登入帳號", new DockPanel { Children = { add, account } }), keyField, Field("備註", note), favorite, Look.Column(4, options, saveFirst)),
             Look.Button("取消", Close), good);
         account.HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -311,6 +315,9 @@ internal sealed class GroupWindow : SmallWindow
         (string Name, Guid? Value)[] accounts = [("不指定", null), .. book.Now.Accounts.Select(a => ($"{a.Name}（{Look.Name(a.Protocol)}）", (Guid?)a.Id))];
         var account = Choice(accounts, group?.Account);
 
+        var moved = new TextBlock { Text = SharingStays, Foreground = Look.Quiet, FontSize = 12, TextWrapping = TextWrapping.Wrap, IsVisible = false };
+        inside.SelectionChanged += (_, _) => moved.IsVisible = group is not null && parents[inside.SelectedIndex].Value != group.Parent;
+
         var good = Look.Button("儲存", () =>
         {
             if (name.Text?.Trim() is not { Length: > 0 } given) { Say("請輸入名稱。"); return; }
@@ -320,7 +327,7 @@ internal sealed class GroupWindow : SmallWindow
         }, "primary");
         good.IsDefault = true;
         Fill(group is null ? "新增群組" : "編輯群組", 440, Look.Column(12, Look.Text(group is null ? "新增群組" : group.Name, size: 16, weight: FontWeight.SemiBold), Field("名稱", name),
-            Beside((Field("環境", place), 1), (Field("放在", inside), 1)), Field("共用帳號", account, "底下沒有自己指定帳號的主機都用這一組。第一次送出密碼前會請您確認位址。")), Look.Button("取消", Close), good);
+            Beside((Field("環境", place), 1), (Field("放在", inside), 1)), moved, Field("共用帳號", account, "底下沒有自己指定帳號的主機都用這一組。第一次送出密碼前會請您確認位址。")), Look.Button("取消", Close), good);
         Opened += (_, _) => name.Focus();
     }
 }

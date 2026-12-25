@@ -92,7 +92,7 @@ internal sealed class HostBook
     {
         var next = change(Now);
         if (ReferenceEquals(next, Now)) return;
-        next = next.WithoutStaleApprovals();
+        next = next.WithoutNewSharing(Now).WithoutStaleApprovals();
         // The old state stays when the file cannot be written.
         // Once the file has the new list, this does not throw, so the old state is never written back over it.
         _leftover.Saved(_store?.Save(next) != false);

@@ -400,6 +400,12 @@ internal static class SelfTest
             picker.SelectedIndex = was;
             Require(first && !onOther && button.IsEnabled, "The settings button does not follow the group.");
             editor.Close();
+            // A move that is saved through the list switches no sharing on.
+            var closed = window.Book.Now.Groups[1];
+            window.Book.Put(closed with { Options = new() { Clipboard = false } });
+            window.Book.Put(window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id) with { Group = closed.Id });
+            window.Book.Put(window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id) with { Group = null });
+            Require(window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id).Options?.Clipboard == false, "Moving a host switched the clipboard on.");
             window.Book.Change(_ => unset);
             for (var i = 0; i < 20; i++) { window.Select(window.Tabs[i % 2]); await Settle(20); }
             await FirstTurns(window, Require);
