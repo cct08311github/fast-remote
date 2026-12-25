@@ -1,10 +1,12 @@
 name: Windows build
 
-# Documents alone start no run. For a pull request GitHub compares the whole pull request with its base, so a push of
-# documents alone to one that has code still runs, unless the message of its head commit has [skip ci].
+# A pull request runs nothing by itself: put a label on it. check runs the job build; check-release runs build, ime and
+# ssh, which a release needs. Any other label runs nothing. Take the label off and put it on again for another run. GitHub
+# starts nothing while the message of the head commit has [skip ci]. A push to main and a start by hand run all three
+# jobs; a push to main of documents alone starts no run.
 on:
   pull_request:
-    paths-ignore: ["docs/**", "**/*.md"]
+    types: [labeled]
   push:
     branches: [main]
     paths-ignore: ["docs/**", "**/*.md"]
@@ -14,7 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.ref }}
+  # With the label in it, so that putting another label on does not cancel a run that is going.
+  group: windows-${{ github.ref }}-${{ github.event.label.name }}
   cancel-in-progress: true
 
 env:
@@ -24,6 +27,7 @@ env:
 
 jobs:
   build:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'check' || github.event.label.name == 'check-release'
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -40,6 +44,10 @@ jobs:
         run: dotnet build tests/FastRemote.WindowsCheck -c Release -o artifacts/check
       - name: Test the parts without a window
         run: dotnet test --project tests/FastRemote.Tests
+      # This very file is checked below and packed after that.
+      - name: Which program is checked
+        shell: pwsh
+        run: '"FastRemote.exe sha256 $((Get-FileHash artifacts/FastRemote/FastRemote.exe -Algorithm SHA256).Hash)"'
       - name: Let the computer connect to itself
         id: loopback
         shell: pwsh
@@ -58,6 +66,13 @@ jobs:
           if-no-files-found: error
           retention-days: 60
       - run: echo "Trial ${{ steps.trial.outputs.artifact-id }} sha256 ${{ steps.trial.outputs.artifact-digest }}"
+      # For the job ime, which builds nothing.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: check-program
+          path: artifacts/check
+          if-no-files-found: error
+          retention-days: 3
       - name: Show the pictures in the log
         if: always()
         shell: pwsh
@@ -89,27 +104,37 @@ jobs:
   # does not work on the computer at all, as in run 51571997308, the job is green and says that nothing was decided.
   ime:
     needs: build
+    if: github.event_name != 'pull_request' || github.event.label.name == 'check-release'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # For the runtime that the check needs.
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           global-json-file: global.json
-      - run: dotnet restore FastRemote.slnx --locked-mode
-      - name: Build the program
-        run: dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote
-      - name: Build the checks
-        run: dotnet build tests/FastRemote.WindowsCheck -c Release -o artifacts/check
+      # The program and the check as the job build made them; nothing is built again here.
+      # The full SHA is that of the released tag v8.0.2 of actions/download-artifact.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: FastRemote-trial
+          path: artifacts/trial
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: check-program
+          path: artifacts/check
+      - name: Which program is checked
+        shell: pwsh
+        run: '"FastRemote.exe sha256 $((Get-FileHash artifacts/trial/FastRemote/FastRemote.exe -Algorithm SHA256).Hash)"'
       - name: Choose the Bopomofo input method
         # Windows PowerShell, because the commands for languages belong to it.
         shell: powershell
         run: ./tools/prepare-ime.ps1
       - name: Type Chinese into the program
         shell: pwsh
-        run: artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote/FastRemote.exe artifacts/results --ime
+        run: artifacts/check/FastRemote.WindowsCheck.exe artifacts/trial/FastRemote/FastRemote.exe artifacts/results --ime
       - name: Show the pictures in the log
         if: always()
         shell: pwsh
@@ -125,6 +150,7 @@ jobs:
           retention-days: 14
 
   ssh:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'check-release'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

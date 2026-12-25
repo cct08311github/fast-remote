@@ -1,7 +1,9 @@
 name: low-sign-in
 
 # Before every release, started by hand: the published program with its whole main window signs in at low integrity, as
-# the person gets it, against a server in WSL that does not share the accounts of the computer.
+# the person gets it, against a server in WSL that does not share the accounts of the computer. The program is the one that
+# windows.yml built and checked for the same head commit and uploaded as FastRemote-trial; it is not built again. So all
+# jobs of windows.yml (label check-release) have to be green first.
 # See tests/FastRemote.WindowsCheck/LowSignIn.cs. The label is for a branch: a workflow can be started by hand only once
 # its file is on main. Take the label off and put it on again for another run. GitHub starts nothing while the head
 # commit's message has [skip ci].
@@ -12,6 +14,8 @@ on:
 
 permissions:
   contents: read
+  # To find the run of windows.yml and to download what it uploaded.
+  actions: read
 
 concurrency:
   # With the label in it, so that putting another label on does not cancel a run that is going.
@@ -32,18 +36,44 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Take the program that the Windows build uploaded
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          function Stop-Here($sentence) {
+            "LOW_SIGN_IN_RESULT=NOT PASSED: $sentence" >> $env:GITHUB_ENV
+            $sentence
+            exit 1
+          }
+          $repository = "repos/$env:GITHUB_REPOSITORY/actions"
+          $runs = @(gh api "$repository/workflows/windows.yml/runs?head_sha=$env:HEAD_SHA&status=success&per_page=100" --jq '.workflow_runs[].id')
+          if ($LASTEXITCODE) { Stop-Here 'the runs of the Windows build could not be read.' }
+          # A run with the label check is green too, but it has only the job build. The newest run with all three counts.
+          $run = $null
+          foreach ($id in $runs) {
+            $passed = @(gh api "$repository/runs/$id/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success") | .name')
+            if ($LASTEXITCODE) { Stop-Here "the jobs of run $id could not be read." }
+            if (-not ('build', 'ime', 'ssh' | Where-Object { $passed -notcontains $_ })) { $run = $id; break }
+          }
+          if (-not $run) { Stop-Here "check-release has to be green first: there is no successful Windows build with build, ime and ssh for commit $env:HEAD_SHA." }
+          gh run download $run -R $env:GITHUB_REPOSITORY -n FastRemote-trial -D artifacts/trial
+          if ($LASTEXITCODE) { Stop-Here "the program of run $run could not be downloaded." }
+          $found = @(Get-ChildItem artifacts/trial -Recurse -File -Filter FastRemote.exe)
+          if ($found.Count -ne 1) { Stop-Here "run $run uploaded $($found.Count) files FastRemote.exe instead of one." }
+          New-Item artifacts/FastRemote -ItemType Directory | Out-Null
+          Copy-Item "$($found[0].DirectoryName)/*" artifacts/FastRemote -Recurse
+          "from run $run of the Windows build for commit $env:HEAD_SHA"
+          "FastRemote.exe sha256 $((Get-FileHash artifacts/FastRemote/FastRemote.exe -Algorithm SHA256).Hash)"
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           global-json-file: global.json
       - run: dotnet restore FastRemote.slnx --locked-mode
-      - name: Build the program and the check
+      - name: Build the check
         id: build
-        shell: pwsh
-        run: |
-          dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          dotnet build tests/FastRemote.WindowsCheck -c Release -o artifacts/check
-          exit $LASTEXITCODE
+        run: dotnet build tests/FastRemote.WindowsCheck -c Release -o artifacts/check
       - name: Set up the server
         id: server
         shell: pwsh
