@@ -8,11 +8,11 @@ public sealed class Search
     private readonly Entry[] _entries;
 
     public Search(Inventory inventory) => _entries = [.. inventory.Hosts.Select(host => new Entry(
-        host, Fold(host.Name), Fold(host.Address), Fold(inventory.PathOf(host)), Fold(host.Note)))];
+        host, Fold(host.Name), Fold(host.Address), Fold(inventory.PathOf(host)), Fold(host.Note), [.. host.Tags.Select(Fold)]))];
 
     /// <summary>
     /// The hosts that have every word somewhere, best first. A name that starts with the word is better than one that has
-    /// it inside, and both are better than a hit in the address, the group or the note.
+    /// it inside, and both are better than a hit in the address, the group, a tag or the note.
     /// </summary>
     public IReadOnlyList<Host> Find(string text, int most = 50)
     {
@@ -35,7 +35,7 @@ public sealed class Search
     }
 
     /// <summary>Upper and lower case, and the full-width letters of Chinese input methods, count as the same.</summary>
-    private static string Fold(string text)
+    internal static string Fold(string text)
     {
         var result = new StringBuilder(text.Length);
         foreach (var c in text)
@@ -43,7 +43,7 @@ public sealed class Search
         return result.ToString();
     }
 
-    private sealed record Entry(Host Host, string Name, string Address, string Path, string Note)
+    private sealed record Entry(Host Host, string Name, string Address, string Path, string Note, string[] Tags)
     {
         public int Score(string word)
         {
@@ -53,6 +53,8 @@ public sealed class Search
             if (Address.StartsWith(word, StringComparison.Ordinal)) return 50;
             if (Address.Contains(word, StringComparison.Ordinal)) return 40;
             if (Path.Contains(word, StringComparison.Ordinal)) return 20;
+            foreach (var tag in Tags)
+                if (tag.Contains(word, StringComparison.Ordinal)) return 15;
             return Note.Contains(word, StringComparison.Ordinal) ? 10 : 0;
         }
     }

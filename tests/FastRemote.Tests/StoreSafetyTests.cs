@@ -109,7 +109,7 @@ public sealed class StoreSafetyTests : IDisposable
             Two();
             // A kept file from before, so that forgetting has something to delete.
             File.WriteAllText(At("hosts.broken-20000101-000000000-000.json"), "old");
-            if (file == "broken") File.WriteAllText(At("hosts.json"), "FastRemote 1 AB");
+            if (file == "broken") File.WriteAllText(At("hosts.json"), "FastRemote 2 AB");
             if (file == "changed") ChangeOutside();
             var next = New().Load().Inventory;
             next = next with { Accounts = List("x", !forget).Accounts, Hosts = [next.Hosts.Single() with { Name = "third" }] };
@@ -156,7 +156,7 @@ public sealed class StoreSafetyTests : IDisposable
         Assert.True(New().Save(inventory));
         NowhereIn("AQID");
         // The backup is still the list from before the change, signed, with the address the person had.
-        File.WriteAllText(At("hosts.json"), "FastRemote 1 AB");
+        File.WriteAllText(At("hosts.json"), "FastRemote 2 AB");
         var (backup, again) = New().Load();
         Assert.Equal((Trust.Intact, "first", "192.0.2.1"), (again, backup.Hosts.Single().Name, backup.Hosts.Single().Address));
     }
@@ -329,7 +329,7 @@ public sealed class StoreSafetyTests : IDisposable
         Two();
         var store = New();
         store.Load();
-        if (how == "broken") File.WriteAllText(At("hosts.json"), "FastRemote 1 AB");
+        if (how == "broken") File.WriteAllText(At("hosts.json"), "FastRemote 2 AB");
         if (how == "changed") ChangeOutside();
         if (how == "gone") File.Delete(At("hosts.json"));
         store.Save(List("third"));
@@ -342,7 +342,7 @@ public sealed class StoreSafetyTests : IDisposable
     public void AStartFromTheBackupGoesOn()
     {
         Two();
-        File.WriteAllText(At("hosts.json"), "FastRemote 1 AB");
+        File.WriteAllText(At("hosts.json"), "FastRemote 2 AB");
         var store = New();
         var (inventory, _) = store.Load();
         Assert.Equal("first", inventory.Hosts.Single().Name);
@@ -411,7 +411,7 @@ public sealed class StoreSafetyTests : IDisposable
     public void AWriteThatTheSystemRefusesLeavesAGoodList(bool broken, string inTheWay)
     {
         Two();
-        if (broken) File.WriteAllText(At("hosts.json"), "FastRemote 1 AB");
+        if (broken) File.WriteAllText(At("hosts.json"), "FastRemote 2 AB");
         var store = New();
         store.BeforeStep = step => { if (step == $"write {inTheWay}") throw new UnauthorizedAccessException(); };
         Assert.ThrowsAny<Exception>(() => store.Save(List("third")));
@@ -437,17 +437,18 @@ public sealed class StoreSafetyTests : IDisposable
     }
 
     [Fact]
-    public void AFileWithAWrongSignatureIsUsedAsBefore()
+    public void AChangedFileIsKeptAsideAndTheGoodBackupStays()
     {
         New().Save(List("first", password: false));
         New().Save(List("second", password: false));
+        var backup = Bytes("hosts.backup.json");
         File.WriteAllText(At("hosts.json"), File.ReadAllText(At("hosts.json")).Replace("192.0.2.1", "192.0.2.9"));
         var changed = Bytes("hosts.json");
         var (inventory, trust) = New().Load();
         Assert.Equal(Trust.Changed, trust);
         New().Save(inventory);
-        Assert.Equal(changed, Bytes("hosts.backup.json"));
-        Assert.Empty(Broken());
+        Assert.Equal(backup, Bytes("hosts.backup.json"));
+        Assert.Equal(changed, File.ReadAllBytes(Assert.Single(Broken())));
     }
 
     [Theory]
@@ -659,7 +660,7 @@ public sealed class StoreSafetyTests : IDisposable
     {
         Two();
         // A load only reads the backup when the file is broken.
-        if (name == "hosts.backup.json") File.WriteAllText(At("hosts.json"), "FastRemote 1 AB");
+        if (name == "hosts.backup.json") File.WriteAllText(At("hosts.json"), "FastRemote 2 AB");
         var holder = Hold(name);
         var waits = new List<int>();
         var store = New();
@@ -773,5 +774,55 @@ public sealed class StoreSafetyTests : IDisposable
         }
         Assert.Equal(["broken 6", "broken 7", "broken 8"], Broken().Select(File.ReadAllText));
         Expect("list 8");
+    }
+
+    /// <summary>Puts a list in a file as version 1 wrote it, signed with the key of the folder.</summary>
+    private void WriteOld(string name, string host, bool password = true)
+    {
+        if (!File.Exists(At("file.key"))) New().Save(List("key"));
+        var key = new FakeProtection().Open(Bytes("file.key"), "FastRemote file key");
+        var secret = password ? ",\"secret\":\"AQID\"" : "";
+        var body = Encoding.UTF8.GetBytes($$"""{"hosts":[{"id":"00000000-0000-0000-0000-000000000001","name":"{{host}}","address":"192.0.2.1","note":""}],"groups":[],"accounts":[{"id":"00000000-0000-0000-0000-000000000002","name":"a","user":"u","domain":""{{secret}}}],"servers":[]}""");
+        File.WriteAllBytes(At(name), [.. "FastRemote 1 "u8, .. Encoding.ASCII.GetBytes(Convert.ToHexString(HMACSHA256.HashData(key, body))), (byte)'\n', .. body]);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void WhicheverStepOfTheUpgradeFailsAGoodListIsLeft(bool broken, bool forget)
+    {
+        var failed = new List<string>();
+        for (var at = 0; ; at++)
+        {
+            foreach (var file in Directory.GetFiles(_folder)) File.Delete(file);
+            WriteOld("hosts.backup.json", "first");
+            WriteOld("hosts.json", "second");
+            if (broken) File.WriteAllText(At("hosts.json"), "FastRemote 1 AB");
+            var store = New();
+            var steps = 0;
+            store.BeforeStep = step =>
+            {
+                if (steps++ < at) return;
+                failed.Add(step);
+                if (step.StartsWith("write ", StringComparison.Ordinal) || step.StartsWith("copy ", StringComparison.Ordinal)) File.WriteAllText(At(step.Split(' ')[1]), "Fast");
+                throw new IOException("made to fail");
+            };
+            var next = List("third", password: false);
+            try { store.Save(next with { Accounts = forget ? [] : New().Load().Inventory.Accounts }); }
+            catch (IOException)
+            {
+                Expect(broken ? "first" : "second", "third");
+                // Never a new file beside a backup from version 1: the older program would take that one and write over the file.
+                var main = File.ReadAllText(At("hosts.json"));
+                if (main.StartsWith("FastRemote 2 ", StringComparison.Ordinal) && main.Length > 100) Assert.StartsWith("FastRemote 2 ", File.ReadAllText(At("hosts.backup.json")));
+                continue;
+            }
+            Expect("third");
+            Assert.StartsWith("FastRemote 2 ", File.ReadAllText(At("hosts.backup.json")));
+            break;
+        }
+        Assert.True(failed.Count >= 4, string.Join(", ", failed));
     }
 }

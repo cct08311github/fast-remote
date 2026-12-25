@@ -9,7 +9,7 @@ public enum Protocol { Rdp, Ssh, Vnc }
 [JsonConverter(typeof(JsonStringEnumConverter<Place>))]
 public enum Place { None, Production, Test, Development }
 
-public sealed record Host
+public sealed partial record Host
 {
     public required Guid Id { get; init; }
     public required string Name { get; init; }
@@ -30,7 +30,7 @@ public sealed record Host
     public int RealPort => Port != 0 ? Port : Protocol switch { Protocol.Rdp => 3389, Protocol.Ssh => 22, _ => 5900 };
 }
 
-public sealed record Group
+public sealed partial record Group
 {
     public required Guid Id { get; init; }
     public required string Name { get; init; }
@@ -65,7 +65,7 @@ public enum ServerState { New, Known, Changed }
 public enum SavedSend { Go, Gone, StartAgain }
 
 /// <summary>Everything that is kept: the hosts, how they are grouped, the accounts and the SSH servers that were accepted.</summary>
-public sealed record Inventory
+public sealed partial record Inventory
 {
     public IReadOnlyList<Host> Hosts { get; init; } = [];
     public IReadOnlyList<Group> Groups { get; init; } = [];
@@ -81,7 +81,7 @@ public sealed record Inventory
         var seen = new HashSet<Guid>();
         for (var next = host.Group; next is { } id && seen.Add(id);)
         {
-            if (Groups.FirstOrDefault(g => g.Id == id) is not { } group) yield break;
+            if (!ById(Groups).TryGetValue(id, out var group)) yield break;
             yield return group;
             next = group.Parent;
         }
@@ -101,7 +101,10 @@ public sealed record Inventory
     public bool MaySendPassword(Host host) => host.Allowed is { } allowed && allowed == AllowanceFor(host);
 
     public string? AllowanceFor(Host host) =>
-        AccountOf(host) is { } account ? $"{host.Protocol} {Counted(host.Address)} {host.RealPort} {Counted(account.User)} {Counted(account.Domain)} {account.Id}" : null;
+        AccountOf(host) is { } account ? Allowance(host, account) : null;
+
+    private static string Allowance(Host host, Account account) =>
+        $"{host.Protocol} {Counted(host.Address)} {host.RealPort} {Counted(account.User)} {Counted(account.Domain)} {account.Id}";
 
     // The length in front tells where a value ends, whatever is in it. The account id stays last.
     private static string Counted(string value) => $"{value.Length}:{value.ToLowerInvariant()}";
@@ -117,6 +120,33 @@ public sealed record Inventory
 
     /// <summary>The address, and the port when it is not the usual one.</summary>
     public static string PlaceText(Host host) => host.RealPort == (host with { Port = 0 }).RealPort ? host.Address : $"{host.Address}，連接埠 {host.RealPort}";
+
+    /// <summary>
+    /// Forgets every approval that no longer names where the host now leads. Without this it would count again when a change
+    /// is taken back, or an account is chosen and then the old one once more. The same inventory when there is none.
+    /// </summary>
+    public Inventory WithoutStaleApprovals()
+    {
+        var accounts = new Dictionary<Guid, Account>();
+        foreach (var account in Accounts) accounts.TryAdd(account.Id, account);
+        bool Stale(Host host)
+        {
+            if (host.Allowed is null) return false;
+            var id = host.Account ?? GroupsOf(host).Select(g => g.Account).FirstOrDefault(a => a is not null);
+            return !(id is { } a && accounts.TryGetValue(a, out var account) && account.Protocol == host.Protocol && host.Allowed == Allowance(host, account));
+        }
+        return Hosts.Any(Stale) ? this with { Hosts = [.. Hosts.Select(h => Stale(h) ? h with { Allowed = null } : h)] } : this;
+    }
+
+    // Looked up once for each list of groups, which never changes after it is made.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyList<Group>, Dictionary<Guid, Group>> Index = new();
+
+    private static Dictionary<Guid, Group> ById(IReadOnlyList<Group> groups) => Index.GetValue(groups, static list =>
+    {
+        var found = new Dictionary<Guid, Group>(list.Count);
+        foreach (var group in list) found.TryAdd(group.Id, group);
+        return found;
+    });
 
     /// <summary>
     /// Stores a password that was typed for one host, with its account, and allows that host. Nobody was asked about this

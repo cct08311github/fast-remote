@@ -71,6 +71,7 @@ internal sealed class HostBook
     {
         var next = change(Now);
         if (ReferenceEquals(next, Now)) return;
+        next = next.WithoutStaleApprovals();
         // The old state stays when the file cannot be written.
         // Once the file has the new list, this does not throw, so the old state is never written back over it.
         _leftover.Saved(_store?.Save(next) != false);
@@ -96,11 +97,7 @@ internal sealed class HostBook
     public void Remove(Host host) => Change(i => i with { Hosts = [.. i.Hosts.Where(h => h.Id != host.Id)] });
 
     /// <summary>What was in the group moves to the group around it.</summary>
-    public void Remove(Group group) => Change(i => i with
-    {
-        Groups = [.. i.Groups.Where(g => g.Id != group.Id).Select(g => g.Parent == group.Id ? g with { Parent = group.Parent } : g)],
-        Hosts = [.. i.Hosts.Select(h => h.Group == group.Id ? h with { Group = group.Parent } : h)],
-    });
+    public void Remove(Group group) => Change(i => i.WithoutGroup(group.Id));
 
     public void Remove(Account account) => Change(i => i with
     {

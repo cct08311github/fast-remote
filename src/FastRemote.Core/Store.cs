@@ -35,9 +35,14 @@ public enum Cleaning
     NotLooked,
 }
 
+/// <summary>A newer FastRemote wrote the file. Nothing is read from it and nothing is written over it.</summary>
+public sealed class NewerVersionException() : IOException("The list of hosts was written by a newer version of FastRemote. Update the program to use it.");
+
 /// <summary>
 /// The file with the hosts. Its first line is a signature, made with a key that only the same Windows user can open. It is
-/// written next to the old one and then put in its place, and the old one stays as a backup.
+/// written next to the old one and then put in its place, and the old one stays as a backup. Version 1 files are read; the
+/// first change after that keeps the old list as hosts.v1.json, without its approvals, for as long as every password in it
+/// is still in use.
 /// </summary>
 public sealed partial class Store(string folder, IProtection protection)
 {
@@ -51,10 +56,12 @@ public sealed partial class Store(string folder, IProtection protection)
     private const int LockTries = 80, LockWait = 25;
     private const int LargestFile = 32 * 1024 * 1024;
     private const int SignatureLength = 64, MostBroken = 3;
-    private static ReadOnlySpan<byte> Start => "FastRemote 1 "u8;
+    private static ReadOnlySpan<byte> Start => "FastRemote 2 "u8;
+    private static ReadOnlySpan<byte> OldStart => "FastRemote 1 "u8;
     private static int HeadLength => Start.Length + SignatureLength + 1;
     private string FilePath => Path.Combine(folder, "hosts.json");
     private string BackupPath => Path.Combine(folder, "hosts.backup.json");
+    private string OldPath => Path.Combine(folder, "hosts.v1.json");
     private string KeyPath => Path.Combine(folder, "file.key");
 
     /// <summary>For the tests: called before each step that changes a file, so that any one of them can be made to fail.</summary>
@@ -75,6 +82,8 @@ public sealed partial class Store(string folder, IProtection protection)
     {
         var isBusy = false;
         using var alone = Directory.Exists(folder) ? LockToRead(out isBusy) : null;
+        // Also when only the backup is newer: the next change would write over it. Before anything is removed.
+        RefuseNewer();
         if (alone is not null) RemoveFresh();
         var main = BytesOf(FilePath);
         _last = Print(main);
@@ -86,6 +95,8 @@ public sealed partial class Store(string folder, IProtection protection)
         // just now, because another program holds it, is an error instead: with the older backup in use, the next change
         // would write over the newest one.
         var (list, trust) = Read(main) ?? Read(BytesOf(BackupPath)) ?? throw new InvalidDataException("The list of hosts cannot be read, and neither can its backup.");
+        // An old approval that does not fit the host any more would count again when the account is switched back.
+        list = list.WithoutStaleApprovals();
         // Not "changed by somebody" when it is only that the signature cannot be checked.
         return (list, trust == Trust.Changed && File.Exists(KeyPath) && OpenKey(ReadAll(KeyPath)) is null ? Trust.Locked : trust);
     }
@@ -100,7 +111,8 @@ public sealed partial class Store(string folder, IProtection protection)
 
     private bool IsOurs(byte[] bytes) => IsHeaded(bytes) && IsSigned(bytes.AsSpan(Start.Length, SignatureLength), bytes.AsSpan(HeadLength));
 
-    private static bool IsHeaded(byte[] bytes) => bytes.AsSpan().StartsWith(Start) && bytes.Length > HeadLength && bytes[HeadLength - 1] == '\n';
+    private static bool IsHeaded(byte[] bytes) =>
+        (bytes.AsSpan().StartsWith(Start) || bytes.AsSpan().StartsWith(OldStart)) && bytes.Length > HeadLength && bytes[HeadLength - 1] == '\n';
 
     /// <summary>The list in the file, whoever signed it, or null when there is no whole one in it.</summary>
     private static Inventory? Parse(byte[] bytes)
@@ -122,19 +134,24 @@ public sealed partial class Store(string folder, IProtection protection)
 
     /// <summary>
     /// Takes out everything that decides where a password goes: the passwords, the addresses that were approved for them, the
-    /// SSH servers that were accepted, and the key files.
+    /// SSH servers that were accepted, and the key files. Also every option that shares something with a server, in all three
+    /// layers, and the clipboard is turned off.
     /// </summary>
     private static Inventory Doubt(Inventory inventory) => inventory with
     {
         Accounts = [.. inventory.Accounts.Select(a => a with { Secret = null })], Servers = [],
-        Hosts = [.. inventory.Hosts.Select(h => h with { Allowed = null, KeyFile = null })], Doubted = true,
+        Hosts = [.. inventory.Hosts.Select(h => h with { Allowed = null, KeyFile = null, Options = h.Options?.WithoutSharing() })],
+        Groups = [.. inventory.Groups.Select(g => g with { Options = g.Options?.WithoutSharing() })],
+        Defaults = (inventory.Defaults?.WithoutSharing() ?? new HostOptions()) with { Clipboard = false }, Doubted = true,
     };
 
     // JSON can put null where the program never does.
     private static bool IsWhole(Inventory i) =>
         i.Hosts is not null && i.Groups is not null && i.Accounts is not null && i.Servers is not null
-        && i.Hosts.All(h => h is { Name: not null, Address: not null, Note: not null })
-        && i.Groups.All(g => g is { Name: not null }) && i.Accounts.All(a => a is { Name: not null, User: not null, Domain: not null })
+        && i.Hosts.All(h => h is { Name: not null, Address: not null, Note: not null } && Enum.IsDefined(h.Protocol))
+        && i.Groups.All(g => g is { Name: not null } && Enum.IsDefined(g.Place))
+        && i.Accounts.All(a => a is { Name: not null, User: not null, Domain: not null } && Enum.IsDefined(a.Protocol))
+        && i.SmartGroups.All(g => g is { Name: not null } && (g.Protocol is not { } p || Enum.IsDefined(p)) && (g.Place is not { } place || Enum.IsDefined(place)))
         && i.Servers.All(s => s is { Host: not null, Kind: not null, Fingerprint: not null });
 
     private bool IsSigned(ReadOnlySpan<byte> signature, ReadOnlySpan<byte> json)
@@ -150,7 +167,7 @@ public sealed partial class Store(string folder, IProtection protection)
 
     /// <summary>
     /// Writes the list. A password that an old file has and the new list does not have, because it was changed, deleted or
-    /// taken out of a changed file, does not stay in the backup or in a kept broken file.
+    /// taken out of a changed file, does not stay in the backup, in a kept file or in the copy from version 1.
     /// </summary>
     /// <returns>False when the new list is written, but an old file with such a password could not be replaced or deleted.
     /// <see cref="Clean"/> and the next save try again.</returns>
@@ -161,6 +178,7 @@ public sealed partial class Store(string folder, IProtection protection)
         if (HeadLength + json.Length > LargestFile) throw new IOException("The list of hosts is too large to be saved.");
         Directory.CreateDirectory(folder);
         using var alone = Lock();
+        RefuseNewer();
         var clean = RemoveFresh();
         // Looked at first: when a file is there and cannot be read now, this fails and nothing has changed.
         var before = BytesOf(FilePath);
@@ -174,36 +192,71 @@ public sealed partial class Store(string folder, IProtection protection)
         {
             if (Print(BytesOf(FilePath)) != seen) throw new IOException(WrittenElsewhere);
         }
+        void Put(byte[] list)
+        {
+            Replace(FilePath, list, Unchanged);
+            seen = _last = Print(list);
+        }
         var backup = BytesOf(BackupPath);
-        var bytes = Signed(json);
+        var bytes = Signed(json, Start);
 
         var held = Held(inventory);
         var main = before is null ? null : Parse(before);
         var spare = backup is null ? null : Parse(backup);
         var broken = Kept();
+        var copy = TryBytes(OldPath);
+        var forget = HasForgotten(before, main, held) || HasForgotten(backup, spare, held)
+            || broken.Any(b => HasForgotten(b.Bytes, b.List, held)) || HasForgotten(copy, copy is null ? null : Parse(copy), held);
 
-        if (!HasForgotten(before, main, held) && !HasForgotten(backup, spare, held) && !broken.Any(b => HasForgotten(b.Bytes, b.List, held)))
+        // The list that this program, or the older one, wrote itself, if the file holds one.
+        var source = main is not null && IsOurs(before!) ? before : null;
+        var spareIsOurs = spare is not null && IsOurs(backup!);
+        // A file that somebody else changed, or that is broken, is kept aside and never goes over the backup.
+        if (source is null && before is not null)
         {
-            // A file that cannot be used never goes over the backup, which may then be the only whole list. It is kept aside.
-            if (main is not null) Replace(BackupPath, before!);
-            else if (before is not null) KeepBroken();
-            Replace(FilePath, bytes, Unchanged);
-            _last = Print(bytes);
-            // Also after the first save there is a backup to go back to.
-            if (before is null && backup is null) Possible(() => Replace(BackupPath, bytes));
-            // A kept file that cannot be read now may have a removed password, so it is not clean yet.
-            return clean && broken.All(b => b.Bytes is not null);
+            if (!forget) KeepFile();
+            // With something to forget, only what can be read is kept, and only without those passwords.
+            else if (main is not null) KeepStripped(Parse(before)!, held);
+        }
+        // Never a new file beside a backup from version 1: the older program would take that backup and write over the new
+        // file. So the old list first goes back into the file, and the upgrade goes on from there.
+        if (source is null && spareIsOurs && !IsCurrent(backup!))
+        {
+            Put(backup!);
+            source = backup;
         }
 
-        // The file is written first, so that a cut at any step leaves one whole list. The backup of a file that somebody
-        // else changed is the last list this program wrote itself: it stays that list, only without the old passwords.
-        // This is chosen before the file is written, because afterwards there is no telling whether the old one was ours.
-        var keep = main is not null && !IsOurs(before!) && spare is not null && IsOurs(backup!) ? Signed(spare, held) : bytes;
-        Replace(FilePath, bytes, Unchanged);
-        _last = Print(bytes);
+        var all = true;
+        if (source is not null && !IsCurrent(source))
+        {
+            // The newest list that the older program can read, also from a save that removes a password: then without it.
+            KeepOld(Without(Parse(source)!, held));
+            // The backup first: until the file is replaced, the older program goes on with the old list, and both are whole.
+            Unchanged();
+            Replace(BackupPath, bytes);
+            Put(bytes);
+        }
+        else if (!forget)
+        {
+            if (source is not null) Replace(BackupPath, source);
+            Put(bytes);
+            // Also after the first save there is a backup to go back to. One from version 1 does not stay beside a new file.
+            if (source is null && (backup is null ? before is null : !IsCurrent(backup))) all &= Possible(() => Replace(BackupPath, bytes));
+        }
+        else
+        {
+            // The file is written first, so that a cut at any step leaves one whole list. The backup of a file that somebody
+            // else changed is the last list this program wrote itself: it stays that list, only without the old passwords.
+            var stays = source is null && main is not null && spareIsOurs && IsCurrent(backup!) ? Signed(Parse(backup!)!, held, Start) : bytes;
+            Put(bytes);
+            all &= Possible(() => Replace(BackupPath, stays));
+        }
 
         // From here on nothing is thrown: the new list is in the file, and the caller must not go back to the old one.
-        return Forget(keep, broken, held) && clean;
+        all &= CleanCopy(held);
+        if (forget) all &= Forget(null, broken, held);
+        // What cannot be read now may have a removed password, so it is not clean yet.
+        return all && clean && broken.All(b => b.Bytes is not null || !File.Exists(b.Path));
     }
 
     /// <summary>
@@ -236,9 +289,10 @@ public sealed partial class Store(string folder, IProtection protection)
                 if (inBackup || broken.Any(b => HasForgotten(b.Bytes, b.List, held)))
                 {
                     // Our own backup stays the list that it is, only without the old passwords.
-                    var keep = !inBackup ? null : spare is not null && IsOurs(backup!) ? Signed(spare, held) : main;
+                    var keep = !inBackup ? null : spare is not null && IsOurs(backup!) ? Signed(spare, held, IsCurrent(backup!) ? Start : OldStart) : main;
                     clean &= Forget(keep, broken, held);
                 }
+                clean &= CleanCopy(held);
                 return clean && isRead ? Cleaning.Done : Cleaning.Left;
             }
             catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { return Cleaning.Left; }
@@ -271,7 +325,26 @@ public sealed partial class Store(string folder, IProtection protection)
         return all;
     }
 
-    private byte[] Signed(Inventory old, HashSet<string> held) => Signed(JsonSerializer.SerializeToUtf8Bytes(Without(old, held), InventoryJson.Default.Inventory));
+    private byte[] Signed(Inventory old, HashSet<string> held, ReadOnlySpan<byte> start) =>
+        Signed(JsonSerializer.SerializeToUtf8Bytes(Without(old, held), InventoryJson.Default.Inventory), start);
+
+    /// <summary>
+    /// The copy from version 1 stays, so that the older program has a list to go back to, but without removed passwords. One
+    /// that this program did not sign, or that is no list, cannot be written again and goes. False when it could not be done,
+    /// or the copy cannot be read now.
+    /// </summary>
+    private bool CleanCopy(HashSet<string> held)
+    {
+        if (!File.Exists(OldPath)) return true;
+        if (TryBytes(OldPath) is not { } bytes) return false;
+        var list = Parse(bytes);
+        if (list is not null && !HasForgotten(bytes, list, held)) return true;
+        return Possible(() =>
+        {
+            if (list is not null && IsOurs(bytes)) Replace(OldPath, Signed(list, held, OldStart));
+            else Delete(OldPath);
+        });
+    }
 
     /// <summary>
     /// The lock for reading, or none. Without the rights for it the list can still be shown, and saving says what is wrong.
@@ -319,20 +392,21 @@ public sealed partial class Store(string folder, IProtection protection)
         return all;
     }
 
+
+    private static bool IsCurrent(byte[] bytes) => bytes.AsSpan().StartsWith(Start);
+
+    /// <summary>The list as version 1 reads it, written when it is upgraded. Without the approvals: they could come back with it.</summary>
+    private void KeepOld(Inventory old)
+    {
+        var plain = old with { Hosts = [.. old.Hosts.Select(h => h with { Allowed = null })] };
+        Replace(OldPath, Signed(JsonSerializer.SerializeToUtf8Bytes(plain, InventoryJson.Default.Inventory), OldStart));
+    }
+
     private static Inventory Without(Inventory old, HashSet<string> held) => old with
     {
         Accounts = [.. old.Accounts.Select(a => a.Secret is { } secret && !held.Contains(Convert.ToBase64String(secret)) ? a with { Secret = null } : a)],
     };
 
-    private static bool Possible(Action act)
-    {
-        try
-        {
-            act();
-            return true;
-        }
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { return false; }
-    }
 
     private byte[]? TryBytes(string path)
     {
@@ -361,11 +435,13 @@ public sealed partial class Store(string folder, IProtection protection)
     [System.Text.RegularExpressions.GeneratedRegex(@"^hosts\.broken-\d{8}-\d{9}-\d{3}\.json(\.new)?$")]
     private static partial System.Text.RegularExpressions.Regex KeptName();
 
-    [System.Text.RegularExpressions.GeneratedRegex(@"^(hosts(\.backup)?\.json|file\.key|hosts\.broken-\d{8}-\d{9}-\d{3}\.json)(\.[0-9a-f]{32})?\.new$")]
+    [System.Text.RegularExpressions.GeneratedRegex(@"^(hosts(\.backup|\.v1)?\.json|file\.key|hosts\.broken-\d{8}-\d{9}-\d{3}\.json)(\.[0-9a-f]{32})?\.new$")]
     private static partial System.Text.RegularExpressions.Regex FreshName();
+
 
     private void Delete(string path) => Patiently(() =>
     {
+        if (!File.Exists(path)) return;
         // A copy takes over the read-only mark of its source, and Windows does not delete a file that has it.
         var marks = File.GetAttributes(path);
         if ((marks & FileAttributes.ReadOnly) != 0) File.SetAttributes(path, marks & ~FileAttributes.ReadOnly);
@@ -373,11 +449,52 @@ public sealed partial class Store(string folder, IProtection protection)
         File.Delete(path);
     }, MayBeHeld);
 
-    private byte[] Signed(byte[] json)
+
+    private byte[] Signed(byte[] json, ReadOnlySpan<byte> start)
     {
         var key = Key();
-        try { return [.. Start, .. Encoding.ASCII.GetBytes(Convert.ToHexString(HMACSHA256.HashData(key, json))), (byte)'\n', .. json]; }
+        try { return [.. start, .. Encoding.ASCII.GetBytes(Convert.ToHexString(HMACSHA256.HashData(key, json))), (byte)'\n', .. json]; }
         finally { CryptographicOperations.ZeroMemory(key); }
+    }
+
+    private static bool Possible(Action act)
+    {
+        try
+        {
+            act();
+            return true;
+        }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    private void RefuseNewer()
+    {
+        foreach (var path in new[] { FilePath, BackupPath })
+        {
+            byte[] start;
+            try { start = File.Exists(path) ? StartOf(path) : []; }
+            // A held backup does not stop the use of a good file. An error of the file goes on from here, so that the
+            // waiting is not done twice.
+            catch (Exception problem) when (path == BackupPath && problem is IOException or UnauthorizedAccessException) { continue; }
+            var head = start.AsSpan();
+            if (!head.StartsWith("FastRemote "u8)) continue;
+            head = head["FastRemote ".Length..];
+            // Any whole word here that is not one of the two known ones is from a newer version. A cut one is damage.
+            var end = head.IndexOfAny((byte)' ', (byte)'\n', (byte)'\r');
+            if (end > 0 && !head[..end].SequenceEqual("1"u8) && !head[..end].SequenceEqual("2"u8)) throw new NewerVersionException();
+        }
+    }
+
+    private byte[] StartOf(string path)
+    {
+        var head = new byte[32];
+        var length = 0;
+        Patiently(() =>
+        {
+            using var file = File.OpenRead(path);
+            length = file.ReadAtLeast(head, head.Length, false);
+        }, IsHeld);
+        return head[..length];
     }
 
     private byte[]? OpenKey(byte[] kept)
@@ -458,29 +575,46 @@ public sealed partial class Store(string folder, IProtection protection)
 
     private void Step(string what, string path) => BeforeStep?.Invoke($"{what} {Path.GetFileName(path)}");
 
-    /// <summary>Keeps a copy of a file that cannot be used, under a name of its own. The last few of them stay.</summary>
-    private void KeepBroken()
+    private string[] BrokenFiles() =>
+        Directory.Exists(folder) ? [.. Directory.GetFiles(folder, "hosts.broken-*").Where(f => KeptName().IsMatch(Path.GetFileName(f)))] : [];
+
+    /// <summary>Keeps a copy of a file that cannot be used.</summary>
+    private void KeepFile()
     {
         // An empty file holds nothing, and would only push out one that does.
         if (new FileInfo(FilePath).Length == 0) return;
+        var kept = NewKeptName();
+        Step("copy", kept);
+        Patiently(() => File.Copy(FilePath, kept + ".new", true), IsHeld);
+        MoveIntoPlace(kept + ".new", kept, false);
+        Prune(kept);
+    }
+
+    /// <summary>Keeps a changed file without the passwords that are to be forgotten. It stays unsigned, so it counts as changed.</summary>
+    private void KeepStripped(Inventory changed, HashSet<string> held)
+    {
+        var kept = NewKeptName();
+        Replace(kept, JsonSerializer.SerializeToUtf8Bytes(Without(changed, held), InventoryJson.Default.Inventory));
+        Prune(kept);
+    }
+
+    private string NewKeptName()
+    {
         var time = DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff", System.Globalization.CultureInfo.InvariantCulture);
         var number = 0;
         string kept;
         do kept = Path.Combine(folder, $"hosts.broken-{time}-{number++:000}.json");
         while (File.Exists(kept));
-        Step("copy", kept);
-        Patiently(() => File.Copy(FilePath, kept + ".new", true), IsHeld);
-        MoveIntoPlace(kept + ".new", kept, false);
-        foreach (var old in BrokenFiles().Where(f => f != kept && f.EndsWith(".json", StringComparison.Ordinal)).OrderDescending(StringComparer.Ordinal).Skip(MostBroken - 1))
-        {
-            // One that cannot be deleted now is no reason to lose the change that is being saved.
-            try { Delete(old); }
-            catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { }
-        }
+        return kept;
     }
 
-    private string[] BrokenFiles() =>
-        Directory.Exists(folder) ? [.. Directory.GetFiles(folder, "hosts.broken-*").Where(f => KeptName().IsMatch(Path.GetFileName(f)))] : [];
+    /// <summary>Only the last few kept files stay.</summary>
+    private void Prune(string newest)
+    {
+        var older = BrokenFiles().Where(f => f != newest && f.EndsWith(".json", StringComparison.Ordinal));
+        // One that cannot be deleted now is no reason to lose the change that is being saved.
+        foreach (var old in older.OrderDescending(StringComparer.Ordinal).Skip(MostBroken - 1)) Possible(() => Delete(old));
+    }
 }
 
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
