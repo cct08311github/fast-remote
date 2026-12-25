@@ -17,7 +17,10 @@ internal static class ListCommands
     public static async Task Delete(MainWindow main, IReadOnlyList<Guid> hosts)
     {
         var open = main.Tabs.Count(t => hosts.Contains(t.Host.Id));
-        var text = "只從清單移除，不影響主機本身。" + (open == 0 ? "" : $"\n其中有 {open} 個開著的分頁：分頁和已經連上的連線不會中斷；正在用儲存密碼登入中的連線會取消。");
+        const int Named = 5;
+        var names = string.Join('\n', main.Book.Now.Hosts.Where(h => hosts.Contains(h.Id)).Take(Named).Select(h => $"「{h.Name}」"));
+        if (hosts.Count > Named) names += $"\n另有 {hosts.Count - Named} 台";
+        var text = names + "\n只從清單移除，不影響主機本身。" + (open == 0 ? "" : $"\n其中有 {open} 個開著的分頁：分頁和已經連上的連線不會中斷；正在用儲存密碼登入中的連線會取消。");
         if (await Ask.Show(main, $"刪除 {hosts.Count} 台主機？", text, "刪除", danger: true)) await main.Change(() => main.Book.Change(i => i.WithoutHosts(hosts)));
     }
 

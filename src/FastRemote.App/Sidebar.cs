@@ -39,6 +39,12 @@ internal sealed class Sidebar : Border
     private bool _dragging;
     private IPointer? _held;
     private Border? _marked;
+    // The rows that were chosen before the press, and what the hint said, to be put back when a drag is given up.
+    private HashSet<(Guid, Guid)> _was = [];
+    private string? _said;
+    private Border _bottom = null!;
+    private Control _buttons = null!;
+    private readonly TextBlock _top = Look.Text("放到這裡：移到最上層", Look.Quiet);
 
     public Sidebar(MainWindow window)
     {
@@ -76,6 +82,7 @@ internal sealed class Sidebar : Border
             if (LineOf(e.Source) is not { } line || line.Host is null && line.Group is null) return;
             // Said now: the press on one of several chosen rows chooses that one alone.
             var chosen = Chosen;
+            _was = [.. _list.Selection.SelectedItems.OfType<Line>().Select(l => (l.Id, l.Under))];
             _press = (e.GetPosition(_list), line.Host is { } host ? chosen.Contains(host.Id) ? chosen : [host.Id] : [], line.Group?.Id);
         }, RoutingStrategies.Tunnel);
         _list.AddHandler(PointerMovedEvent, (_, e) =>
@@ -84,6 +91,7 @@ internal sealed class Sidebar : Border
             if (!e.GetCurrentPoint(_list).Properties.IsLeftButtonPressed) { EndDrag(); return; }
             var at = e.GetPosition(_list);
             if (!_dragging && Math.Abs(at.X - press.At.X) + Math.Abs(at.Y - press.At.Y) < 8) return;
+            if (!_dragging) ShowCarried(press.Hosts, press.Group);
             _dragging = true;
             e.Pointer.Capture(_list);
             _held = e.Pointer;
@@ -91,8 +99,14 @@ internal sealed class Sidebar : Border
         }, handledEventsToo: true);
         _list.AddHandler(PointerReleasedEvent, (_, e) =>
         {
-            if (_dragging && _press is { } press && Target(e.GetPosition(_list), press) is { } target) Drop(press.Hosts, press.Group, target.Into);
-            EndDrag();
+            if (_dragging && _press is { } press && Target(e.GetPosition(_list), press) is { } target)
+            {
+                // What moves stays chosen.
+                _was = [];
+                Drop(press.Hosts, press.Group, target.Into);
+                EndDrag(keep: true);
+            }
+            else EndDrag();
         }, handledEventsToo: true);
         _list.PointerCaptureLost += (_, _) => EndDrag();
         _list.AddHandler(KeyDownEvent, (_, e) =>
@@ -114,6 +128,9 @@ internal sealed class Sidebar : Border
         many.Click += async (_, _) => await window.AddMany(Picked());
         DockPanel.SetDock(add, Dock.Left);
         var bottom = new Border { Padding = new Thickness(8, 5), BorderBrush = Look.Line, BorderThickness = new Thickness(0, 1, 0, 0), Child = new DockPanel { Children = { more, add, many }, LastChildFill = false } };
+        (_bottom, _buttons) = (bottom, bottom.Child!);
+        _top.HorizontalAlignment = HorizontalAlignment.Center;
+        _top.Height = 30;
         DockPanel.SetDock(find, Dock.Top);
         DockPanel.SetDock(bottom, Dock.Bottom);
         Child = new DockPanel { Children = { find, bottom, _list } };
@@ -223,9 +240,16 @@ internal sealed class Sidebar : Border
     /// <summary>Where letting go would put what is dragged, or null where it would do nothing.</summary>
     private (Guid? Into, Control? Row)? Target(Point at, (Point At, IReadOnlyList<Guid> Hosts, Guid? Group) press)
     {
-        if (at.X < 0 || at.Y < 0 || at.X > _list.Bounds.Width || at.Y > _list.Bounds.Height) return null;
-        var row = (_list.InputHitTest(at) as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true);
-        // Below the last row is the top.
+        // The top is asked for on purpose: on its own strip, on 「不分組」, or below the last row. Any other miss does nothing.
+        var onStrip = _list.TranslatePoint(at, _bottom) is { } there && new Rect(_bottom.Bounds.Size).Contains(there);
+        if (!onStrip && (at.X < 0 || at.Y < 0 || at.X > _list.Bounds.Width || at.Y > _list.Bounds.Height)) return null;
+        var hit = onStrip ? null : _list.InputHitTest(at) as Visual;
+        var row = hit?.FindAncestorOfType<ListBoxItem>(includeSelf: true);
+        if (!onStrip && row is null)
+        {
+            if (hit?.FindAncestorOfType<Avalonia.Controls.Primitives.ScrollBar>(includeSelf: true) is not null) return null;
+            if (_list.ContainerFromIndex(_list.ItemCount - 1) is not { } last || last.TranslatePoint(new Point(0, last.Bounds.Height), _list) is not { } end || at.Y <= end.Y) return null;
+        }
         Guid? into = null;
         if (row?.DataContext is Line line)
         {
@@ -246,6 +270,7 @@ internal sealed class Sidebar : Border
             scroll.Offset = scroll.Offset.WithY(scroll.Offset.Y + (at.Y < 24 ? -20 : 20));
         var target = _press is { } press ? Target(at, press) : null;
         Mark(target?.Row?.GetVisualDescendants().OfType<Border>().FirstOrDefault(b => b.Child is DockPanel));
+        _bottom.Background = target is { Row: null } ? Look.Line : null;
         _list.Cursor = new Cursor(target is null ? StandardCursorType.No : StandardCursorType.DragMove);
     }
 
@@ -257,8 +282,35 @@ internal sealed class Sidebar : Border
         row.Background = Look.Line;
     }
 
-    private void EndDrag()
+    /// <summary>All that will move is shown as chosen, and said in words, while it is dragged.</summary>
+    private void ShowCarried(IReadOnlyList<Guid> hosts, Guid? group)
     {
+        Choose(l => l.Host is { } h ? hosts.Contains(h.Id) : l.Group is { } g && g.Id == group);
+        _said = _hint.Text;
+        _hint.Text = group is null ? $"搬移 {hosts.Count} 台（Esc 取消）" : "搬移群組（Esc 取消）";
+        _bottom.Child = _top;
+    }
+
+    private void Choose(Func<Line, bool> which)
+    {
+        if (_list.ItemsSource is not List<Line> lines) return;
+        _list.Selection.BeginBatchUpdate();
+        _list.Selection.Clear();
+        for (var i = 0; i < lines.Count; i++)
+            if (which(lines[i])) _list.Selection.Select(i);
+        _list.Selection.EndBatchUpdate();
+    }
+
+    private void EndDrag(bool keep = false)
+    {
+        if (_dragging)
+        {
+            (_bottom.Child, _bottom.Background) = (_buttons, null);
+            if (_said is { } said && !keep) _hint.Text = said;
+            var was = _was;
+            if (!keep) Choose(l => was.Contains((l.Id, l.Under)));
+            _said = null;
+        }
         var held = _held;
         (_press, _dragging, _held) = (null, false, null);
         held?.Capture(null);

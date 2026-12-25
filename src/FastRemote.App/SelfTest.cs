@@ -424,28 +424,49 @@ internal static class SelfTest
         window.Book.Change(_ => before);
         await settle(300);
 
-        // With the pointer: a host onto another group, given up with Esc and then let go.
+        // With the pointer, with two of three hosts chosen: one of the two is dragged, then the third.
         Group one = new() { Id = Guid.NewGuid(), Name = "甲" }, two = new() { Id = Guid.NewGuid(), Name = "乙" };
-        var dragged = new Host { Id = Guid.NewGuid(), Name = "拖我", Address = "192.0.2.1", Group = one.Id };
-        window.Book.Change(_ => new Inventory { Groups = [one, two], Hosts = [dragged] });
+        var three = Enumerable.Range(1, 3).Select(i => new Host { Id = Guid.NewGuid(), Name = $"拖我 {i}", Address = $"192.0.2.{i}", Group = one.Id }).ToArray();
+        window.Book.Change(_ => new Inventory { Groups = [one, two], Hosts = three });
         await settle(300);
         using var pointer = new Avalonia.Input.Pointer(1, PointerType.Mouse, true);
         var held = new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed);
         var let = new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased);
         Point On(Guid id) => list.ContainerFromIndex(sidebar.RowOf(id))!.TranslatePoint(new Point(60, 14), window)!.Value;
-        foreach (var giveUp in new[] { true, false })
+        bool Says(string text) => sidebar.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == text);
+        async Task Drag(Guid host, Point goal, bool giveUp, Guid[] carried, string? picture = null)
         {
-            var source = list.ContainerFromIndex(sidebar.RowOf(dragged.Id))!.GetVisualDescendants().OfType<Border>().First(x => x.Child is DockPanel);
-            var (start, goal) = (On(dragged.Id), On(two.Id));
+            list.SelectedItems!.Clear();
+            list.Selection.Select(sidebar.RowOf(three[0].Id));
+            list.Selection.Select(sidebar.RowOf(three[1].Id));
+            var source = list.ContainerFromIndex(sidebar.RowOf(host))!.GetVisualDescendants().OfType<Border>().First(x => x.Child is DockPanel);
+            var start = On(host);
             source.RaiseEvent(new PointerPressedEventArgs(source, pointer, window, start, 0, held, KeyModifiers.None));
             source.RaiseEvent(new PointerEventArgs(InputElement.PointerMovedEvent, source, pointer, window, goal, 0, held, KeyModifiers.None));
             await settle(100);
-            if (!giveUp) save(window, "drag");
+            require(sidebar.Chosen.Order().SequenceEqual(carried.Order()) && Says($"搬移 {carried.Length} 台（Esc 取消）"), $"While {carried.Length} are dragged, {sidebar.Chosen.Count} are shown.");
+            if (picture is not null) save(window, picture);
             if (giveUp) list.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
             list.RaiseEvent(new PointerReleasedEventArgs(list, pointer, window, goal, 0, let, KeyModifiers.None, MouseButton.Left));
             await settle(100);
-            require(window.Book.Now.Hosts.Single().Group == (giveUp ? one.Id : two.Id), giveUp ? "Esc does not give up a drag." : "Dragging a host onto a group does not move it.");
         }
+        Guid[] both = [three[0].Id, three[1].Id], third = [three[2].Id];
+        int In(Guid group) => window.Book.Now.Hosts.Count(h => h.Group == group);
+        await Drag(three[0].Id, On(two.Id), true, both, "drag");
+        require(In(two.Id) == 0 && sidebar.Chosen.Order().SequenceEqual(both.Order()), "Esc does not give up a drag, or not with the choice as it was.");
+        await Drag(three[2].Id, On(two.Id), true, third);
+        require(In(two.Id) == 0 && sidebar.Chosen.Order().SequenceEqual(both.Order()), "After a drag of another row the choice is not put back.");
+        // In the margin beside a row is no target, and not the top either.
+        await Drag(three[0].Id, list.TranslatePoint(new Point(3, list.ContainerFromIndex(sidebar.RowOf(two.Id))!.Bounds.Height), window)!.Value, false, both);
+        require(In(one.Id) == 3, "Letting go beside the rows moved something.");
+        await Drag(three[2].Id, On(two.Id), false, third);
+        require(In(two.Id) == 1 && In(one.Id) == 2, "Dragging a row that is not chosen moves others than it.");
+        window.Book.Change(n => n with { Hosts = three });
+        await settle(200);
+        await Drag(three[0].Id, On(two.Id), false, both);
+        require(In(two.Id) == 2 && In(one.Id) == 1, "Dragging one of two chosen rows does not move the two.");
+        await Drag(three[2].Id, list.TranslatePoint(new Point(60, list.Bounds.Height - 40), window)!.Value, false, third);
+        require(window.Book.Now.Hosts.Single(h => h.Id == three[2].Id).Group is null, "Letting go below the last row does not move to the top.");
         sidebar.Drop([], two.Id, one.Id);
         await settle(100);
         require(window.Book.Now.Groups.Single(g => g.Id == two.Id).Parent == one.Id, "A dropped group does not move.");
