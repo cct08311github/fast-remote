@@ -6,9 +6,9 @@
 - 使用者手上的版本：0.1.1（`3448fb9`，Windows build run 51583179795）。
 - 0.1.2 安全版已交付（`5b354be`）。進行中：1.0。
 - **還沒推送的分支，在這台 Mac 的工作樹裡（2026-12-25 13:50）：**
-  - `cert-1`（`artifacts/sandbox`，#24）：主程式先核對並記住憑證。單元測試通過，安全審查中。
   - `data-2`（`artifacts/core`，#25）：清單改用新檔名與審查修正，進行中。
-  - 接手順序：先完成 `data-2`，再把 `cert-1` 接上（測試 `CertificateTests.KeptInTheSignedList` 直接用檔名 `hosts.json`，要改），然後做階段 1 的畫面。
+  - 接手順序：先完成 `data-2` 並接到工作分支（測試 `CertificateTests.KeptInTheSignedList` 直接用檔名 `hosts.json`，要改），然後做階段 1 的畫面。
+- **#24 主程式先核對並記住憑證：已接上工作分支，741 項單元測試通過，安全審查的 5 項已修，還沒有在 Windows 上執行。** 下次 Windows 檢查要看 `CertificateLiveTest`：第一次詢問、第二次不問、憑證改變時不啟動程序也不送出任何內容、不下載憑證裡寫的網址。`RdpCertificate` 的「回答期間記錄已改變」與「核對過的位址和實際連線不同」沒有單元測試。以前由 Windows 遠端桌面記住的值，在這裡接受憑證後會被蓋掉，不會恢復（寫入 1.0 說明）。
 - 審查紀錄：[Gemini](../reviews/gemini-0.1.1.md)、[Fable](../reviews/fable-0.1.md)。
 
 ## 必守的規則
