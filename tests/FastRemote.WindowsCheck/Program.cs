@@ -372,6 +372,8 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
         app.StandardInput.WriteLine();
     }
     app.WaitForExit();
+    // At once, before the rest here takes its time.
+    var left = LeftProcesses.After(app, Fact);
     done.Cancel();
     watching.Wait();
     var report = File.Exists($"{folder}/selftest.txt") ? File.ReadAllText($"{folder}/selftest.txt") : "no report";
@@ -380,7 +382,7 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
     Require(app.ExitCode == 0, $"The program ended with {app.ExitCode}.");
     Require(!wrongSignIns, "A typed password was not sent exactly once.");
     Require(far.IsEmpty, "The program connected to somewhere else.");
-    Require(Process.GetProcessesByName("FastRemote").Length == 0, "A process stayed behind.");
+    Require(left.Count == 0, $"A process stayed behind: {string.Join("; ", left)}.");
 });
 
 // Last, so that nothing that it does reaches another check.
