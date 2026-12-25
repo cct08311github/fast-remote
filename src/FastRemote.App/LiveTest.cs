@@ -222,7 +222,7 @@ internal static partial class LiveTest
         Console.WriteLine($"fact the window stood still for {Trial.LongestStop:0} ms while a connection hung, released {Trial.Released}");
         Require(Trial.LongestStop < 3500, "The window stood still for too long.");
         Require(terminal.State == TabState.Connected, "The other connection went down.");
-        // One that hangs cannot take the keyboard again, so it is not ended for that.
+        // It is the tab in front, which has the keyboard rightly. One that hangs and has it anywhere else would be ended.
         Require(!remote.CardText.StartsWith(RdpTab.GrabbingTitle, StringComparison.Ordinal), "A connection that hung was ended for taking the keyboard.");
         await Stage("after-hang");
 
@@ -352,18 +352,28 @@ internal static partial class LiveTest
                 // Long enough for a real prompt.
                 await Task.Delay(800);
                 var why = Keyboard.WhyHidden(cover);
+                // Also while the click is made.
+                var (had, everHad, clock, isWatching) = (0L, false, Stopwatch.StartNew(), true);
+                var watching = Watch();
+                async Task Watch()
+                {
+                    for (; isWatching; await Task.Delay(5))
+                        if (Keyboard.Owner() == grabber.ProcessId) (had, everHad) = (clock.ElapsedMilliseconds, true);
+                }
                 await Stage($"click {at.X} {at.Y}");
-                var (had, clock) = (0L, Stopwatch.StartNew());
-                for (; clock.ElapsedMilliseconds < 1000; await Task.Delay(10))
-                    if (Keyboard.Owner() == grabber.ProcessId) had = clock.ElapsedMilliseconds;
+                (had, clock) = (0, Stopwatch.StartNew());
+                await Task.Delay(1000);
+                isWatching = false;
+                await watching;
+                var taken = Keyboard.TakenBack - takenBack;
                 var after = await Keys();
                 var clicks = grabber.TestPrompt is { Kind: "prompt keys" } told ? told.Extended : 0;
                 await Stage("type");
                 var typed = await Keys();
                 var isWithout = Keyboard.Owner() != grabber.ProcessId;
                 Console.WriteLine($"fact a click that lands on {what} of a connection: the place was {(isFree ? "free" : "NOT free")} before, it counts as {why ?? "plainly visible"}, it got {clicks} clicks, "
-                    + $"the keyboard was taken back {Keyboard.TakenBack - takenBack} times and last with it {had} ms after the click, keys it got before {before?.ToString() ?? "-"}, after the click {after?.ToString() ?? "-"}, after a real key {typed?.ToString() ?? "-"}, then the keyboard is {(isWithout ? "not with it" : "WITH it")}, {grabber.State}");
-                var good = isFree && cover != 0 && why is null == (kind == 3) && clicks > 0 && had < 500 && before is not null && typed == before && isWithout && grabber.State != TabState.Ended;
+                    + $"the keyboard was {(everHad ? "" : "never ")}seen with it, taken back {taken} times and last with it {had} ms after the click, keys it got before {before?.ToString() ?? "-"}, after the click {after?.ToString() ?? "-"}, after a real key {typed?.ToString() ?? "-"}, then the keyboard is {(isWithout ? "not with it" : "WITH it")}, {grabber.State}");
+                var good = isFree && cover != 0 && why is null == (kind == 3) && clicks > 0 && (taken > 0 || !everHad) && had < 500 && before is not null && typed == before && isWithout && grabber.State != TabState.Ended;
                 if (!good) foreach (var line in Keyboard.Trace ?? []) Console.WriteLine($"fact trace {line}");
                 Require(good, $"A click on {what} gives a connection the keyboard.");
                 grabber.Send(new SessionCommand("close-cover"));
@@ -873,6 +883,8 @@ internal static partial class LiveTest
                 + $"parts: {string.Join(", ", Native.Inside(prompt).Select(w => $"{Native.ClassOf(w)} \"{Native.ReadText(w)}\""))}");
             Require(isOwn && Native.IsWindowEnabled(frame) != 0, $"The {about} does not belong to its connection process alone.");
             await Stage($"certificate-{level}");
+            // Once, with the rights that the person's connections have.
+            if (!accepts && level == "low") await IsLeftAlone(tab, prompt, about);
             if (!accepts)
             {
                 var had = false;
@@ -922,6 +934,38 @@ internal static partial class LiveTest
             if (remote.State != TabState.Connected) remote.Connect();
             await Until(90, () => remote.State == TabState.Connected, "The remote desktop does not come back after the accepted certificate warning.");
             await Until(10, () => window.Current == remote && Keyboard.FocusOwner() == remote.ProcessId, "The remote desktop does not have the keyboard after it came back.");
+        }
+
+        // The person reads the warning for a while, and brings it to the front without a click a few times. That must not end
+        // the connection. The program has the front, so Windows lets it give that to the warning, as the taskbar would.
+        async Task IsLeftAlone(RdpTab tab, nint prompt, string about)
+        {
+            const int few = 6;
+            var (clock, times, most, longest, first) = (Stopwatch.StartNew(), 0, 0, 0L, 0);
+            var since = (Stopwatch?)null;
+            var (isEnabled, reached) = (true, 0);
+            for (var isNew = false; clock.ElapsedMilliseconds < 15_000 && tab.State == TabState.Connecting; await Task.Delay(10))
+            {
+                if (times < 3 && clock.ElapsedMilliseconds >= 6000 + times * 3000)
+                {
+                    if (times++ == 0) first = most;
+                    isNew = true;
+                    Native.SetForegroundWindow(prompt);
+                }
+                most = Math.Max(most, Keyboard.GrabsOf(tab.ProcessId));
+                isEnabled &= Native.IsWindowEnabled(frame) != 0;
+                if (Native.Root(Keyboard.WindowWithKeyboard()) == prompt)
+                {
+                    if (isNew) reached++;
+                    isNew = false;
+                    longest = Math.Max(longest, (since ??= Stopwatch.StartNew()).ElapsedMilliseconds);
+                }
+                else since = null;
+            }
+            var isThere = tab.State == TabState.Connecting && Native.IsShown(prompt);
+            Console.WriteLine($"fact {about}: left alone for {clock.ElapsedMilliseconds} ms it is {(isThere ? "still there" : $"GONE, {tab.State}, \"{tab.CardText.ReplaceLineEndings(" | ")}\"")}, {first} grabs counted before it was brought to the front without a click, "
+                + $"{most} after {times} times, of which it had the keyboard {reached} times, the limit is {GrabRule<RdpProcess>.Most}, it had the keyboard for at most {longest} ms, the main window was {(isEnabled ? "always enabled" : "DISABLED for a time")}");
+            Require(isThere && times == 3 && most <= few, $"The {about} does not stay when nobody answers it.");
         }
 
         // Without a saved password the program asks, in the tab. The account window of Windows must never come.
@@ -1200,6 +1244,7 @@ internal static partial class LiveTest
         [LibraryImport("user32")] private static partial int GetWindowTextW(nint window, char* text, int size);
         [LibraryImport("user32")] private static partial nint WindowFromPoint(Point point);
         [LibraryImport("user32")] public static partial int SetCursorPos(int x, int y);
+        [LibraryImport("user32")] public static partial int SetForegroundWindow(nint window);
         [LibraryImport("user32")] private static partial int GetCursorPos(Point* point);
         [LibraryImport("user32")] public static partial int PostMessageW(nint window, uint message, nint w, nint l);
     }
