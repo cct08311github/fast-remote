@@ -64,7 +64,7 @@ public sealed class SecondReviewTests : IDisposable
         var (now, then) = ("00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b");
         var body = Encoding.UTF8.GetBytes($$"""{"hosts":[{"id":"00000000-0000-0000-0000-000000000001","name":"a","address":"192.0.2.1","note":"","account":"{{now}}","allowed":"Rdp 9:192.0.2.1 3389 1:t 0: {{then}}"}],"groups":[],"accounts":[{"id":"{{now}}","name":"n","user":"n","domain":""},{"id":"{{then}}","name":"t","user":"t","domain":""}],"servers":[]}""");
         var key = new FakeProtection().Open(File.ReadAllBytes(At("file.key")), "FastRemote file key");
-        File.WriteAllBytes(At("hosts.json"), [.. "FastRemote 1 "u8, .. Encoding.ASCII.GetBytes(Convert.ToHexString(HMACSHA256.HashData(key, body))), (byte)'\n', .. body]);
+        File.WriteAllBytes(At("hosts2.json"), [.. "FastRemote 1 "u8, .. Encoding.ASCII.GetBytes(Convert.ToHexString(HMACSHA256.HashData(key, body))), (byte)'\n', .. body]);
         var (list, trust) = Store().Load();
         Assert.Equal(Trust.Intact, trust);
         Assert.Null(list.Hosts[0].Allowed);
@@ -72,8 +72,7 @@ public sealed class SecondReviewTests : IDisposable
 
     // M1
     [Theory]
-    [InlineData("hosts.broken-20260102-000000000-000.json")]
-    [InlineData("hosts.v1.json")]
+    [InlineData("hosts2.broken-20260102-000000000-000.json")]
     public void AnOldFileThatCannotBeLookedAtIsNotCalledClean(string name)
     {
         Store().Save(Sample.Inventory());

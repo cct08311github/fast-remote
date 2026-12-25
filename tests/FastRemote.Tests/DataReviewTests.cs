@@ -88,7 +88,7 @@ public sealed class DataReviewTests : IDisposable
         var intact = Store().Load().Inventory.Hosts[0];
         Assert.NotNull(intact.Allowed);
         Assert.NotNull(intact.KeyFile);
-        File.WriteAllText(At("hosts.json"), File.ReadAllText(At("hosts.json")).Replace("192.0.2.11", "192.0.2.12"));
+        File.WriteAllText(At("hosts2.json"), File.ReadAllText(At("hosts2.json")).Replace("192.0.2.11", "192.0.2.12"));
         var changed = Store().Load().Inventory.Hosts[0];
         Assert.Null(changed.Allowed);
         Assert.Null(changed.KeyFile);
@@ -123,7 +123,7 @@ public sealed class DataReviewTests : IDisposable
     {
         Store().Save(Sample.Inventory());
         Store().Save(Sample.Inventory());
-        File.WriteAllText(At("hosts.json"), start);
+        File.WriteAllText(At("hosts2.json"), start);
         if (newer) Assert.Throws<NewerVersionException>(() => Store().Load());
         else Assert.Single(Store().Load().Inventory.Hosts);
     }
@@ -250,7 +250,7 @@ public sealed class DataReviewTests : IDisposable
     public void ASmartGroupWithAnUnknownNumberIsRefused(string part)
     {
         var json = "{\"hosts\":[],\"groups\":[],\"accounts\":[],\"servers\":[],\"smartGroups\":[{\"id\":\"00000000-0000-0000-0000-000000000001\",\"name\":\"s\"," + part + "}]}";
-        File.WriteAllText(At("hosts.json"), json);
+        File.WriteAllText(At("hosts2.json"), json);
         Assert.Throws<InvalidDataException>(() => Store().Load());
     }
 

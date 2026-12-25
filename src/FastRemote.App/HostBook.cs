@@ -5,7 +5,10 @@ namespace FastRemote.App;
 /// <summary>The hosts, groups and accounts while the program runs. Every change is written at once.</summary>
 internal sealed class HostBook
 {
-    private readonly Store? _store;
+    private Store? _store;
+    // The store of a list that is only shown, until the person says to go on without the key file.
+    private Store? _withoutKey;
+    private bool _fromBackup;
     private Search? _search;
     private readonly Leftover _leftover = new();
 
@@ -13,9 +16,10 @@ internal sealed class HostBook
 
     public Inventory Now { get; private set; }
     /// <summary>Set when the file could not be read. The program then writes nothing, so nothing can be lost.</summary>
-    public string? Problem { get; private init; }
+    public string? Problem { get; private set; }
     /// <summary>Something to tell about an old file, after the list was written.</summary>
-    public string? Notice => _leftover.IsLeft ? "主機清單已儲存，但有一份舊檔可能還留著先前的密碼（已加密），目前無法刪除。FastRemote 會再試，下次儲存和啟動時也會。資料夾：" + Folder : null;
+    public string? Notice => _leftover.IsLeft ? "主機清單已儲存，但有一份舊檔可能還留著先前的密碼（已加密），目前無法刪除。FastRemote 會再試，下次儲存和啟動時也會。資料夾：" + Folder : _fromBackup ? Store.FromBackup : null;
+    public bool CanGoOnWithoutKey => _withoutKey is not null;
     /// <summary>Whether <see cref="Clean"/> is worth calling again after a while.</summary>
     public bool MayCleanAgain => _leftover.MayRetry;
     /// <summary>After <see cref="Clean"/>, which changes no list.</summary>
@@ -58,13 +62,30 @@ internal sealed class HostBook
         {
             var (list, trust) = store.Load();
             // Without a store nothing is written, as when the list cannot be read.
-            return trust == Trust.Locked ? new HostBook(list) { Problem = Store.KeyCannotBeOpened + "資料夾：" + Folder } : new HostBook(list, store);
+            return trust switch
+            {
+                Trust.Locked => new HostBook(list) { Problem = Store.KeyCannotBeOpened + "資料夾：" + Folder },
+                Trust.NoKey => new HostBook(list) { Problem = Store.KeyIsMissing + "資料夾：" + Folder, _withoutKey = store },
+                _ => new HostBook(list, store) { _fromBackup = store.UsedBackup },
+            };
         }
         catch (IOException problem) when (problem.Message == Store.BusyAtStart) { return new HostBook(new Inventory()) { Problem = problem.Message }; }
         catch (Exception problem) when (problem is InvalidDataException or IOException or UnauthorizedAccessException)
         {
             return new HostBook(new Inventory()) { Problem = Store.WhyNotRead(problem, Folder) };
         }
+    }
+
+    /// <summary>After the person has said so: the files are kept as they are, and the list can be changed again.</summary>
+    public void GoOnWithoutKey()
+    {
+        if (_withoutKey is not { } store) return;
+        (Now, var trust) = store.Load(goOnWithoutKey: true);
+        _search = null;
+        (_withoutKey, _fromBackup) = (null, store.UsedBackup);
+        if (trust == Trust.Locked) Problem = Store.KeyCannotBeOpened + "資料夾：" + Folder;
+        else (_store, Problem) = (store, null);
+        Changed?.Invoke();
     }
 
     public void Change(Func<Inventory, Inventory> change)

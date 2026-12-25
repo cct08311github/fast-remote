@@ -32,7 +32,7 @@ public sealed class ReviewTests : IDisposable
         var isDone = false;
         one.BeforeStep = step =>
         {
-            if (isDone || !step.StartsWith("write hosts.json", StringComparison.Ordinal)) return;
+            if (isDone || !step.StartsWith("write hosts2.json", StringComparison.Ordinal)) return;
             isDone = true;
             refused = Record.Exception(() => two.Save(With(theirs, "theirs")));
         };
@@ -69,28 +69,28 @@ public sealed class ReviewTests : IDisposable
         Make().Save(With(new Inventory(), "first"));
         var store = Make();
         var list = store.Load().Inventory;
-        store.BeforeStep = step => { if (step == "replace hosts.json") File.WriteAllText(At("hosts.json"), "written by another"); };
+        store.BeforeStep = step => { if (step == "replace hosts2.json") File.WriteAllText(At("hosts2.json"), "written by another"); };
         Assert.Throws<IOException>(() => store.Save(With(list, "mine")));
-        Assert.Equal("written by another", File.ReadAllText(At("hosts.json")));
+        Assert.Equal("written by another", File.ReadAllText(At("hosts2.json")));
     }
 
     [Fact]
     public void NothingIsWrittenWhileAnotherHasTheLock()
     {
         Make().Save(With(new Inventory(), "first"));
-        var before = File.ReadAllBytes(At("hosts.json"));
+        var before = File.ReadAllBytes(At("hosts2.json"));
         using var held = new FileStream(At("hosts.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         var store = Make();
         store.Wait = _ => { };
         Assert.Throws<IOException>(() => store.Save(With(new Inventory(), "second")));
-        Assert.Equal(before, File.ReadAllBytes(At("hosts.json")));
+        Assert.Equal(before, File.ReadAllBytes(At("hosts2.json")));
     }
 
     [Fact]
     public void TheFirstSaveHasABackupToo()
     {
         Make().Save(With(new Inventory(), "first"));
-        File.WriteAllText(At("hosts.json"), "damaged");
+        File.WriteAllText(At("hosts2.json"), "damaged");
         Assert.Equal(["first"], Names());
     }
 
@@ -100,8 +100,8 @@ public sealed class ReviewTests : IDisposable
     public void FreshFilesThatACrashLeftAreRemoved(bool bySaving)
     {
         Make().Save(With(new Inventory(), "first"));
-        string[] left = ["hosts.json.new", "hosts.json.0123456789abcdef0123456789abcdef.new", "hosts.backup.json.new", "file.key.new", "hosts.broken-20261224-120000000-000.json.new"];
-        string[] others = ["notes.new", "hosts.json.old.new", "other.json.new"];
+        string[] left = ["hosts2.json.new", "hosts2.json.0123456789abcdef0123456789abcdef.new", "hosts2.backup.json.new", "file.key.new", "hosts2.broken-20261224-120000000-000.json.new"];
+        string[] others = ["notes.new", "hosts2.json.old.new", "other.json.new"];
         foreach (var name in left.Concat(others)) File.WriteAllText(At(name), "{\"secret\":\"AQID\"}");
         var store = Make();
         var list = store.Load().Inventory;
@@ -195,7 +195,7 @@ public sealed class ReviewTests : IDisposable
     /// <summary>The list can be read, and a save says why it does not happen.</summary>
     private void Refused()
     {
-        var before = File.ReadAllBytes(At("hosts.json"));
+        var before = File.ReadAllBytes(At("hosts2.json"));
         var store = Make();
         var (list, trust) = store.Load();
         Assert.Equal(Trust.Intact, trust);
@@ -203,7 +203,7 @@ public sealed class ReviewTests : IDisposable
         var refused = Assert.Throws<UnauthorizedAccessException>(() => store.Save(With(list, "second")));
         Assert.Contains("hosts.lock", refused.Message);
         Assert.Contains("沒有寫入任何資料", refused.Message);
-        Assert.Equal(before, File.ReadAllBytes(At("hosts.json")));
+        Assert.Equal(before, File.ReadAllBytes(At("hosts2.json")));
         Assert.Empty(Directory.GetFiles(_folder, "*.new"));
     }
 
@@ -211,7 +211,7 @@ public sealed class ReviewTests : IDisposable
     public void ABusyLockAtTheStartStillShowsAListThatThisProgramSigned()
     {
         Make().Save(With(new Inventory(), "first"));
-        var fresh = At("hosts.json.0123456789abcdef0123456789abcdef.new");
+        var fresh = At("hosts2.json.0123456789abcdef0123456789abcdef.new");
         File.WriteAllText(fresh, "being written by the one that has the lock");
         using var held = new FileStream(At("hosts.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         var store = Make();
@@ -229,10 +229,10 @@ public sealed class ReviewTests : IDisposable
     public void ABusyLockAtTheStartAsksForANewStartWhenTheFileIsNotOurs(string? main)
     {
         Make().Save(With(new Inventory(), "first"));
-        if (main is null) File.Delete(At("hosts.json"));
+        if (main is null) File.Delete(At("hosts2.json"));
         // A whole list that is not as this program signed it.
-        else if (main == "changed") File.WriteAllText(At("hosts.json"), File.ReadAllText(At("hosts.json")).Replace("first", "other"));
-        else File.WriteAllText(At("hosts.json"), main);
+        else if (main == "changed") File.WriteAllText(At("hosts2.json"), File.ReadAllText(At("hosts2.json")).Replace("first", "other"));
+        else File.WriteAllText(At("hosts2.json"), main);
         using var held = new FileStream(At("hosts.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         var store = Make();
         store.Wait = _ => { };
@@ -251,8 +251,8 @@ public sealed class ReviewTests : IDisposable
         var list = store.Load().Inventory;
         store.BeforeStep = step =>
         {
-            if (step != "replace hosts.json") return;
-            if (how == "written elsewhere") File.WriteAllText(At("hosts.json"), "written by another");
+            if (step != "replace hosts2.json") return;
+            if (how == "written elsewhere") File.WriteAllText(At("hosts2.json"), "written by another");
             else throw new IOException("the move");
         };
         Assert.Throws<IOException>(() => store.Save(With(list, "mine")));
@@ -268,7 +268,7 @@ public sealed class ReviewTests : IDisposable
         var tried = false;
         store.BeforeStep = step =>
         {
-            if (step == "replace hosts.json") throw new IOException("the move");
+            if (step == "replace hosts2.json") throw new IOException("the move");
             if (!step.StartsWith("delete ", StringComparison.Ordinal)) return;
             tried = true;
             throw new IOException("the removal");

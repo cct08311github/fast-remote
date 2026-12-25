@@ -89,7 +89,7 @@ public sealed class SettingsTests : IDisposable
         {"defaults":{"sound":"Loud","screen":17,"windowsKeys":{"a":[1,2]},"colorDepth":8,"fontSize":1000,"drives":"all of them","size":{"width":5},"unknownOption":true,"scaling":150},
          "hosts":[{"id":"00000000-0000-0000-0000-000000000001","name":"a","address":"a.test","note":"","options":null,"tags":null}],"groups":[],"accounts":[],"servers":[],"recent":null,"smartGroups":null}
         """;
-        File.WriteAllText(Path.Combine(_folder, "hosts.json"), json);
+        File.WriteAllText(Path.Combine(_folder, "hosts2.json"), json);
         var back = Store().Load().Inventory;
         Assert.Equal(new HostOptions { Scaling = 150, Clipboard = false, Drives = "" }, back.Defaults);
         Assert.Empty(back.Hosts[0].Tags);
@@ -101,7 +101,7 @@ public sealed class SettingsTests : IDisposable
     private void WriteWith(string part, string value)
     {
         var parts = new Dictionary<string, string> { ["hosts"] = "[]", ["groups"] = "[]", ["accounts"] = "[]", ["servers"] = "[]", [part] = value };
-        File.WriteAllText(Path.Combine(_folder, "hosts.json"), "{" + string.Join(",", parts.Select(p => $"\"{p.Key}\":{p.Value}")) + "}");
+        File.WriteAllText(Path.Combine(_folder, "hosts2.json"), "{" + string.Join(",", parts.Select(p => $"\"{p.Key}\":{p.Value}")) + "}");
     }
 
     private const string Id = "\"id\":\"00000000-0000-0000-0000-000000000001\"";
@@ -145,7 +145,7 @@ public sealed class SettingsTests : IDisposable
     {
         var on = new HostOptions { AdminSession = true, Clipboard = true, Drives = "CD", Printers = true, SerialPorts = true, SmartCards = true, Sound = Sound.There };
         Store().Save(With(on, on, on, on));
-        var path = Path.Combine(_folder, "hosts.json");
+        var path = Path.Combine(_folder, "hosts2.json");
         File.WriteAllText(path, File.ReadAllText(path).Replace("192.0.2.11", "192.0.2.66"));
         var (back, trust) = Store().Load();
         Assert.Equal(Trust.Changed, trust);
@@ -167,7 +167,7 @@ public sealed class SettingsTests : IDisposable
     public void AChangedFileThatOnlyDropsAnOffStillHasTheClipboardOff()
     {
         Store().Save(With(null, null, null, new() { Clipboard = false }));
-        var path = Path.Combine(_folder, "hosts.json");
+        var path = Path.Combine(_folder, "hosts2.json");
         File.WriteAllText(path, File.ReadAllText(path).Replace("\"clipboard\": false", "\"x\": 0"));
         var (back, trust) = Store().Load();
         Assert.Equal(Trust.Changed, trust);

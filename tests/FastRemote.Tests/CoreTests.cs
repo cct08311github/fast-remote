@@ -102,7 +102,7 @@ public sealed class CoreTests : IDisposable
     {
         var store = new Store(_folder, new FakeProtection());
         store.Save(Sample());
-        var path = Path.Combine(_folder, "hosts.json");
+        var path = Path.Combine(_folder, "hosts2.json");
         File.WriteAllText(path, File.ReadAllText(path).Replace("192.0.2.11", "203.0.113.66"));
         var (back, trust) = store.Load();
         Assert.Equal(Trust.Changed, trust);
@@ -126,7 +126,7 @@ public sealed class CoreTests : IDisposable
         var store = new Store(_folder, new FakeProtection());
         store.Save(Sample());
         store.Save(Sample() with { Accounts = [] });
-        var (main, backup) = (File.ReadAllBytes(Path.Combine(_folder, "hosts.json")), File.ReadAllBytes(Path.Combine(_folder, "hosts.backup.json")));
+        var (main, backup) = (File.ReadAllBytes(Path.Combine(_folder, "hosts2.json")), File.ReadAllBytes(Path.Combine(_folder, "hosts2.backup.json")));
         Assert.Equal(main, backup);
     }
 
@@ -136,7 +136,7 @@ public sealed class CoreTests : IDisposable
         var store = new Store(_folder, new FakeProtection());
         store.Save(Sample());
         store.Save(Sample() with { Hosts = [] });
-        File.WriteAllText(Path.Combine(_folder, "hosts.json"), "{ \"hosts\": [ { \"na");
+        File.WriteAllText(Path.Combine(_folder, "hosts2.json"), "{ \"hosts\": [ { \"na");
         var (back, trust) = store.Load();
         Assert.Equal(4, back.Hosts.Count);
         Assert.Equal(Trust.Intact, trust);
@@ -149,7 +149,7 @@ public sealed class CoreTests : IDisposable
     [InlineData("{\"accounts\":[{\"id\":\"00000000-0000-0000-0000-000000000000\",\"name\":null,\"user\":\"x\"}]}")]
     public void Refuses_a_file_with_holes(string text)
     {
-        File.WriteAllText(Path.Combine(_folder, "hosts.json"), text);
+        File.WriteAllText(Path.Combine(_folder, "hosts2.json"), text);
         Assert.Throws<InvalidDataException>(() => new Store(_folder, new FakeProtection()).Load());
     }
 

@@ -25,7 +25,7 @@ public sealed class TimingTests : IDisposable
         store.Save(all);
         var search = new Search(all);
         var filter = new SmartGroup { Id = Guid.NewGuid(), Name = "x", Tags = ["t3"], Text = "server", Group = groups[3].Id };
-        var lines = new List<string> { $"{count} hosts, file {new FileInfo(Path.Combine(_folder, "hosts.json")).Length / 1024} KB" };
+        var lines = new List<string> { $"{count} hosts, file {new FileInfo(Path.Combine(_folder, "hosts2.json")).Length / 1024} KB" };
 
         void Time(string what, double limit, Action run)
         {

@@ -85,7 +85,7 @@ public sealed class KnownServerTests : IDisposable
         Assert.Equal([First, Other], list.Servers);
         Assert.Equal(KeyCheck.Known, Keys(list).Check(Key(Other)));
         store.Save(list);
-        Assert.Equal(1, File.ReadAllText(Path.Combine(_folder, "hosts.json")).Split("aaa").Length - 1);
+        Assert.Equal(1, File.ReadAllText(Path.Combine(_folder, "hosts2.json")).Split("aaa").Length - 1);
     }
 }
 

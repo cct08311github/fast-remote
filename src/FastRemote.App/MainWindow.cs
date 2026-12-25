@@ -287,6 +287,17 @@ internal sealed class MainWindow : Window
         _banner.IsVisible = text is not null;
         if (text is null) return;
         var line = new DockPanel();
+        if (Book.CanGoOnWithoutKey)
+        {
+            var goOn = Look.Button("沒有金鑰檔也繼續…", async () =>
+            {
+                if (await Ask.Show(this, "沒有金鑰檔也繼續使用？", "原來的清單檔會先另存一份（檔名以 hosts2.nokey 開頭）。儲存的密碼、金鑰檔設定、SSH 主機身分與位址的許可會清除，需要重新確認與輸入。", "繼續", careful: true))
+                    await Change(Book.GoOnWithoutKey);
+            });
+            DockPanel.SetDock(goOn, Dock.Right);
+            goOn.Margin = new Thickness(12, 0, 0, 0);
+            line.Children.Add(goOn);
+        }
         if (Book.Problem is null && Book.Now.Doubted)
         {
             var seen = Look.Button("位址都確認過了", async () => await Change(() => Book.Change(i => i with { Doubted = false })));
