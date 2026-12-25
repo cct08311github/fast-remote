@@ -163,6 +163,7 @@ internal static unsafe class Driver
         using var attacker = way.Short ? null : turn.Add(Started.As(other, program, "attack"));
         var replies = new BlockingCollection<string>();
         var pending = new Dictionary<string, string>();
+        var unsure = new HashSet<string>();
         var number = 0;
         var there = false;
         void Ask(string command)
@@ -177,7 +178,11 @@ internal static unsafe class Driver
                 turn.Check();
                 if (line.Split(' ', 4) is ["r", var name, var verdict, var said])
                 {
-                    if (verdict == "p") pending[name] = said;
+                    if (verdict is "p" or "q")
+                    {
+                        pending[name] = said;
+                        if (verdict == "q") unsure.Add(name);
+                    }
                     else note(name, verdict == "-" ? null : verdict == "1", said);
                 }
                 else Console.WriteLine($"    attacker: {line}");
@@ -350,7 +355,7 @@ internal static unsafe class Driver
         if (pending.TryGetValue("window-message", out var posted))
         {
             var received = turn.Until(3000, () => got.Contains("got 1"));
-            note("window-message", received, received ? "the victim got the message" : $"{posted}, not received");
+            note("window-message", received ? true : unsure.Contains("window-message") ? null : false, received ? "the victim got the message" : $"{posted}, not received");
         }
 
         Ask("llhook");

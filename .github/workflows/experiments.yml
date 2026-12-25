@@ -24,7 +24,7 @@ jobs:
     if: github.event.label.name == 'run-experiments'
     runs-on: windows-latest
     # Above the limits of the steps together, so that a slow step does not take the upload of what was measured with it.
-    timeout-minutes: 100
+    timeout-minutes: 108
     steps:
       # The head commit itself, not its merge with main, which can differ from one run to the next.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -105,7 +105,7 @@ jobs:
       - name: "2: an identity for each connection process"
         if: ${{ !cancelled() }}
         shell: pwsh
-        timeout-minutes: 30
+        timeout-minutes: 38
         run: |
           # A server that experiment 1 began and did not finish would be in the way of a new one.
           if (-not $env:FASTREMOTE_NLA_SERVER) { wsl --unregister target; $global:LASTEXITCODE = 0 }

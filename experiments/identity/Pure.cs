@@ -34,14 +34,14 @@ internal static class Pure
     public static bool? All(params bool?[] parts) => parts.Contains(false) ? false : parts.All(p => p == true) ? true : null;
 
     /// <summary>
-    /// What an attempt on rights says. Only rights that the attacker got on itself count. Refused means error 5, or, among
-    /// several threads, also one that has ended (87). "1" got through, "0" shut, "-" not measured.
+    /// What an attempt on rights says. A right that was got is through, whatever the attacker got on itself. Only a refusal
+    /// needs that: it means error 5, or, among several threads, also one that has ended (87). "1" got through, "0" shut, "-" not measured.
     /// </summary>
     public static char Rights(IReadOnlyCollection<string> own, IReadOnlyCollection<string> got, IReadOnlyCollection<int> errors) =>
-        own.Count == 0 ? '-' : got.Intersect(own).Any() ? '1' : errors.Contains(5) && errors.All(e => e is 5 or 87) ? '0' : '-';
+        got.Count > 0 ? '1' : own.Count == 0 ? '-' : errors.Contains(5) && errors.All(e => e is 5 or 87) ? '0' : '-';
 
-    /// <summary>One attempt on a thing: only error 5 means that it is shut; another error says nothing.</summary>
-    public static char Thing(bool worksOnItself, bool through, int error) => !worksOnItself ? '-' : through ? '1' : error == 5 ? '0' : '-';
+    /// <summary>One attempt on a thing: getting through needs no self-test. For a refusal only error 5 means that it is shut; another error says nothing.</summary>
+    public static char Thing(bool worksOnItself, bool through, int error) => through ? '1' : !worksOnItself ? '-' : error == 5 ? '0' : '-';
 
     public static int SelfTest()
     {
@@ -73,11 +73,13 @@ internal static class Pure
         Is("rights shut", Rights(["a"], [], [5, 87]), '0');
         Is("rights, other error", Rights(["a"], [], [87]), '-');
         Is("rights, not on itself", Rights([], [], [5]), '-');
-        Is("rights, only one it has not itself", Rights(["a"], ["b"], [5]), '0');
+        Is("rights, one it has not itself", Rights(["a"], ["b"], [5]), '1');
+        Is("rights through, nothing on itself", Rights([], ["b"], []), '1');
         Is("thing through", Thing(true, true, 0), '1');
         Is("thing shut", Thing(true, false, 5), '0');
         Is("thing not found", Thing(true, false, 2), '-');
         Is("thing, not on itself", Thing(false, false, 5), '-');
+        Is("thing through, not on itself", Thing(false, true, 0), '1');
         foreach (var line in wrong) Console.WriteLine(line);
         Console.WriteLine(wrong.Count == 0 ? "self-test passed" : $"self-test: {wrong.Count} wrong");
         return wrong.Count == 0 ? 0 : 1;

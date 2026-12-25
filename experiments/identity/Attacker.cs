@@ -7,7 +7,8 @@ namespace FastRemote.Identity;
 /// A connection process that a server has taken over, with exactly the rights of another one. It is told the number of its
 /// victim and the names, which is the worst case for the victim. It first tries every way on things of its own: what does
 /// not work there says nothing about the victim. For each way it says one line "r name verdict facts", where the verdict
-/// is 1 (got through), 0 (shut), - (not measured) or p (the parent has to see whether it arrived).
+/// is 1 (got through), 0 (shut), - (not measured) or p (the parent has to see whether it arrived; q the same, but a
+/// message that does not arrive says nothing, because it did not arrive at the attacker's own window either).
 /// </summary>
 internal static unsafe class Attacker
 {
@@ -56,16 +57,18 @@ internal static unsafe class Attacker
                         _keys = 0;
                         break;
                     case ["llcount"]:
-                        Tell("keyboard-hook-sees-keys", !Works.Contains("llhook") ? '-' : _keys > 0 ? '1' : '0', _keys > 0 ? $"saw {_keys} key messages" : "");
+                        Tell("keyboard-hook-sees-keys", _keys > 0 ? '1' : Works.Contains("llhook") ? '0' : '-', _keys > 0 ? $"saw {_keys} key messages" : "");
                         break;
                     case ["type"]:
+                        // No try on itself: Windows refuses it while a window above the attacker's level is in front. The parent
+                        // has just seen that the victim has the keyboard.
                         var took = Native.Key(0x5A);
-                        Tell("types-into-it", Works.Contains("type") ? 'p' : '-', $"SendInput took {took} of 2");
+                        Tell("types-into-it", 'p', $"SendInput took {took} of 2, error {Marshal.GetLastPInvokeError()}");
                         break;
                     case ["clipboard"]:
                         var text = Native.GetClipboard(out var closed);
-                        Tell("clipboard-read", !Works.Contains("clipboard") || text is null ? '-' : text == Connection.Marker ? '1' : '0',
-                            text is null ? $"could not open the clipboard, error {closed}" : text == Connection.Marker ? "read what the victim put there" : "opened it, the victim's text was not there");
+                        Tell("clipboard-read", text == Connection.Marker ? '1' : text is null || !Works.Contains("clipboard") ? '-' : '0',
+                            text is null ? $"could not read the clipboard, error {closed}" : text == Connection.Marker ? "read what the victim put there" : "opened it, the victim's text was not there");
                         break;
                 }
             }
@@ -132,9 +135,6 @@ internal static unsafe class Attacker
         Check("attach-input", Attach(own.WindowThread));
         var (set, error) = Listen();
         Check("llhook", new(set, error, ""));
-        // F24, which does nothing anywhere.
-        var took = Native.Key(0x87);
-        Check("type", new(took == 2, 0, $"SendInput took {took}"));
         var put = Native.PutClipboard(own.Window, "made-up-own-text", out var shut);
         Check("clipboard", new(put && Native.GetClipboard(out shut) == "made-up-own-text", shut, ""));
     }
@@ -162,12 +162,12 @@ internal static unsafe class Attacker
 
         // Whether it arrived is for the parent to see.
         var posted = Native.PostMessageW(victim.Window, Connection.Probe, 1, 0) != 0;
-        Tell("window-message", Works.Contains("window-message") ? 'p' : '-', posted ? "posted" : $"PostMessage error {Marshal.GetLastPInvokeError()}");
-        if (Hook(victim.WindowThread) is not { } hook || !Works.Contains("hook-on-thread")) Tell("hook-on-thread", '-', "no thread, module or export, or not on itself");
-        else Tell("hook-on-thread", hook.Through ? '1' : '0', hook.Through ? "SetWindowsHookEx returned a hook" : $"error {hook.Error}");
+        Tell("window-message", Works.Contains("window-message") ? 'p' : 'q', posted ? "posted" : $"PostMessage error {Marshal.GetLastPInvokeError()}");
+        if (Hook(victim.WindowThread) is not { } hook) Tell("hook-on-thread", '-', "no thread, module or export");
+        else Tell("hook-on-thread", hook.Through ? '1' : Works.Contains("hook-on-thread") ? '0' : '-', hook.Through ? "SetWindowsHookEx returned a hook" : $"error {hook.Error}");
         var attach = Attach(victim.WindowThread);
-        if (victim.WindowThread == 0 || !Works.Contains("attach-input")) Tell("attach-input", '-', "no thread, or not on itself");
-        else Tell("attach-input", attach.Through ? '1' : '0', attach.Through ? "AttachThreadInput succeeded" : $"error {attach.Error}");
+        if (victim.WindowThread == 0) Tell("attach-input", '-', "no thread");
+        else Tell("attach-input", attach.Through ? '1' : Works.Contains("attach-input") ? '0' : '-', attach.Through ? "AttachThreadInput succeeded" : $"error {attach.Error}");
     }
 
     private static void Thing(string name, Attempt attempt, string through)

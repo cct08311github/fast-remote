@@ -72,13 +72,14 @@ internal static unsafe partial class Native
         return put;
     }
 
-    /// <summary>The text there, empty without one, or null when the clipboard could not be opened.</summary>
+    /// <summary>The text there, or null with the error when it could not be read.</summary>
     public static string? GetClipboard(out int error)
     {
         if (!Open(0, out error)) return null;
         var memory = GetClipboardData(13);
         var from = memory != 0 ? (char*)GlobalLock(memory) : null;
-        var text = from != null ? new string(from) : "";
+        if (from == null) error = Marshal.GetLastPInvokeError();
+        var text = from != null ? new string(from) : null;
         if (from != null) GlobalUnlock(memory);
         CloseClipboard();
         return text;
@@ -119,7 +120,7 @@ internal static unsafe partial class Native
     [LibraryImport("kernel32")] public static partial nint GetProcAddress(nint module, ReadOnlySpan<byte> name);
     [LibraryImport("kernel32")] public static partial nint GetModuleHandleW(nint name);
     [LibraryImport("kernel32")] public static partial nint GlobalAlloc(uint flags, nuint size);
-    [LibraryImport("kernel32")] public static partial nint GlobalLock(nint memory);
+    [LibraryImport("kernel32", SetLastError = true)] public static partial nint GlobalLock(nint memory);
     [LibraryImport("kernel32")] public static partial int GlobalUnlock(nint memory);
     [LibraryImport("advapi32", SetLastError = true)] public static partial int OpenProcessToken(nint process, uint access, nint* token);
     [LibraryImport("advapi32", SetLastError = true)] public static partial int GetTokenInformation(nint token, int kind, void* data, uint size, uint* needed);
@@ -151,10 +152,10 @@ internal static unsafe partial class Native
     [LibraryImport("user32")] public static partial int UnhookWindowsHookEx(nint hook);
     [LibraryImport("user32")] public static partial nint CallNextHookEx(nint hook, int code, nint w, nint l);
     [LibraryImport("user32")] private static partial uint MapVirtualKeyW(uint code, uint kind);
-    [LibraryImport("user32")] private static partial uint SendInput(uint count, Input* inputs, int size);
+    [LibraryImport("user32", SetLastError = true)] private static partial uint SendInput(uint count, Input* inputs, int size);
     [LibraryImport("user32", SetLastError = true)] private static partial int OpenClipboard(nint window);
     [LibraryImport("user32")] private static partial int EmptyClipboard();
     [LibraryImport("user32", SetLastError = true)] private static partial nint SetClipboardData(uint format, nint memory);
-    [LibraryImport("user32")] private static partial nint GetClipboardData(uint format);
+    [LibraryImport("user32", SetLastError = true)] private static partial nint GetClipboardData(uint format);
     [LibraryImport("user32")] private static partial int CloseClipboard();
 }
