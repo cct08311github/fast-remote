@@ -62,14 +62,14 @@ internal static unsafe partial class Isolation
             try
             {
                 using var process = Process.GetProcessById(child.Id);
-                var (integrity, elevated) = Token(process.Handle);
-                fact($"a connection process started as {level}: integrity 0x{integrity:X}, elevated {(elevated ? "YES" : "no")}");
-                Require(integrity == expected && !elevated, "The process has other rights.");
+                var (integrity, elevated, privileges) = Token(process.Handle);
+                fact($"a connection process started as {level}: integrity 0x{integrity:X}, elevated {(elevated ? "YES" : "no")}, privileges {string.Join(" ", privileges)}");
+                Require(integrity == expected && !elevated && OnlyEveryonesPrivilege(privileges), "The process has other rights.");
             }
             finally { child.Kill(); }
         }
 
-        static (int Integrity, bool Elevated) Token(nint process)
+        static (int Integrity, bool Elevated, string[] Privileges) Token(nint process)
         {
             nint token;
             Require(OpenProcessToken(process, 0x8, &token) != 0, "The token cannot be opened.");
@@ -79,11 +79,32 @@ internal static unsafe partial class Isolation
                 uint elevated = 0, needed;
                 Require(GetTokenInformation(token, 25, label, 256, &needed) != 0 && GetTokenInformation(token, 20, &elevated, sizeof(uint), &needed) != 0, "The token cannot be read.");
                 var sid = *(byte**)label;
-                return (*(int*)(sid + 8 + 4 * (sid[1] - 1)), elevated != 0);
+                return (*(int*)(sid + 8 + 4 * (sid[1] - 1)), elevated != 0, Privileges(token));
             }
             finally { CloseHandle(token); }
         }
     }
+
+    /// <summary>The names of all privileges of a token, enabled or not: a process can enable what it has.</summary>
+    internal static string[] Privileges(nint token)
+    {
+        const int tokenPrivileges = 3;
+        var data = stackalloc byte[1024];
+        var name = stackalloc char[256];
+        uint needed;
+        Require(GetTokenInformation(token, tokenPrivileges, data, 1024, &needed) != 0, "The privileges cannot be read.");
+        var names = new string[*(uint*)data];
+        for (var i = 0; i < names.Length; i++)
+        {
+            uint length = 256;
+            // The count, then for each its LUID (8 bytes) and its attributes (4).
+            Require(LookupPrivilegeNameW(0, data + 4 + 12 * i, name, &length) != 0, "A privilege has no name.");
+            names[i] = new string(name, 0, (int)length);
+        }
+        return names;
+    }
+
+    internal static bool OnlyEveryonesPrivilege(string[] privileges) => privileges.All(p => p == "SeChangeNotifyPrivilege");
 
     public static void NoChildren(string program, Action<string> fact)
     {
@@ -154,6 +175,7 @@ internal static unsafe partial class Isolation
     [LibraryImport("kernel32")] private static partial int CloseHandle(nint handle);
     [LibraryImport("advapi32")] private static partial int OpenProcessToken(nint process, uint access, nint* token);
     [LibraryImport("advapi32")] private static partial int GetTokenInformation(nint token, int kind, void* data, uint size, uint* needed);
+    [LibraryImport("advapi32", StringMarshalling = StringMarshalling.Utf16)] private static partial int LookupPrivilegeNameW(nint system, void* luid, char* name, uint* length);
     [LibraryImport("kernel32")] private static partial int GetProcessMitigationPolicy(nint process, int policy, void* value, nuint size);
     [LibraryImport("kernel32")] private static partial int QueryInformationJobObject(nint job, int kind, void* data, uint size, nint needed);
     [LibraryImport("kernel32")] private static partial int IsProcessInJob(nint process, nint job, int* result);

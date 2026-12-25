@@ -21,16 +21,22 @@ public enum ConnectionLevel
 
 /// <summary>
 /// The token of a connection process, made from the program's own, so that no privilege is needed to start a process with
-/// it. A step that fails ends the start: there is no other token to fall back to.
+/// it. It has no privilege but the one that everyone has (SeChangeNotifyPrivilege), whether the program is elevated or not.
+/// A step that fails ends the start: there is no other token to fall back to.
 /// </summary>
 internal static unsafe partial class ConnectionToken
 {
     // TOKEN_ASSIGN_PRIMARY, DUPLICATE, QUERY and ADJUST_DEFAULT (integrity, owner, default DACL).
     private const uint Access = 0x1 | 0x2 | 0x8 | 0x80;
     private const int User = 1, Owner = 4, DefaultDacl = 6, Elevation = 20, IntegrityLevel = 25;
+    // CreateRestrictedToken: DISABLE_MAX_PRIVILEGE takes away every privilege but that one.
+    private const uint DisableMaxPrivilege = 0x1;
     private const int LowLevel = 0x1000, MediumLevel = 0x2000;
 
-    /// <summary>A primary token that the caller closes.</summary>
+    /// <summary>
+    /// A primary token that the caller closes. Of a program that is not elevated it differs from its own only in the
+    /// privileges and the integrity level.
+    /// </summary>
     public static nint Make(ConnectionLevel level)
     {
         nint own = 0, token = 0;
@@ -39,7 +45,7 @@ internal static unsafe partial class ConnectionToken
             Require(OpenProcessToken(-1, Access, &own) != 0, "OpenProcessToken");
             uint elevated = 0, size = 0;
             Require(GetTokenInformation(own, Elevation, &elevated, sizeof(uint), &size) != 0, "GetTokenInformation elevation");
-            if (elevated == 0) Require(DuplicateTokenEx(own, Access, 0, 2, 1, &token) != 0, "DuplicateTokenEx");
+            if (elevated == 0) Require(CreateRestrictedToken(own, DisableMaxPrivilege, 0, null, 0, 0, 0, 0, &token) != 0, "CreateRestrictedToken");
             else token = WithoutAdministrator(own);
             // An elevated program has high integrity, which is not handed on either.
             if (level == ConnectionLevel.Low) SetIntegrity(token, "S-1-16-4096");
@@ -61,14 +67,14 @@ internal static unsafe partial class ConnectionToken
     /// </summary>
     private static nint WithoutAdministrator(nint own)
     {
-        const uint disableMaxPrivilege = 0x1, limitedUser = 0x4;
+        const uint limitedUser = 0x4;
         nint token = 0, administrators = 0, descriptor = 0;
         var done = false;
         try
         {
             Require(ConvertStringSidToSidW("S-1-5-32-544", &administrators) != 0, "ConvertStringSidToSid");
             var disable = new SidAndAttributes { Sid = administrators };
-            Require(CreateRestrictedToken(own, disableMaxPrivilege | limitedUser, 1, &disable, 0, 0, 0, 0, &token) != 0, "CreateRestrictedToken");
+            Require(CreateRestrictedToken(own, DisableMaxPrivilege | limitedUser, 1, &disable, 0, 0, 0, 0, &token) != 0, "CreateRestrictedToken");
 
             var user = stackalloc byte[256];
             uint size = 0;
@@ -134,7 +140,6 @@ internal static unsafe partial class ConnectionToken
     }
 
     [LibraryImport("advapi32", SetLastError = true)] private static partial int OpenProcessToken(nint process, uint access, nint* token);
-    [LibraryImport("advapi32", SetLastError = true)] private static partial int DuplicateTokenEx(nint token, uint access, nint security, int level, int type, nint* result);
     [LibraryImport("advapi32", SetLastError = true)] private static partial int GetTokenInformation(nint token, int kind, void* data, uint size, uint* needed);
     [LibraryImport("advapi32", SetLastError = true)] private static partial int SetTokenInformation(nint token, int kind, void* data, uint size);
     [LibraryImport("advapi32", SetLastError = true)]

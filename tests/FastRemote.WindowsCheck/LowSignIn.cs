@@ -106,9 +106,9 @@ internal static unsafe partial class LowSignIn
                     break;
                 case ["stage", "integrity", var item, var id]:
                     var connection = int.Parse(id);
-                    var (integrity, label) = Look(connection);
-                    Set(item, integrity == 0x1000 && LabelRule.Protects(label, false, true),
-                        $"the connection process {connection} has integrity 0x{integrity:X} and the label \"{label}\"");
+                    var (integrity, label, privileges) = Look(connection);
+                    Set(item, integrity == 0x1000 && LabelRule.Protects(label, false, true) && Isolation.OnlyEveryonesPrivilege(privileges),
+                        $"the connection process {connection} has integrity 0x{integrity:X}, the label \"{label}\" and the privileges {string.Join(" ", privileges)}");
                     break;
                 case ["stage", "picture", var handle]:
                     var holder = (nint)long.Parse(handle);
@@ -257,8 +257,8 @@ internal static unsafe partial class LowSignIn
         return Regex.Match(text, @"current (\d+) x (\d+)") is { Success: true } size ? (int.Parse(size.Groups[1].Value), int.Parse(size.Groups[2].Value)) : default;
     }
 
-    /// <summary>The integrity of a process, and its mandatory label as SDDL.</summary>
-    private static (int Integrity, string Label) Look(int id)
+    /// <summary>The integrity of a process, its mandatory label as SDDL, and the privileges of its token.</summary>
+    private static (int Integrity, string Label, string[] Privileges) Look(int id)
     {
         const uint queryLimited = 0x1000, readControl = 0x20000, query = 0x8, labelOnly = 0x10;
         nint process = OpenProcess(queryLimited | readControl, 0, id), token = 0;
@@ -277,7 +277,7 @@ internal static unsafe partial class LowSignIn
             Require(ConvertSecurityDescriptorToStringSecurityDescriptorW(data, 1, labelOnly, &text, 0) != 0, "ConvertSecurityDescriptorToString");
             var label = new string(text);
             LocalFree((nint)text);
-            return (integrity, label);
+            return (integrity, label, Isolation.Privileges(token));
         }
         finally
         {
