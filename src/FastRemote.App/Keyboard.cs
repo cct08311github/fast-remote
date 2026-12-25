@@ -130,7 +130,8 @@ internal static unsafe partial class Keyboard
 
     private static nint Shell => (Application.Current as FastRemoteApp)?.Window?.TryGetPlatformHandle()?.Handle ?? 0;
 
-    private static int ApartFor(nint root) => root == Shell ? GrabRule<RdpProcess>.ApartOfAWindow : GrabRule<RdpProcess>.ApartOfAPrompt;
+    // A window that came after the start of this look is not in the list yet, and at the next look it is.
+    private static int ApartFor(nint root) => GrabRule<RdpProcess>.Apart(root == Shell, Visible.Contains(root));
 
     private static nint RootOf(nint window) => window == 0 ? 0 : GetAncestor(window, TopOfParents);
 

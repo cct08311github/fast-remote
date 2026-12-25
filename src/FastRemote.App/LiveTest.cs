@@ -318,6 +318,11 @@ internal static partial class LiveTest
             await HoldsOn("cling-prompt", "a prompt nobody clicked", 9000, 30_000);
             window.Close(grabber);
 
+            // Nobody can see this one, so nobody is about to click it.
+            grabber = await Greedy(isBehind: true);
+            await HoldsOn("cling-hidden", "a window of its own that cannot be seen", 2000, 8000);
+            window.Close(grabber);
+
             // No window of it has the keyboard at two looks running, so only the process can be counted.
             grabber = await Greedy(isBehind: true);
             await HoldsOn("cling-prompts", "two prompts that hand it to each other", 9000, 30_000);

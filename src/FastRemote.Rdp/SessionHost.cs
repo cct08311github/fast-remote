@@ -155,6 +155,8 @@ public static unsafe class SessionHost
             // window of its own in the picture, or with the made-up prompt.
             case "cling" when _forTests && _cling == 0: Cling(); break;
             case "cling-prompt" when _forTests && _prompt == 0: ShowPrompt(); _cling = _prompt; Win32.SetFocus(_cling); break;
+            // The same with a window of its own that is there for Windows, but that nobody can see.
+            case "cling-hidden" when _forTests && _prompt == 0: ClingHidden(); break;
             // The same with two of them, and each hands the keyboard to the other.
             case "cling-prompts" when _forTests && _prompt == 0: ClingWithTwo(); break;
             // One that is active and gives the focus to no window, so that the keys come to it as system keys. The second
@@ -250,6 +252,19 @@ public static unsafe class SessionHost
         fixed (char* name = "FastRemote.Prompt", title = "FastRemote test")
             _cling = Win32.CreateWindowEx(0, name, title, child, 0, 0, 10, 10, _window, 0, 0, 0);
         Win32.SetFocus(_cling);
+    }
+
+    private static void ClingHidden()
+    {
+        const uint popup = 0x80000000, layered = 0x80000, alpha = 2;
+        RegisterPrompt();
+        fixed (char* name = "FastRemote.Prompt", title = "FastRemote test")
+            _cling = _prompt = Win32.CreateWindowEx(layered, name, title, popup, 200, 200, 420, 220, 0, 0, 0, 0);
+        // Before it is shown, so that no look finds it plainly visible.
+        Win32.SetLayeredWindowAttributes(_prompt, 0, 1, alpha);
+        Win32.ShowWindow(_prompt, 5);
+        Win32.SetForegroundWindow(_prompt);
+        Win32.SetFocus(_prompt);
     }
 
     private static void ClingWithTwo()

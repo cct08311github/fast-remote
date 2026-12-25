@@ -18,14 +18,17 @@ namespace FastRemote.Core;
 /// <para>
 /// It also counts when the program has taken the keyboard from it and it has it again, at once or at a later look. Every
 /// move of the program is asked about, see <see cref="Move"/>, and a process that hangs cannot do this. Then at most one
-/// count in <see cref="ApartOfAWindow"/> for a window in the main window, and one in <see cref="ApartOfAPrompt"/> for a
-/// prompt nobody clicked, which the person may still be about to click. So it is ended after about 3 s and about 10 s. One
-/// that a look finds without it in between counts each time, so with a look every 30 ms it can be ended in a third of a
-/// second. What is normal is far below: a new window of Windows, or a control that asks when it connects or connects again,
-/// counts once each, so two or three.
+/// count in <see cref="ApartOfAWindow"/>, which ends it after about 3 s. Only for a prompt that is plainly visible it is one
+/// in <see cref="ApartOfAPrompt"/>, so about 10 s: the person may still be about to click that one. One that they cannot
+/// plainly see they will not click, see <see cref="Apart"/>. It is not ended at the first time: a prompt that is just being
+/// made or still fades in, a hidden window that Windows makes for itself, a tooltip and the window of an input method cannot
+/// be plainly seen either, and may take the keyboard a few times. One that a look finds without it in between counts each
+/// time, so with a look every 30 ms it can be ended in a third of a second. What is normal is far below: a new window of
+/// Windows, or a control that asks when it connects or connects again, counts once each, so two or three.
 /// </para>
 /// <para>
 /// Not caught:
+/// one with a prompt that is plainly visible has those 10 s, and so has any window that is only seen to hold on;
 /// one that takes it no more often than <see cref="Most"/> times in <see cref="Span"/>;
 /// one that takes it after a look and gives it back before the next, which no look sees;
 /// of two connections that hand it to each other, one that never has it at a look: only the other is counted, and ended;
@@ -47,6 +50,11 @@ public sealed class GrabRule<T> where T : class
 
     /// <summary>The least time between two counts of one that will not give the keyboard up, in milliseconds.</summary>
     public const int ApartOfAWindow = 250, ApartOfAPrompt = 1000;
+
+    /// <summary>The least time between two counts of one that has the keyboard in such a window.</summary>
+    /// <param name="isInMain">In the main window.</param>
+    /// <param name="isPlain">A window of its own that the person can plainly see, see <see cref="PromptRule.Hidden"/>.</param>
+    public static int Apart(bool isInMain, bool isPlain) => !isInMain && isPlain ? ApartOfAPrompt : ApartOfAWindow;
 
     /// <summary>The most that the time between two looks counts for holding on, in milliseconds.</summary>
     public const int MostOfALook = 100;

@@ -152,6 +152,38 @@ public sealed class GrabRuleTests
     [InlineData(GrabRule<string>.ApartOfAPrompt)]
     public void OneThatWillNotGiveItUpIsEndedAfterSoManyTimesApart(int apart) => IsEndedInTime(Looks(apart, window => window), apart);
 
+    [Fact]
+    public void OnlyAPromptThatIsPlainlySeenHasTheLongTime()
+    {
+        IsEndedInTime(Looks(GrabRule<string>.Apart(isInMain: false, isPlain: true), window => window), 1000);
+        foreach (var isPlain in new[] { false, true })
+            Assert.Equal(GrabRule<string>.ApartOfAWindow, GrabRule<string>.Apart(isInMain: true, isPlain));
+    }
+
+    [Fact]
+    public void OneThatCannotBePlainlySeenIsEndedMuchSooner() =>
+        IsEndedInTime(Looks(GrabRule<string>.Apart(isInMain: false, isPlain: false), window => window), 250);
+
+    // A prompt that is being made and fades in, the window of an input method, a tooltip, a hidden window of Windows: for a
+    // while it has the keyboard again after each time it was taken from it. Then the prompt stands there and can be seen.
+    [Theory]
+    [InlineData(300)]
+    [InlineData(2000)]
+    public void OneThatIsHiddenOnlyForAMomentIsNotEnded(int hidden)
+    {
+        for (var now = 0; now < Span; now += 30)
+        {
+            var apart = GrabRule<string>.Apart(false, now >= hidden);
+            var has = now < hidden;
+            if (has) Assert.False(_rule.Again("a", now, apart));
+            _rule.NowWith(has ? "a" : null);
+            if (!has) continue;
+            Assert.False(_rule.Took("a", now));
+            Assert.False(_rule.Move("a", () => true, () => "a", now, apart));
+        }
+        Assert.InRange(_rule.Highest, 1, Most - 1);
+    }
+
     [Theory]
     [InlineData(GrabRule<string>.ApartOfAWindow)]
     [InlineData(GrabRule<string>.ApartOfAPrompt)]
