@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Throwaway experiment for issue 21: can each connection process have an identity of its own? Not part of the
+       program and not in the solution. One program that is the parent, the connection process and the attacker. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <ApplicationManifest>../../src/FastRemote.App/app.manifest</ApplicationManifest>
+    <PublishAot>true</PublishAot>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <ControlFlowGuard>Guard</ControlFlowGuard>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The sources of the connection part as they are, and the stand-in for the main window and the screen of the checks. -->
+    <Compile Include="../../src/FastRemote.Rdp/*.cs" Exclude="../../src/FastRemote.Rdp/RdpControl.cs" />
+    <Compile Include="../../src/FastRemote.App/ProcessHardening.cs" />
+    <Compile Include="../../tests/FastRemote.WindowsCheck/MainWindow.cs" />
+    <Compile Include="../../tests/FastRemote.WindowsCheck/Screen.cs" />
+    <ProjectReference Include="../../src/FastRemote.Core/FastRemote.Core.csproj" />
+  </ItemGroup>
+  <!-- The server in WSL wants the X.224 negotiation first, see tests/FastRemote.WindowsCheck/LowSignIn.targets: a copy of
+       RdpControl.cs that differs in that one value is compiled. NLA and the check of the certificate stay. -->
+  <Target Name="Negotiate" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <NegotiateFrom>Set(target, PutNegotiateSecurity, false)</NegotiateFrom>
+      <NegotiateTo>Set(target, PutNegotiateSecurity, true)</NegotiateTo>
+      <Original>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../../src/FastRemote.Rdp/RdpControl.cs'))</Original>
+      <Changed>$([MSBuild]::Escape($(Original.Replace($(NegotiateFrom), $(NegotiateTo)))))</Changed>
+    </PropertyGroup>
+    <Error Condition="!$(Original.Contains($(NegotiateFrom)))" Text="The line to change is not in RdpControl.cs" />
+    <WriteLinesToFile File="$(IntermediateOutputPath)RdpControl.negotiate.cs" Lines="$(Changed)" Overwrite="true" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)RdpControl.negotiate.cs" />
+    </ItemGroup>
+  </Target>
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
+    <LinkerArg Include="/DEPENDENTLOADFLAG:0x800" />
+  </ItemGroup>
+</Project>
