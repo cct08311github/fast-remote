@@ -13,6 +13,8 @@ if ($Restore) {
         $listener | Set-CimInstance -Property @{ SSLCertificateSHA1Hash = (Get-Content "$dir\before.txt") }
         "The certificate of Remote Desktop is put back"
     }
+    # The authority of one of the cases, should the run have been stopped before it took it out itself.
+    Get-ChildItem Cert:\LocalMachine\Root | Where-Object Subject -eq 'CN=FastRemote experiment CA' | Remove-Item
     if (Test-Path "$dir\made.txt") { Remove-Item "Cert:\LocalMachine\My\$(Get-Content "$dir\made.txt")" -DeleteKey }
     if (Test-Path "$dir\audit.csv") { auditpol /restore /file:"$dir\audit.csv" | Out-Null; "The audit policy is put back" }
     Remove-Item $dir, C:\target\experiment.key -Recurse -Force -ErrorAction Ignore

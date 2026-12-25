@@ -36,11 +36,20 @@ jobs:
           global-json-file: global.json
       - run: dotnet restore FastRemote.slnx --locked-mode
 
-      # ==== Experiment 1, experiments/certificate: what is sent to a server whose certificate is not the recorded one.
+      # ==== Experiment 1, experiments/certificate: a relay that only reads the certificate, and what else decides what is sent.
       - name: "1: publish the program"
         id: program
         timeout-minutes: 10
         run: dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote
+      # Not the product: AuthenticationLevel 1, which is stricter, in a copy built only for one of the measurements.
+      - name: "1: publish a copy with AuthenticationLevel 1"
+        id: levelone
+        if: ${{ !cancelled() && steps.program.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 10
+        run: >-
+          dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemoteLevelOne --artifacts-path artifacts/levelone-build
+          "-p:CustomAfterMicrosoftCommonTargets=$PWD/experiments/certificate/AuthLevel.targets" -p:LevelOne=true
       - name: "1: build the experiment"
         id: certificate
         timeout-minutes: 5
@@ -77,11 +86,11 @@ jobs:
         shell: pwsh
         timeout-minutes: 5
         run: ./experiments/certificate/prepare.ps1
-      # Fails when a case was not measured, or when a password went to a certificate that is not the recorded one.
+      # Fails when a case was not measured, or when something got through the relay under another key.
       - name: "1: measure"
         if: ${{ !cancelled() && steps.keys.outcome == 'success' }}
         shell: pwsh
-        timeout-minutes: 24
+        timeout-minutes: 18
         run: |
           # The second script wrote these under the names of the first.
           if ('${{ steps.server.outcome }}' -eq 'success') {
@@ -90,7 +99,7 @@ jobs:
             $env:CERT_F_LOG = $env:FASTREMOTE_NLA_LOG
           }
           New-Item artifacts/results/certificate -ItemType Directory -Force | Out-Null
-          artifacts/certificate/CertificateTry.exe artifacts/FastRemote/FastRemote.exe artifacts/results/certificate | Tee-Object artifacts/results/certificate/log.txt
+          artifacts/certificate/CertificateTry.exe artifacts/FastRemote/FastRemote.exe artifacts/FastRemoteLevelOne/FastRemote.exe artifacts/results/certificate | Tee-Object artifacts/results/certificate/log.txt
           $code = $LASTEXITCODE
           if (Test-Path artifacts/results/certificate/summary.md) { Get-Content artifacts/results/certificate/summary.md >> $env:GITHUB_STEP_SUMMARY }
           exit $code
