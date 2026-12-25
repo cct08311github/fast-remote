@@ -10,6 +10,9 @@ namespace FastRemote.App;
 /// they are.
 /// </summary>
 /// <remarks>
+/// A value that the person had from the Remote Desktop program of Windows is written over, once they have accepted a
+/// certificate here, and does not come back. When the record here goes, the value goes only if it is still ours; one that
+/// was changed since stays. A list that was changed outside the program loses its records without this.
 /// One value for each name: two ports of one name share it. It is written right before each start. When a second one starts
 /// before the first control has read it, the first finds a certificate that it was not given, and Windows warns or ends the
 /// connection; connecting again writes it again. An address that is IPv6 has not been measured.
@@ -25,5 +28,19 @@ internal static class ControlRecord
         if (host.Contains('\\')) throw new IOException("The address cannot be the name of a server.");
         using var key = Registry.CurrentUser.CreateSubKey(Servers + host);
         key.SetValue("CertHash", Convert.FromHexString(fingerprint), RegistryValueKind.Binary);
+    }
+
+    /// <summary>Takes out the value for this name, only if it is still this certificate.</summary>
+    public static void Forget(string host, string fingerprint)
+    {
+        if (host.Contains('\\')) return;
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(Servers + host, writable: true);
+            if (key?.GetValue("CertHash") is byte[] value && string.Equals(Convert.ToHexString(value), fingerprint, StringComparison.OrdinalIgnoreCase))
+                key.DeleteValue("CertHash", throwOnMissingValue: false);
+        }
+        // The list is saved already. What stays is a certificate that the person once accepted.
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
     }
 }

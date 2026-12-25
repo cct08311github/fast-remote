@@ -103,6 +103,19 @@ public sealed class CertificateTests : IDisposable
     }
 
     [Fact]
+    public void WhatTheControlHasToForget()
+    {
+        var host = At("server.test");
+        var list = With(host);
+        Assert.Empty(list.CertificatesGoneSince(list));
+        Assert.Equal([("server.test", A)], list.WithCertificate("server.test", 3389, B).CertificatesGoneSince(list));
+        Assert.Equal([("server.test", A)], (list with { Hosts = [] }).WithoutStaleApprovals().CertificatesGoneSince(list));
+        // Another port of the name still has it, and the control has one value for the name.
+        var two = (list with { Hosts = [host, At("server.test", 3390)] }).WithCertificate("SERVER.test", 3390, A);
+        Assert.Empty((two with { Hosts = [two.Hosts[1]] }).WithoutStaleApprovals().CertificatesGoneSince(two));
+    }
+
+    [Fact]
     public void SshDoesNotSeeIt()
     {
         var list = With(At("server.test", 22));

@@ -72,6 +72,14 @@ public sealed partial record Inventory
     };
 
     /// <summary>
+    /// The certificates that <paramref name="before"/> had for a name and this list has for none of its ports any more.
+    /// </summary>
+    public IReadOnlyList<(string Host, string Fingerprint)> CertificatesGoneSince(Inventory before) =>
+        [.. before.Servers.Where(s => IsCertificate(s) && !Servers.Any(now => IsCertificate(now)
+            && string.Equals(now.Host, s.Host, StringComparison.OrdinalIgnoreCase) && string.Equals(now.Fingerprint, s.Fingerprint, StringComparison.OrdinalIgnoreCase)))
+            .Select(s => (s.Host, s.Fingerprint))];
+
+    /// <summary>
     /// A record goes when no Remote Desktop host leads to its place any more: the host was removed, or its address, port or
     /// protocol changed. So it does not count again when a change is taken back.
     /// </summary>

@@ -76,6 +76,8 @@ internal sealed class HostBook
         // Once the file has the new list, this does not throw, so the old state is never written back over it.
         _leftover.Saved(_store?.Save(next) != false);
         if (_store is not null && OperatingSystem.IsWindows()) _filesProtected = Labels.ProtectFolder(Folder);
+        if (OperatingSystem.IsWindows())
+            foreach (var (host, fingerprint) in next.CertificatesGoneSince(Now)) ControlRecord.Forget(host, fingerprint);
         Now = next;
         _search = null;
         Changed?.Invoke();
