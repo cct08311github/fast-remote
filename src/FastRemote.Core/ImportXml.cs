@@ -23,9 +23,9 @@ public static partial class Import
         public ImportProblem Problem { get; } = problem;
     }
 
-    private static List<Found> Xml(byte[] file, CancellationToken cancel, out int unreadable, out ImportProblem problem)
+    private static List<Found> Xml(byte[] file, CancellationToken cancel, out ImportProblem problem)
     {
-        (unreadable, problem) = (0, ImportProblem.None);
+        problem = ImportProblem.None;
         var settings = new XmlReaderSettings
         {
             DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = MostCharacters,
@@ -36,15 +36,14 @@ public static partial class Import
             using var reader = XmlReader.Create(new MemoryStream(file, false), settings);
             if (reader.MoveToContent() == XmlNodeType.Element)
             {
-                if (reader.LocalName == "RDCMan") return RdcMan(reader, cancel, out unreadable);
-                if (reader.LocalName == "Connections") return MRemote(reader, cancel, out unreadable);
+                if (reader.LocalName == "RDCMan") return RdcMan(reader, cancel);
+                if (reader.LocalName == "Connections") return MRemote(reader, cancel);
             }
             problem = ImportProblem.NotRecognized;
         }
         catch (Refused refused) { problem = refused.Problem; }
         // Also for a document type, which is not allowed at all, and for a file with more characters than the limit.
         catch (Exception broken) when (broken is XmlException or ArgumentException or InvalidOperationException or NotSupportedException) { problem = ImportProblem.Broken; }
-        unreadable = 0;
         return [];
     }
 
@@ -71,9 +70,8 @@ public static partial class Import
         public bool OwnUser, OwnPort;
     }
 
-    private static List<Found> RdcMan(XmlReader reader, CancellationToken cancel, out int unreadable)
+    private static List<Found> RdcMan(XmlReader reader, CancellationToken cancel)
     {
-        unreadable = 0;
         var servers = new List<Node>();
         // A profile belongs to the file or group that defines it, and counts for what is inside that.
         var profiles = new Dictionary<(Node? Owner, string Name), (string User, string Domain)>();
@@ -143,7 +141,7 @@ public static partial class Import
                 if (at.OwnPort) { port = at.Port; break; }
             if (domain.Length > 0 && user.Length > 0 && !user.Contains('\\')) user = $"{domain}\\{user}";
             if (Make(server.Display, server.Name, port, Protocol.Rdp, groups, user, server.Comment) is { } one) found.Add(one);
-            else unreadable++;
+            else found.Add(Unusable(server.Display, server.Name));
         }
         return found;
 
@@ -190,9 +188,8 @@ public static partial class Import
     /// <summary>What a folder of mRemoteNG gives to what is in it.</summary>
     private sealed record Folder(IReadOnlyList<string> Groups, string Protocol, string Port, string User, string Domain, string Note);
 
-    private static List<Found> MRemote(XmlReader reader, CancellationToken cancel, out int unreadable)
+    private static List<Found> MRemote(XmlReader reader, CancellationToken cancel)
     {
-        unreadable = 0;
         if (string.Equals(reader.GetAttribute("FullFileEncryption"), "true", StringComparison.OrdinalIgnoreCase)) throw new Refused(ImportProblem.Encrypted);
         var found = new List<Found>();
         var root = new Folder([], "", "", "", "", "");
@@ -230,7 +227,7 @@ public static partial class Import
             if (known is { } p && (port.Length == 0 || int.TryParse(port, NumberStyles.Integer, CultureInfo.InvariantCulture, out number))
                 && Make(name, Value("Hostname"), number, p, parent.Groups, user, note) is { } one)
                 found.Add(one);
-            else unreadable++;
+            else found.Add(Unusable(name, Value("Hostname")));
         }
         return found;
     }

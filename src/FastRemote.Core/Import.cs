@@ -23,7 +23,11 @@ public static partial class Import
     private sealed record Found(string Name, string Address, int Port, Protocol Protocol, IReadOnlyList<string> Groups, string User, string Note)
     {
         public IReadOnlyList<string> Tags { get; init; } = [];
+        /// <summary>A line that gives no host. It is only shown.</summary>
+        public bool Unusable { get; init; }
     }
+
+    private static Found Unusable(string name, string address) => new(Short(name), Short(address), 0, Protocol.Rdp, [], "", "") { Unusable = true };
 
     /// <summary>
     /// Adds the hosts of a file to the inventory. Hosts with an address that is already there are left as they are. The new
@@ -32,44 +36,25 @@ public static partial class Import
     /// that group's account and what it shares. The new group shares nothing. Moving a host out of it is for the person.
     /// </summary>
     /// <exception cref="OperationCanceledException">When <paramref name="cancel"/> is set. Nothing is taken then.</exception>
-    public static Result Add(Inventory to, string fileName, byte[] file, DateOnly? day = null, CancellationToken cancel = default)
+    public static Result Add(Inventory to, string fileName, byte[] file, DateOnly? day = null, CancellationToken cancel = default) => Add(to, fileName, file, day, cancel, Protocol.Rdp, null);
+
+    private static Result Add(Inventory to, string fileName, byte[] file, DateOnly? day, CancellationToken cancel, Protocol fallback, List<PreviewLine>? lines)
     {
         Check(cancel);
-        var unreadable = 0;
         var problem = ImportProblem.None;
         var extension = Path.GetExtension(fileName).ToLowerInvariant();
         List<Found> found = extension switch
         {
-            ".rdg" or ".xml" => Xml(file, cancel, out unreadable, out problem),
+            ".rdg" or ".xml" => Xml(file, cancel, out problem),
             ".rdp" => [.. new[] { Rdp(Path.GetFileNameWithoutExtension(fileName), Decode(file)) }.OfType<Found>()],
             _ when file.Length > LargestTable => TooLargeTable(out problem),
-            _ => Table(Decode(file), cancel, out unreadable, out problem),
+            _ => Table(Decode(file), cancel, fallback, false, out problem),
         };
         if (problem != ImportProblem.None) return new Result(to, 0, 0, 1, problem);
-        if (found.Count == 0 && unreadable == 0) unreadable = 1;
 
-        var hosts = to.Hosts.ToList();
-        var groups = to.Groups.ToList();
-        var accounts = to.Accounts.ToList();
-        var seen = hosts.Select(h => Key(h.Protocol, h.Address, h.RealPort)).ToHashSet();
-        var (added, known, over) = (0, 0, 0);
         var top = new Group { Id = Guid.NewGuid(), Name = TopName(), Options = SharesNothing };
-        var made = new Dictionary<(Guid, string), Guid>();
-        var secretless = new Dictionary<(Protocol, string, string), Guid>();
-        foreach (var a in accounts.Where(a => a.Secret is null)) secretless.TryAdd((a.Protocol, a.Domain.ToUpperInvariant(), a.User.ToUpperInvariant()), a.Id);
-        foreach (var one in found)
-        {
-            Check(cancel);
-            var host = new Host { Id = Guid.NewGuid(), Name = one.Name, Address = one.Address, Port = one.Port, Protocol = one.Protocol, Note = one.Note, Tags = one.Tags };
-            var key = Key(host.Protocol, host.Address, host.RealPort);
-            if (!seen.Add(key)) { known++; continue; }
-            if (hosts.Count >= MostHosts) { over++; continue; }
-            if (added++ == 0) groups.Add(top);
-            hosts.Add(host with { Group = GroupFor(one.Groups), Account = AccountFor(one.User, one.Protocol) });
-            if (groups.Count > MostGroupsInAll) return new Result(to, 0, 0, 1, ImportProblem.TooLarge);
-        }
-        if (added == 0) return new Result(to, 0, known, unreadable, OverLimit: over);
-        return new Result(to with { Hosts = hosts, Groups = groups, Accounts = accounts }, added, known, unreadable, OverLimit: over);
+        var result = Merge(to, found, top, null, cancel, lines);
+        return found.Count == 0 ? result with { Unreadable = 1 } : result;
 
         string TopName()
         {
@@ -80,11 +65,46 @@ public static partial class Import
             for (var n = 2; taken.Contains(free); n++) free = $"{name} ({n})";
             return free;
         }
+    }
+
+    /// <summary>
+    /// Puts what was found into the list. With <paramref name="top"/> under that new group, keeping the groups of the file;
+    /// without it into <paramref name="into"/>, and then each host is set to share nothing itself.
+    /// </summary>
+    private static Result Merge(Inventory to, List<Found> found, Group? top, Guid? into, CancellationToken cancel, List<PreviewLine>? lines)
+    {
+        var hosts = to.Hosts.ToList();
+        var groups = to.Groups.ToList();
+        var accounts = to.Accounts.ToList();
+        var seen = hosts.Select(h => Key(h.Protocol, h.Address, h.RealPort)).ToHashSet();
+        var listed = seen.ToHashSet();
+        var (added, known, over, unreadable) = (0, 0, 0, 0);
+        var made = new Dictionary<(Guid, string), Guid>();
+        var secretless = new Dictionary<(Protocol, string, string), Guid>();
+        foreach (var a in accounts.Where(a => a.Secret is null)) secretless.TryAdd((a.Protocol, a.Domain.ToUpperInvariant(), a.User.ToUpperInvariant()), a.Id);
+        foreach (var one in found)
+        {
+            Check(cancel);
+            var host = new Host { Id = Guid.NewGuid(), Name = one.Name, Address = one.Address, Port = one.Port, Protocol = one.Protocol, Note = one.Note, Tags = one.Tags };
+            if (one.Unusable) { unreadable++; Say(host, LineState.Unusable); continue; }
+            var key = Key(host.Protocol, host.Address, host.RealPort);
+            if (!seen.Add(key)) { known++; Say(host, listed.Contains(key) ? LineState.InList : LineState.Twice); continue; }
+            if (hosts.Count >= MostHosts) { over++; Say(host, LineState.Full); continue; }
+            if (added++ == 0 && top is not null) groups.Add(top);
+            var group = top is null ? into : GroupFor(one.Groups);
+            hosts.Add(host with { Group = group, Account = AccountFor(one.User, one.Protocol), Options = top is null ? SharesNothing : null });
+            if (groups.Count > MostGroupsInAll) return new Result(to, 0, 0, 1, ImportProblem.TooLarge);
+            Say(host, LineState.New);
+        }
+        if (added == 0) return new Result(to, 0, known, unreadable, OverLimit: over);
+        return new Result(to with { Hosts = hosts, Groups = groups, Accounts = accounts }, added, known, unreadable, OverLimit: over);
+
+        void Say(Host host, LineState state) => lines?.Add(new PreviewLine(host.Id, host.Name, host.Address, host.RealPort, host.Protocol, "", state));
 
         // The names come cleaned from the readers, once each.
         Guid GroupFor(IReadOnlyList<string> names)
         {
-            var parent = top.Id;
+            var parent = top!.Id;
             var depth = 0;
             foreach (var name in names)
             {
@@ -188,32 +208,45 @@ public static partial class Import
         ("user", ["帳號", "使用者", "user", "username", "account"]), ("note", ["備註", "說明", "note", "comment", "description"]), ("tags", ["標籤", "tag", "tags"]),
     ];
 
-    private static List<Found> Table(string text, CancellationToken cancel, out int unreadable, out ImportProblem problem)
+    /// <param name="pasted">
+    /// Text from the clipboard, which may have no line with the names of the columns: then it is the name and the address,
+    /// or the address alone.
+    /// </param>
+    private static List<Found> Table(string text, CancellationToken cancel, Protocol fallback, bool pasted, out ImportProblem problem)
     {
-        (unreadable, problem) = (0, ImportProblem.None);
+        problem = ImportProblem.None;
         var rows = Rows(text);
         var found = new List<Found>();
         if (rows.Count > MostRows + 1) return TooLargeTable(out problem);
         if (rows.Count == 0) return found;
-        var at = new Dictionary<string, int>();
-        for (var i = 0; i < rows[0].Count; i++)
-            foreach (var (field, names) in Columns)
-                if (names.Contains(rows[0][i].Trim().ToLowerInvariant())) at.TryAdd(field, i);
-        if (!at.ContainsKey("address")) return found;
-        foreach (var row in rows.Skip(1).Where(r => r.Any(c => c.Trim().Length > 0)))
+        var at = ColumnsOf(rows[0]);
+        var named = at.ContainsKey("address") && (!pasted || at.Count >= 2 || rows[0].Count == 1);
+        if (!named && !pasted) return found;
+        foreach (var row in rows.Skip(named ? 1 : 0).Where(r => r.Any(c => c.Trim().Length > 0)))
         {
             Check(cancel);
-            string Field(string name) => at.TryGetValue(name, out var i) && i < row.Count ? Export.Unmarked(row[i].Trim()).Trim() : "";
-            Protocol? protocol = Field("protocol").ToLowerInvariant() switch { "" or "rdp" => Protocol.Rdp, "ssh" => Protocol.Ssh, "vnc" => Protocol.Vnc, _ => null };
+            string Cell(int i) => i < row.Count ? Export.Unmarked(row[i].Trim()).Trim() : "";
+            string Field(string name) => named ? at.TryGetValue(name, out var i) ? Cell(i) : ""
+                : name == "name" && row.Count > 1 ? Cell(0) : name == "address" ? Cell(row.Count > 1 ? 1 : 0) : "";
+            Protocol? protocol = Field("protocol").ToLowerInvariant() switch { "" => fallback, "rdp" => Protocol.Rdp, "ssh" => Protocol.Ssh, "vnc" => Protocol.Vnc, _ => null };
             var port = 0;
             var good = Field("port") is "" || int.TryParse(Field("port"), out port);
             var groups = Field("group").Split(['/', '\\'], MostGroups + 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .Take(MostGroups).Select(Short).ToArray();
             if (good && protocol is { } p && Make(Field("name"), Field("address"), port, p, groups, Field("user"), Field("note")) is { } one)
                 found.Add(one with { Tags = Field("tags").Split(';') });
-            else unreadable++;
+            else found.Add(Unusable(Field("name"), Field("address")));
         }
         return found;
+    }
+
+    private static Dictionary<string, int> ColumnsOf(List<string> header)
+    {
+        var at = new Dictionary<string, int>();
+        for (var i = 0; i < header.Count; i++)
+            foreach (var (field, names) in Columns)
+                if (names.Contains(header[i].Trim().ToLowerInvariant())) at.TryAdd(field, i);
+        return at;
     }
 
     /// <summary>Takes a table with commas, semicolons or tabs apart. Text in quotes can have line ends in it.</summary>
