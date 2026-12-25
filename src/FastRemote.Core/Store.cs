@@ -239,6 +239,13 @@ public sealed partial class Store(string folder, IProtection protection)
         {
             // The newest list that the older program can read, also from a save that removes a password: then without it.
             KeepOld(Without(Parse(source)!, held));
+            // A backup of format 2 here holds what was done before the older program's file came back, or before a cut between
+            // the two writes below. It is kept aside, once, and is not taken into use by itself.
+            if (spareIsOurs && IsCurrent(backup!) && !backup.AsSpan().SequenceEqual(bytes))
+            {
+                var aside = JsonSerializer.SerializeToUtf8Bytes(Without(spare!, held), InventoryJson.Default.Inventory);
+                if (!broken.Any(b => b.Bytes.AsSpan().SequenceEqual(aside))) KeepStripped(spare!, held);
+            }
             // The backup first: until the file is replaced, the older program goes on with the old list, and both are whole.
             Unchanged();
             Replace(BackupPath, bytes);

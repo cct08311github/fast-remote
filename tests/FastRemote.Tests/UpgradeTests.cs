@@ -312,6 +312,53 @@ public sealed class UpgradeTests : IDisposable
         Assert.Equal(before, Snapshot());
     }
 
+    /// <summary>A list of format 2 with its backup, and then a file of version 1 in the place of the main one.</summary>
+    private Inventory AVersionOneFileComesBack()
+    {
+        var list = Sample.Inventory();
+        Store().Save(list);
+        Store().Save(list);
+        File.Delete(At("hosts.json"));
+        var key = new FakeProtection().Open(File.ReadAllBytes(At("file.key")), "FastRemote file key");
+        var body = Encoding.UTF8.GetBytes(Old);
+        File.WriteAllBytes(At("hosts.json"), [.. "FastRemote 1 "u8, .. Encoding.ASCII.GetBytes(Convert.ToHexString(HMACSHA256.HashData(key, body))), (byte)'\n', .. body]);
+        return list;
+    }
+
+    private string[] KeptAside() => Directory.GetFiles(_folder, "hosts.broken-*");
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheBackupOfFormatTwoIsKeptAsideWhenAnOldFileIsUpgradedAgain(bool removePassword)
+    {
+        var list = AVersionOneFileComesBack();
+        var (old, trust) = Store().Load();
+        Assert.Equal((Trust.Intact, "a"), (trust, old.Hosts.Single().Name));
+        var secret = Convert.ToBase64String(list.Accounts[0].Secret!);
+        // The old file has the same password as the sample, so without the account it is nowhere any more.
+        Assert.Equal("AQID", secret);
+        Assert.True(Store().Save(removePassword ? old with { Accounts = [] } : old));
+        var kept = File.ReadAllText(Assert.Single(KeptAside()));
+        Assert.All(list.Hosts, h => Assert.Contains(h.Id.ToString(), kept));
+        Assert.Equal(!removePassword, kept.Contains(secret));
+        // Not taken into use by itself.
+        Assert.Equal("a", Store().Load().Inventory.Hosts.Single().Name);
+    }
+
+    [Fact]
+    public void CutsBetweenTheTwoWritesOfAnUpgradeLeaveNoPileOfCopies()
+    {
+        AVersionOneFileComesBack();
+        var store = Store();
+        var old = store.Load().Inventory;
+        store.Wait = _ => { };
+        store.BeforeStep = step => { if (step == "replace hosts.json") throw new IOException("made to fail"); };
+        for (var i = 0; i < 4; i++) Assert.Throws<IOException>(() => store.Save(old));
+        // The one copy of what the backup held before the first of them.
+        Assert.Single(KeptAside());
+    }
+
     [Fact]
     public void TheReasonForANewerListIsToldAsItIs()
     {
