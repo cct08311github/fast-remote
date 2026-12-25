@@ -90,13 +90,12 @@ internal sealed partial class RdpTab : Tab
             }
             if (saved && !await MayTry(account!, () => turn == _turn)) return;
             (_account, _savedPassword, _wasIn) = (account, saved, false);
-            // Only the clipboard of Book.Now.SettingsOf(Host) reaches the connection yet; the other settings come with phase 2.
             _next = new ConnectionSettings
             {
                 Host = Host.Address, Port = Host.RealPort, User = typed?.User ?? account!.User, Domain = typed?.Domain ?? account!.Domain,
                 AccountId = (typed?.Id ?? account!.Id).ToString(), ProtectedPassword = typed?.Secret ?? account!.Secret,
-                Clipboard = Book.Now.SettingsOf(Host).Clipboard.Value,
-            };
+            }.With(Book.Now.SettingsOf(Host));
+            Sharing = SettingText.Sharing(_next.Clipboard, _next.Printers, _next.SerialPorts, _next.SmartCards);
             if (typed is not null) NothingSent = false;
             _trial = Trial.Begin("RDP");
             _wanted = true;

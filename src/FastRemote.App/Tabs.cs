@@ -37,6 +37,8 @@ internal abstract class Tab : ISigningIn
     public Panel Content { get; } = new() { Background = Look.Desk };
     public TabState State { get; private set; }
     public string Detail { get; private set; } = "";
+    /// <summary>What the connection was given of this computer, as it was when the attempt began.</summary>
+    public string Sharing { get; protected set; } = "";
     /// <summary>Title and text of the last card, for the self-test.</summary>
     public string CardText { get; private set; } = "";
     private const string Waiting = "需要您回答";

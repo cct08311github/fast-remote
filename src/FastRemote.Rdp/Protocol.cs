@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using FastRemote.Core;
 
 namespace FastRemote.Rdp;
 
@@ -33,12 +34,71 @@ public sealed record ConnectionSettings
     [JsonIgnore] public byte[]? ProtectedPassword { get; init; }
     [JsonIgnore] public string AccountId { get; init; } = "";
     public bool Clipboard { get; init; } = true;
+    public bool Printers { get; init; }
+    public bool SerialPorts { get; init; }
+    public bool SmartCards { get; init; }
+    // What follows is left as the control has it, or as this program always had it, when nothing is said.
+    public Sound? Sound { get; init; }
+    public WindowsKeys? WindowsKeys { get; init; }
+    public int? ColorDepth { get; init; }
+    public bool? AdminSession { get; init; }
+    public bool? SmartSizing { get; init; }
+    /// <summary>The features of <see cref="Features"/> that the server is asked to leave out.</summary>
+    public int? PerformanceFlags { get; init; }
+    /// <summary>A remote desktop of this size, whatever the size of its window. Null follows the window.</summary>
+    public int? FixedWidth { get; init; }
+    public int? FixedHeight { get; init; }
+    /// <summary>Percent, or 0 or null for the scaling of this screen.</summary>
+    public int? Scaling { get; init; }
     /// <summary>How many bytes of password follow the line of the command. Null without a password.</summary>
     public int? PasswordLength { get; init; }
     /// <summary>In the connection process: the password in UTF-16, until it is given to the control.</summary>
     [JsonIgnore] public byte[]? Password { get; init; }
 
     public void Wipe() => CryptographicOperations.ZeroMemory(Password);
+
+    /// <summary>The numbers of the control for what a server can leave out, see its PerformanceFlags.</summary>
+    [Flags]
+    public enum Features { None = 0, Wallpaper = 1, DragContents = 2, MenuAnimation = 4, Themes = 8 }
+
+    /// <summary>
+    /// With what counts for the host. Drives are not handed over: the control takes them one by one in a way that is not
+    /// built yet, and it must never be told to share all of them.
+    /// </summary>
+    public ConnectionSettings With(Settings settings)
+    {
+        var fixedSize = settings.Screen.Value == ScreenMode.Fixed ? settings.Size.Value : null;
+        var without = (settings.Wallpaper.Value ? 0 : Features.Wallpaper) | (settings.DragContents.Value ? 0 : Features.DragContents)
+            | (settings.MenuAnimation.Value ? 0 : Features.MenuAnimation) | (settings.Themes.Value ? 0 : Features.Themes);
+        return this with
+        {
+            Clipboard = settings.Clipboard.Value, Printers = settings.Printers.Value, SerialPorts = settings.SerialPorts.Value, SmartCards = settings.SmartCards.Value,
+            Sound = settings.Sound.Value, WindowsKeys = settings.WindowsKeys.Value, ColorDepth = settings.ColorDepth.Value, AdminSession = settings.AdminSession.Value,
+            SmartSizing = settings.SmartSizing.Value, PerformanceFlags = (int)without, FixedWidth = fixedSize?.Width, FixedHeight = fixedSize?.Height, Scaling = settings.Scaling.Value ?? 0,
+        };
+    }
+
+    /// <summary>
+    /// For the connection process, which takes nothing on trust: the name of the first value that cannot be, or null.
+    /// </summary>
+    public string? Refusal()
+    {
+        static bool isSide(int value) => value is >= HostOptions.SmallestSide and <= HostOptions.LargestSide;
+        if (string.IsNullOrEmpty(Host)) return nameof(Host);
+        if (Port is < 1 or > 65535) return nameof(Port);
+        if (Sound is { } sound && !Enum.IsDefined(sound)) return nameof(Sound);
+        if (WindowsKeys is { } keys && !Enum.IsDefined(keys)) return nameof(WindowsKeys);
+        if (ColorDepth is not (null or 16 or 24 or 32)) return nameof(ColorDepth);
+        if (PerformanceFlags is { } flags && (flags & ~0xF) != 0) return nameof(PerformanceFlags);
+        if (FixedWidth is null != FixedHeight is null || FixedWidth is { } width && !isSide(width)) return nameof(FixedWidth);
+        if (FixedHeight is { } height && !isSide(height)) return nameof(FixedHeight);
+        if (Scaling is not (null or 0 or >= 100 and <= 500)) return nameof(Scaling);
+        return null;
+    }
+
+    /// <summary>The remote desktop to ask for, when the window and its screen are like this.</summary>
+    public DesktopSize Desktop(int width, int height, int scale) =>
+        DesktopSize.Fit(FixedWidth ?? width, FixedHeight ?? height, Scaling is > 0 and var own ? own : scale);
 }
 
 /// <summary>What a session process reports. One JSON object per line, over the process's standard output.</summary>

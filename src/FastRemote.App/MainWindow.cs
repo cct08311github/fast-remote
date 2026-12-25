@@ -272,7 +272,7 @@ internal sealed class MainWindow : Window
     {
         _status.Children.Clear();
         _status.Children.Add(Look.Text($"已連線 {_tabs.Count(t => t.State == TabState.Connected)} 台", Look.Quiet, 12));
-        _sharing.Text = Current?.Host.Protocol == Protocol.Rdp ? "剪貼簿：開　　磁碟分享：關" : "";
+        _sharing.Text = Current is { State: not TabState.Ended } shown ? shown.Sharing : "";
         if (Current is not { } tab) return;
         var place = Book.Now.PlaceOf(tab.Host);
         if (place != Place.None) _status.Children.Add(Look.Text(Look.Name(place), Look.Of(place), 12, FontWeight.SemiBold));

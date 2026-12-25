@@ -76,13 +76,14 @@ internal sealed unsafe partial class RdpControl : IDisposable
     /// <param name="dialogs">A window of this process that the control's dialogs are to belong to.</param>
     public void Connect(ConnectionSettings settings, DesktopSize size, nint dialogs)
     {
+        if (settings.Refusal() is { } refused) throw new InvalidDataException($"A setting that cannot be: {refused}.");
         _client.Set("Server", settings.Host);
         _client.Set("UserName", settings.User);
         _client.Set("Domain", settings.Domain);
         _client.Set("DesktopWidth", size.Width);
         _client.Set("DesktopHeight", size.Height);
         SetScale(size);
-        _client.Set("ColorDepth", 32);
+        _client.Set("ColorDepth", settings.ColorDepth ?? 32);
         // Straight to the host, never through a gateway: that would be one more place that asks for and gets a password.
         using (var transport = _client.GetObject("TransportSettings"))
             transport.Set("GatewayUsageMethod", 0);
@@ -97,11 +98,21 @@ internal sealed unsafe partial class RdpControl : IDisposable
             advanced.Set("GrabFocusOnConnect", false);
             advanced.Set("RedirectClipboard", settings.Clipboard);
             advanced.Set("RedirectDrives", false);
-            advanced.Set("RedirectPrinters", false);
-            advanced.Set("RedirectPorts", false);
-            advanced.Set("RedirectSmartCards", false);
+            advanced.Set("RedirectPrinters", settings.Printers);
+            advanced.Set("RedirectPorts", settings.SerialPorts);
+            advanced.Set("RedirectSmartCards", settings.SmartCards);
             // Pictures of remote screens do not go to the disk.
             advanced.Set("BitmapPersistence", 0);
+            if (settings.SmartSizing is { } smart) advanced.Set("SmartSizing", smart);
+            if (settings.AdminSession is { } admin) advanced.Set("ConnectToAdministerServer", admin);
+            if (settings.PerformanceFlags is { } flags) advanced.Set("PerformanceFlags", flags);
+        }
+        if (settings.Sound is not null || settings.WindowsKeys is not null)
+        {
+            // The numbers of both lists are those of the control.
+            using var secured = _client.GetObject("SecuredSettings2");
+            if (settings.Sound is { } sound) secured.Set("AudioRedirectionMode", (int)sound);
+            if (settings.WindowsKeys is { } keys) secured.Set("KeyboardHookMode", (int)keys);
         }
         // Never without credentials: Windows would ask for them in a window of its own, which comes to the front while the
         // person types somewhere else.

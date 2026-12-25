@@ -28,6 +28,8 @@ public static unsafe class SessionHost
     private static bool _promptRegistered;
     private static RdpControl? _control;
     private static int _width, _height, _scale, _lateSignIn;
+    // What the settings say about the size, kept without the password.
+    private static ConnectionSettings? _shape;
     private static readonly Resizes Resizes = new();
     private static bool _signedIn, _keepSize, _refuseSize;
 
@@ -116,7 +118,8 @@ public static unsafe class SessionHost
         {
             case "connect" when command.Settings is { } settings:
                 _signedIn = false;
-                var size = DesktopSize.Fit(_width, _height, _scale);
+                _shape = settings with { Password = null, ProtectedPassword = null };
+                var size = Wanted();
                 Resizes.Connecting(size);
                 PlaceDialogs();
                 if (_forTests) Console.Error.WriteLine($"the key for remembered certificates opens for writing with error {RememberedKeyError()}");
@@ -177,6 +180,9 @@ public static unsafe class SessionHost
             case "close-ime-window" when _forTests && _imeLike != 0: Win32.DestroyWindow(_imeLike); _imeLike = 0; break;
         }
     }
+
+    /// <summary>The remote desktop as the settings want it in the window as it is now.</summary>
+    private static DesktopSize Wanted() => _shape?.Desktop(_width, _height, _scale) ?? DesktopSize.Fit(_width, _height, _scale);
 
     private static void PlaceDialogs()
     {
@@ -398,7 +404,7 @@ public static unsafe class SessionHost
     /// <summary>Gives the remote desktop the size of the window, if it does not have it.</summary>
     private static void Follow()
     {
-        if (_keepSize || Resizes.Next(DesktopSize.Fit(_width, _height, _scale)) is not { } size) return;
+        if (_keepSize || Resizes.Next(Wanted()) is not { } size) return;
         // Right after the sign-in the control can refuse, or take it and do nothing. So look again a little later.
         Win32.SetTimer(_window, ResizeTimer, AgainDelay, 0);
         try
