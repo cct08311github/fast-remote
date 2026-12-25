@@ -101,6 +101,9 @@ public sealed class GrabRule<T> where T : class
     /// <summary>What is counted for this one now. For the self-test.</summary>
     public int CountOf(T who) => _all.TryGetValue(who, out var its) ? its.Times.Count : 0;
 
+    /// <summary>Whether it has undone a take-back while the person typed here, so that the next time ends it. For the self-test.</summary>
+    public bool HasUndone(T who, long now) => _all.TryGetValue(who, out var its) && now - its.UndoneAt < Span;
+
     /// <summary>One that should not have the keyboard has it at this look. True when it is to be ended.</summary>
     /// <param name="who">The connection.</param>
     /// <param name="now">In milliseconds.</param>

@@ -219,7 +219,9 @@ public sealed class GrabRuleTests
     [InlineData(240)]
     public void APromptThatComesUpWhileThePersonTypesHereIsNotEnded(int made)
     {
-        Assert.Null(TypesHere(now => now <= made, now => now < made));
+        Assert.Null(TypesHere(now => now <= made, now => now < made, 5000));
+        Assert.Equal(made > 0, _rule.HasUndone("a", 5000));
+        Assert.False(_rule.HasUndone("a", Span + 5000));
         Assert.InRange(_rule.Highest, 1, Most - 1);
     }
 

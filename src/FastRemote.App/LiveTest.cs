@@ -906,18 +906,61 @@ internal static partial class LiveTest
                     RdpProcess.SignsInHere = isMedium;
                     await Warned(isMedium ? "medium" : "low", accepts);
                 }
+            // With the rights that the person's connections have, as the last ones above.
+            await WarnedWhileTyping("the accounts");
+            await WarnedWhileTyping("the search");
             RdpProcess.SignsInHere = true;
+        }
+
+        RdpTab OpenOdd(string name)
+        {
+            Host odd = desk with { Id = Guid.NewGuid(), Name = name, Address = "127.0.0.2" };
+            window.Book.Change(i => i with { Hosts = [odd, .. i.Hosts] });
+            window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == odd.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
+            window.Open(window.Book.Now.Hosts.Single(h => h.Id == odd.Id));
+            return (RdpTab)window.Current!;
+        }
+
+        // The warning comes up while the person types in the program, where a connection that takes the keyboard back twice is
+        // ended. The warning is no such one. Nobody answers it, so nobody signs in.
+        async Task WarnedWhileTyping(string place)
+        {
+            var about = $"certificate warning with {place} open";
+            window.Activate();
+            await Task.Delay(300);
+            var takenBack = Keyboard.TakenBack;
+            var tab = OpenOdd($"憑證不符 {place}");
+            if (place == "the search") window.Find("zzzz");
+            else _ = window.ShowAccounts();
+            bool IsOpen() => place == "the search" ? window.SearchBox.IsOpen : window.HasOtherWindow;
+            var wasFirst = IsOpen() && Native.PromptOf(tab.ProcessId) == 0;
+            nint prompt = 0;
+            var (most, hasUndone) = (0, false);
+            async Task Watch(int time, Func<bool> isDone)
+            {
+                for (var clock = Stopwatch.StartNew(); clock.ElapsedMilliseconds < time && !isDone(); await Task.Delay(10))
+                    (most, hasUndone) = (Math.Max(most, Keyboard.GrabsOf(tab.ProcessId)), hasUndone || Keyboard.HasUndone(tab.ProcessId));
+            }
+            await Watch(20_000, () => (prompt = Native.PromptOf(tab.ProcessId)) != 0 || tab.State != TabState.Connecting);
+            await Watch(5000, () => tab.State != TabState.Connecting);
+            var (isThere, isOpen, isHere) = (prompt != 0 && Native.IsShown(prompt) && tab.State == TabState.Connecting, IsOpen(), Keyboard.Owner() == Environment.ProcessId);
+            var took = Keyboard.TakenBack - takenBack;
+            Console.WriteLine($"fact {about}: {place} {(wasFirst ? "was open before it" : "was NOT open before it")} and {(isOpen ? "still is" : "is NOT any more")}, the warning {(prompt == 0 ? "never came" : isThere ? "is still there" : "is GONE")}, the connection is {tab.State}, \"{tab.CardText.ReplaceLineEndings(" | ")}\", "
+                + $"the keyboard was taken back {took} times and is {(isHere ? "with the program" : "NOT with the program")}, {most} grabs counted of {GrabRule<RdpProcess>.Most}, {(hasUndone ? "1 take-back" : "no take-back")} undone, the 2nd ends it");
+            if (took == 0) Console.WriteLine($"fact NOT TESTED: the {about} never took the keyboard by itself, so taking it back was not checked");
+            Require(wasFirst && isOpen && isThere && isHere, $"The {about} is not left alone without the keyboard.");
+            if (place == "the search") window.SearchBox.Hide();
+            else foreach (var accounts in window.OwnedWindows.OfType<AccountsWindow>().ToArray()) accounts.Close();
+            await Task.Delay(300);
+            window.Close(tab);
+            await Task.Delay(500);
         }
 
         async Task Warned(string level, bool accepts)
         {
             var about = $"certificate warning at {level}, {(accepts ? "accepted" : "refused")}";
-            Host odd = desk with { Id = Guid.NewGuid(), Name = $"憑證不符 {level} {accepts}", Address = "127.0.0.2" };
-            window.Book.Change(i => i with { Hosts = [odd, .. i.Hosts] });
-            window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == odd.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
             var takenBack = Keyboard.TakenBack;
-            window.Open(window.Book.Now.Hosts.Single(h => h.Id == odd.Id));
-            var tab = (RdpTab)window.Current!;
+            var tab = OpenOdd($"憑證不符 {level} {accepts}");
             var connected = false;
             tab.Changed += () => connected |= tab.State == TabState.Connected;
             // Every report, with its codes and the exit code of the process. None has a user name or password.

@@ -122,6 +122,9 @@ internal static unsafe partial class Keyboard
     /// <summary>What is counted for this process now. For the self-test.</summary>
     public static int GrabsOf(int process) => Watchdog.Find(process) is { } connection ? Grabs.CountOf(connection) : 0;
 
+    /// <summary>Whether this process has undone a take-back once while the person typed here. For the self-test.</summary>
+    public static bool HasUndone(int process) => Watchdog.Find(process) is { } connection && Grabs.HasUndone(connection, Environment.TickCount64);
+
     /// <summary>The person chose the tab of this process, or clicked on its picture or its prompt.</summary>
     public static void PersonChose(int process)
     {
