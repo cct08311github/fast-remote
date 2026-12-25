@@ -1,8 +1,7 @@
 name: experiments
 
 # Experiments for the plan of 1.0 (issue 21), started by the label run-experiments, never by itself. Take the label off and
-# put it on again for another run. GitHub starts nothing while the head commit's message has [skip ci]. One job for all of
-# them, so that it is one run; each part runs also when the one before it failed.
+# put it on again for another run. GitHub starts nothing while the head commit's message has [skip ci].
 on:
   pull_request:
     types: [labeled]
@@ -24,7 +23,7 @@ jobs:
     if: github.event.label.name == 'run-experiments'
     runs-on: windows-latest
     # Above the limits of the steps together, so that a slow step does not take the upload of what was measured with it.
-    timeout-minutes: 108
+    timeout-minutes: 80
     steps:
       # The head commit itself, not its merge with main, which can differ from one run to the next.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -109,22 +108,9 @@ jobs:
         timeout-minutes: 3
         run: ./experiments/certificate/prepare.ps1 -Restore
 
-      # ==== Experiment 2, experiments/identity. It uses the server in WSL of experiment 1, whose FASTREMOTE_NLA_* it finds
-      # set, and sets one up itself otherwise. It rewrites target.test in hosts, which experiment 1 has finished with by now.
-      - name: "2: an identity for each connection process"
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        timeout-minutes: 38
-        run: |
-          # A server that experiment 1 began and did not finish would be in the way of a new one.
-          if (-not $env:FASTREMOTE_NLA_SERVER) { wsl --unregister target; $global:LASTEXITCODE = 0 }
-          pwsh experiments/identity/run.ps1
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
         with:
           name: experiment-results
-          path: |
-            artifacts/results
-            experiments/identity/results/
+          path: artifacts/results
           retention-days: 14
