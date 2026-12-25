@@ -206,4 +206,18 @@ public sealed class SettingsTests : IDisposable
         Assert.Null(new Inventory().WithDefaultsFrom(Sample.Host("b", "b.test")).Defaults);
     }
 
+    [Fact]
+    public void AnImportTakesNoSharing()
+    {
+        var rdp = Import.Add(new Inventory(), "a.rdp", Encoding.UTF8.GetBytes("full address:s:a.test\r\nredirectclipboard:i:1\r\nredirectdrives:i:1\r\ndrivestoredirect:s:*\r\nredirectprinters:i:1"));
+        var rdg = Import.Add(new Inventory(), "a.rdg", Encoding.UTF8.GetBytes(
+            "<RDCMan><file><properties><name>f</name></properties><localResources inherit=\"None\"><redirectDrives>True</redirectDrives><redirectClipboard>True</redirectClipboard></localResources><server><properties><name>a.test</name></properties></server></file></RDCMan>"));
+        foreach (var result in new[] { rdp, rdg })
+        {
+            Assert.Null(Assert.Single(result.Inventory.Hosts).Options);
+            // Only the group of the import says something, and it says that nothing is shared.
+            Assert.Equal(new HostOptions { Clipboard = false, Drives = "", Printers = false, SerialPorts = false, SmartCards = false }, Assert.Single(result.Inventory.Groups, g => g.Options is not null).Options);
+            Assert.Null(result.Inventory.Defaults);
+        }
+    }
 }

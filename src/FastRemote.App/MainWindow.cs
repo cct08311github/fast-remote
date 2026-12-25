@@ -385,6 +385,7 @@ internal sealed class MainWindow : Window
             Close();
             return;
         }
+        _import?.Cancel();
         foreach (var tab in _tabs) tab.Close();
     }
 
@@ -420,11 +421,14 @@ internal sealed class MainWindow : Window
         if (await Ask.Show(this, $"刪除群組「{group.Name}」？", "底下的主機與群組會移到上一層，不會刪除。", "刪除", danger: true)) await Change(() => Book.Remove(group));
     }
 
-    public async Task Change(Action change)
+    /// <returns>False when the list could not be saved; the person has been told why.</returns>
+    public async Task<bool> Change(Action change)
     {
-        try { change(); }
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { await Ask.Tell(this, "無法儲存主機清單", problem.Message); }
+        try { change(); return true; }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { await Ask.Tell(this, "無法儲存主機清單", problem.Message); return false; }
     }
+
+    private CancellationTokenSource? _import;
 
     public async Task ImportHosts()
     {
@@ -435,13 +439,12 @@ internal sealed class MainWindow : Window
         {
             files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                Title = "匯入主機", AllowMultiple = true, FileTypeFilter = [new FilePickerFileType("CSV 或 .rdp") { Patterns = ["*.csv", "*.txt", "*.rdp"] }],
+                Title = "匯入主機", AllowMultiple = true, FileTypeFilter = [new FilePickerFileType("CSV、.rdp、.rdg 或 mRemoteNG 的 .xml") { Patterns = ["*.csv", "*.txt", "*.rdp", "*.rdg", "*.xml"] }],
             });
         }
         finally { _picking = false; }
         if (files.Count == 0) return;
-        var next = Book.Now;
-        var (added, known, unreadable) = (0, 0, 0);
+        var contents = new List<(string Name, byte[] Bytes)>();
         try
         {
             foreach (var file in files)
@@ -454,13 +457,36 @@ internal sealed class MainWindow : Window
                     if (bytes.Length + count > 20 * 1024 * 1024) throw new IOException("檔案太大。");
                     bytes.Write(part, 0, count);
                 }
-                var result = Import.Add(next, file.Name, bytes.ToArray());
-                next = result.Inventory;
-                (added, known, unreadable) = (added + result.Added, known + result.Known, unreadable + result.Unreadable);
+                contents.Add((file.Name, bytes.ToArray()));
             }
         }
         catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { await Ask.Tell(this, "無法讀取檔案", problem.Message); return; }
-        await Change(() => { if (added > 0) Book.Change(_ => next); });
-        await Ask.Tell(this, $"匯入了 {added} 台主機", $"{(known > 0 ? $"{known} 台已經在清單中，沒有變更。" : "")}{(unreadable > 0 ? $"{unreadable} 筆讀不出位址或連線方式，已略過。" : "")}密碼不會匯入。第一次連線時會請您確認位址與帳號。");
+        // Away from the thread of the window: a large file takes a while. One at a time; closing the window ends it.
+        _import?.Cancel();
+        var cancel = (_import = new CancellationTokenSource()).Token;
+        var start = Book.Now;
+        List<(string File, Import.Result Result)> results;
+        Inventory next;
+        try
+        {
+            (next, results) = await Task.Run(() =>
+            {
+                var list = start;
+                var all = new List<(string File, Import.Result Result)>();
+                foreach (var (name, bytes) in contents)
+                {
+                    var result = Import.Add(list, name, bytes, cancel: cancel);
+                    list = result.Inventory;
+                    all.Add((name, result));
+                }
+                return (list, all);
+            }, cancel);
+        }
+        catch (OperationCanceledException) { return; }
+        // Not tried again by itself: a list that keeps changing would keep it running.
+        if (!ReferenceEquals(start, Book.Now)) { await Ask.Tell(this, "沒有匯入任何主機", "匯入期間主機清單有變更。請再匯入一次。"); return; }
+        var saved = await Change(() => { if (!ReferenceEquals(next, start)) Book.Change(_ => next); });
+        var (title, text) = Import.Report(results, saved && Book.Problem is null);
+        await Ask.Tell(this, title, text);
     }
 }

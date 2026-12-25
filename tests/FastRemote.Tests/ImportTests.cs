@@ -15,7 +15,7 @@ public sealed class ImportTests
         var result = Csv("名稱,位址,協定,連接埠,群組,帳號,備註,密碼\r\n報表主機,192.0.2.1,RDP,,正式環境/報表,CORP\\ops,\"第一行\n第二行, \"\"甲\"\"\",secret\r\n批次,batch.example.test:2222,ssh,,正式環境,root,\r\n");
         Assert.Equal((2, 0, 0), (result.Added, result.Known, result.Unreadable));
         var (first, second) = (result.Inventory.Hosts[0], result.Inventory.Hosts[1]);
-        Assert.Equal("正式環境 / 報表", result.Inventory.PathOf(first));
+        Assert.Equal("正式環境 / 報表", Sample.Imported(result.Inventory, first));
         Assert.Equal(Place.Production, result.Inventory.PlaceOf(first));
         Assert.Equal(("CORP", "ops"), (result.Inventory.AccountOf(first)!.Domain, result.Inventory.AccountOf(first)!.User));
         Assert.Equal((2222, Protocol.Ssh), (second.RealPort, second.Protocol));
@@ -52,7 +52,12 @@ public sealed class ImportTests
         var inventory = new Inventory { Groups = [group], Accounts = [new() { Id = group.Account.Value, Name = "a", User = "a", Secret = [1] }] };
         var added = Csv("name,address,group\nx,192.0.2.7,正式環境\n", inventory).Inventory;
         var host = added.Hosts[0];
-        Assert.NotNull(added.AccountOf(host));
+        // Not the group of that name which is there, and so not its account.
+        Assert.Null(added.AccountOf(host));
+        Assert.NotEqual(group.Id, host.Group);
+        Assert.False(added.MaySendPassword(host));
+        // Only once the person has moved it there.
+        host = host with { Group = group.Id };
         Assert.False(added.MaySendPassword(host));
         host = host with { Allowed = added.AllowanceFor(host) };
         Assert.True(added.MaySendPassword(host));
