@@ -65,6 +65,13 @@ internal sealed class Sidebar : Border
         // Typing on the list starts a search with what was typed.
         _list.TextInput += (_, e) => { if (e.Text is { Length: > 0 } text && !text.Any(char.IsControl) && text != " ") window.Find(text); };
 
+        // Only while the list has the keyboard: a connection or a terminal gets its own keys.
+        _list.AddHandler(KeyDownEvent, async (_, e) =>
+        {
+            if (e.Key != Key.Z || e.KeyModifiers is not (KeyModifiers.Control or KeyModifiers.Meta) || _dragging) return;
+            e.Handled = true;
+            await ListCommands.TakeBack(window);
+        }, RoutingStrategies.Tunnel);
         Avalonia.Automation.AutomationProperties.SetName(_list, "主機清單");
         // For a click and for the menu key alike.
         _list.AddHandler(ContextRequestedEvent, (_, e) =>
@@ -118,6 +125,11 @@ internal sealed class Sidebar : Border
 
         var more = Look.IconButton(Look.MoreIcon, "更多", () => { });
         more.Flyout = Menu(("新增群組…", () => window.Edit((Group?)null)), ("帳號…", window.ShowAccounts), ("匯入主機…", () => window.AddMany(from: ManyWindow.From.File)), ("匯出清單…", window.ExportHosts), ("新增規則群組…", () => window.EditRule(null)), ("試用結果…", window.ShowTrial));
+        var undo = new MenuItem();
+        undo.Click += async (_, _) => await ListCommands.TakeBack(window);
+        var menu = (MenuFlyout)more.Flyout;
+        menu.Items.Insert(0, undo);
+        menu.Opening += (_, _) => (undo.Header, undo.IsEnabled) = (window.Book.Undo.Last is { } step ? $"復原：{step.Name}…" : "復原", window.Book.Undo.Can);
         DockPanel.SetDock(more, Dock.Right);
         var add = new Button { Content = Look.Row(6, Look.Icon(Look.PlusIcon), Look.Text("新增主機")), Classes = { "bar" }, HorizontalAlignment = HorizontalAlignment.Left };
         Guid? Picked() => (_list.SelectedItem as Line)?.Group?.Id ?? (_list.SelectedItem as Line)?.Host?.Group;
@@ -319,7 +331,7 @@ internal sealed class Sidebar : Border
     }
 
     internal void Drop(IReadOnlyList<Guid> hosts, Guid? group, Guid? into) =>
-        _ = _window.Change(() => _window.Book.Change(i => i.Moved(hosts, group is { } id ? [id] : [], into)));
+        _ = _window.Change(() => _window.Book.Step(group is null ? $"搬移 {hosts.Count} 台主機" : "搬移群組", i => i.Moved(hosts, group is { } id ? [id] : [], into)));
 
     /// <summary>The row of a host or a group, not the one among the favorites; -1 when it is not shown.</summary>
     internal int RowOf(Guid id) => (_list.ItemsSource as List<Line>)?.FindIndex(l => l.Id == id && l.Under == default) ?? -1;
@@ -334,10 +346,10 @@ internal sealed class Sidebar : Border
         var chosen = Chosen;
         if (line.Host is { } target && chosen.Count > 1 && chosen.Contains(target.Id))
             return Menu(($"搬到群組…（{chosen.Count} 台）", () => ListCommands.Move(_window, chosen)), ("加上標籤…", () => ListCommands.Tag(_window, chosen, add: true)), ("移除標籤…", () => ListCommands.Tag(_window, chosen, add: false)),
-                ("放進常用", () => ListCommands.Set(_window, chosen, new HostChanges { Favorite = true })), ("移出常用", () => ListCommands.Set(_window, chosen, new HostChanges { Favorite = false })),
+                ("放進常用", () => ListCommands.Set(_window, chosen, favorite: true)), ("移出常用", () => ListCommands.Set(_window, chosen, favorite: false)),
                 ($"刪除 {chosen.Count} 台…", () => ListCommands.Delete(_window, chosen)));
         if (line.Host is { } host)
-            return Menu([("連線", () => { _window.Open(Latest(host)); return Task.CompletedTask; }), (host.Favorite ? "移出常用" : "放進常用", () => _window.Change(() => _window.Book.Put(Latest(host) with { Favorite = !host.Favorite }))), ("編輯…", () => _window.Edit(Latest(host))),
+            return Menu([("連線", () => { _window.Open(Latest(host)); return Task.CompletedTask; }), (host.Favorite ? "移出常用" : "放進常用", () => ListCommands.Set(_window, [host.Id], !host.Favorite)), ("編輯…", () => _window.Edit(Latest(host))),
                 .. host.Protocol == Protocol.Rdp ? new (string, Func<Task>)[] { ("連線設定…", () => _window.EditOptions(Latest(host))) } : [],
                 ("搬到群組…", () => ListCommands.Move(_window, [host.Id])), ("加上標籤…", () => ListCommands.Tag(_window, [host.Id], add: true)), ("移除標籤…", () => ListCommands.Tag(_window, [host.Id], add: false)), ("刪除…", () => _window.Remove(host))]);
         if (line.Host is null && _window.Book.Now.SmartGroups.FirstOrDefault(r => r.Id == line.Id) is { } rule)

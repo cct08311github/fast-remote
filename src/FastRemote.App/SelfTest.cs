@@ -1,4 +1,4 @@
-using Avalonia;
+﻿using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
@@ -413,14 +413,17 @@ internal static class SelfTest
         save(window, "several");
         var half = sidebar.Chosen.Take(500).ToArray();
         var into = before.Groups[1].Id;
-        var move = await Time(() => window.Book.Change(i => i.Moved(half, [], into)));
+        var move = await Time(() => window.Book.Step("搬移 500 台主機", i => i.Moved(half, [], into)));
         require(window.Book.Now.Hosts.Count(h => half.Contains(h.Id) && h.Group == into) == 500 && sidebar.Chosen.Count == 1000, $"After moving 500, {sidebar.Chosen.Count} are chosen.");
+        var ask = await Time(() => window.Book.TakenBack());
+        var undone = await Time(window.Book.TakeBack);
+        require(window.Book.Now.Hosts.Count(h => h.Group == into) == before.Hosts.Count(h => h.Group == into), "Taking back the move of 500 leaves some moved.");
         window.Find();
         await settle(300);
         var box = window.SearchBox.GetVisualDescendants().OfType<TextBox>().First();
         var search = await Time(() => box.Text = "大量 12");
         window.SearchBox.Hide();
-        require(all < 100 && move < 100 && search < 100, $"Too slow with 1000 hosts: all {all:0}, move {move:0}, search {search:0} ms.");
+        require(all < 100 && move < 100 && search < 100 && ask < 100 && undone < 100, $"Too slow with 1000 hosts: all {all:0}, move {move:0}, search {search:0}, ask {ask:0}, undo {undone:0} ms.");
         window.Book.Change(_ => before);
         await settle(300);
 
@@ -504,8 +507,22 @@ internal static class SelfTest
         await settle(300);
         save(editor, "rule");
         editor.Close();
+        // Ctrl+Z on the list asks, naming the step; the step itself is tried without the question.
+        var from = window.Book.Now.Hosts.Single(h => h.Id == tagged.Id).Group;
+        var other = window.Book.Now.Groups.First(g => g.Id != from).Id;
+        window.Book.Step("搬移 1 台主機", i => i.Moved([tagged.Id], [], other));
+        list.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Z, KeyModifiers = KeyModifiers.Control });
+        await settle(300);
+        var question = window.OwnedWindows.OfType<Ask>().Single();
+        require(question.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "復原「搬移 1 台主機」？"), "Ctrl+Z does not name the step.");
+        save(question, "undo");
+        question.Close();
+        await settle(200);
+        require(window.Book.Now.Hosts.Single(h => h.Id == tagged.Id).Group == other, "A question that is refused takes the step back.");
+        window.Book.TakeBack();
+        require(window.Book.Now.Hosts.Single(h => h.Id == tagged.Id).Group == from, "Taking a move back does not move back.");
         window.Book.Change(_ => before);
-        return $"1000 hosts: choose all {all:0} ms, move 500 {move:0} ms, search {search:0} ms";
+        return $"1000 hosts: choose all {all:0} ms, move 500 {move:0} ms, search {search:0} ms, ask undo {ask:0} ms, undo 500 {undone:0} ms";
     }
 
     public static async void Run(MainWindow window, string folder, IClassicDesktopStyleApplicationLifetime desktop)

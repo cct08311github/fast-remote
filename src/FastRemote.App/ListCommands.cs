@@ -9,8 +9,24 @@ internal static class ListCommands
 {
     public static Task Move(MainWindow main, IReadOnlyList<Guid> hosts, Guid? group = null) => new MoveWindow(main, hosts, group).ShowDialog(main);
 
-    public static Task<bool> Set(MainWindow main, IReadOnlyList<Guid> hosts, HostChanges changes) =>
-        main.Change(() => main.Book.Change(i => i.ChangeMany(hosts, changes)));
+    public static Task<bool> Set(MainWindow main, IReadOnlyList<Guid> hosts, bool favorite) =>
+        main.Change(() => main.Book.Step($"{(favorite ? "放進常用" : "移出常用")}（{hosts.Count} 台）", i => i.ChangeMany(hosts, new HostChanges { Favorite = favorite })));
+
+    public static async Task TakeBack(MainWindow main)
+    {
+        if (main.Book.Undo.Last is not { } step) return;
+        var now = main.Book.Now;
+        var (list, held) = main.Book.TakenBack();
+        var hosts = now.Hosts.Count(h => list.Hosts.All(o => o.Id != h.Id));
+        var groups = now.Groups.Count(g => list.Groups.All(o => o.Id != g.Id));
+        var text = "清單回到這一步之前的樣子；之後對主機、群組和規則群組做的其他修改也會一起回去。";
+        if (hosts > 0 || groups > 0) text += $"\n之後新增的 {hosts} 台主機、{groups} 個群組會一起移除。";
+        if (held > 0) text += $"\n有 {held} 個主機或群組的分享在那之後變動過，無法確定原本的設定，多出來的分享會維持關閉。";
+        text += "\n密碼和連線的確認不會回來。";
+        if (!await Ask.Show(main, $"復原「{step.Name}」？", text, "復原", danger: hosts > 0 || groups > 0)) return;
+        if (!ReferenceEquals(now, main.Book.Now)) { await Ask.Tell(main, "沒有復原", "清單剛才有變更。請再按一次復原。"); return; }
+        await main.Change(main.Book.TakeBack);
+    }
 
     public static Task Tag(MainWindow main, IReadOnlyList<Guid> hosts, bool add) => new TagWindow(main, hosts, add).ShowDialog(main);
 
@@ -21,7 +37,7 @@ internal static class ListCommands
         var names = string.Join('\n', main.Book.Now.Hosts.Where(h => hosts.Contains(h.Id)).Take(Named).Select(h => $"「{h.Name}」"));
         if (hosts.Count > Named) names += $"\n另有 {hosts.Count - Named} 台";
         var text = names + "\n只從清單移除，不影響主機本身。" + (open == 0 ? "" : $"\n其中有 {open} 個開著的分頁：分頁和已經連上的連線不會中斷；正在用儲存密碼登入中的連線會取消。");
-        if (await Ask.Show(main, $"刪除 {hosts.Count} 台主機？", text, "刪除", danger: true)) await main.Change(() => main.Book.Change(i => i.WithoutHosts(hosts)));
+        if (await Ask.Show(main, $"刪除 {hosts.Count} 台主機？", text, "刪除", danger: true)) await main.Change(() => main.Book.Step($"刪除 {hosts.Count} 台主機", i => i.WithoutHosts(hosts)));
     }
 
     private sealed class MoveWindow : SmallWindow
@@ -33,7 +49,8 @@ internal static class ListCommands
             var target = Choice(targets, group is { } one ? now.Groups.FirstOrDefault(g => g.Id == one)?.Parent : null);
             var good = Look.Button("搬移", () =>
             {
-                if (Try(() => main.Book.Change(i => i.Moved(hosts, group is { } id ? [id] : [], targets[target.SelectedIndex].Value)))) Close();
+                var name = group is null ? $"搬移 {hosts.Count} 台主機" : "搬移群組";
+                if (Try(() => main.Book.Step(name, i => i.Moved(hosts, group is { } id ? [id] : [], targets[target.SelectedIndex].Value)))) Close();
             }, "primary");
             good.IsDefault = true;
             var title = group is { } g ? $"搬移群組「{now.Groups.FirstOrDefault(x => x.Id == g)?.Name}」" : $"搬移 {hosts.Count} 台主機";
@@ -56,7 +73,7 @@ internal static class ListCommands
                 if (Tags.Cleaned([tag]).Count == 0) { Say(add ? "請輸入標籤。" : "選取的主機沒有標籤。"); return; }
                 BulkSkipped? skipped = null;
                 var changes = add ? new HostChanges { AddTags = [tag] } : new HostChanges { RemoveTags = [tag] };
-                if (!Try(() => main.Book.Change(i => i.ChangeMany(hosts, changes, out skipped)))) return;
+                if (!Try(() => main.Book.Step($"{(add ? "加上" : "移除")}標籤「{tag}」（{hosts.Count} 台）", i => i.ChangeMany(hosts, changes, out skipped)))) return;
                 // A change that does less than was asked says so.
                 if (skipped is { TagsNotAdded.Count: > 0 }) { Say($"{skipped.TagsNotAdded.Count} 台的標籤已滿（最多 {Tags.Most} 個），沒有加上；其他的已完成。"); return; }
                 Close();

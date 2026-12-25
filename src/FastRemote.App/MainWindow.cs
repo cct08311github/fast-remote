@@ -434,12 +434,12 @@ internal sealed class MainWindow : Window
 
     public async Task Remove(Host host)
     {
-        if (await Ask.Show(this, $"刪除「{host.Name}」？", "只從清單移除，不影響主機本身。", "刪除", danger: true)) await Change(() => Book.Remove(host));
+        if (await Ask.Show(this, $"刪除「{host.Name}」？", "只從清單移除，不影響主機本身。", "刪除", danger: true)) await Change(() => Book.Step($"刪除「{host.Name}」", i => i.WithoutHosts([host.Id])));
     }
 
     public async Task Remove(Group group)
     {
-        if (await Ask.Show(this, $"刪除群組「{group.Name}」？", "底下的主機與群組會移到上一層，不會刪除。", "刪除", danger: true)) await Change(() => Book.Remove(group));
+        if (await Ask.Show(this, $"刪除群組「{group.Name}」？", "底下的主機與群組會移到上一層，不會刪除。", "刪除", danger: true)) await Change(() => Book.Step($"刪除群組「{group.Name}」", i => i.WithoutGroup(group.Id)));
     }
 
     /// <returns>False when the list could not be saved; the person has been told why.</returns>

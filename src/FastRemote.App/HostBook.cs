@@ -102,7 +102,30 @@ internal sealed class HostBook
     {
         var next = change(Now);
         if (ReferenceEquals(next, Now)) return;
-        next = next.WithoutNewSharing(Now).WithoutStaleApprovals();
+        Write(next.WithoutNewSharing(Now).WithoutStaleApprovals());
+    }
+
+    /// <summary>What taking the last step back would give, and how many hosts and groups would share less than before it.</summary>
+    public (Inventory List, int Held) TakenBack()
+    {
+        var step = Undo.Last!.Value;
+        var list = Undo.Peek(Now).TakenBack(step.Before, step.After, Now, out var held);
+        return (list, held);
+    }
+
+    /// <summary>
+    /// Takes the last step back. This does not go through the rule for moves in <see cref="Change"/>, which would keep a
+    /// host that goes back from sharing what it did; <see cref="Inventory.TakenBack"/> sees to sharing instead.
+    /// </summary>
+    public void TakeBack()
+    {
+        if (!Undo.Can) return;
+        var list = TakenBack().List;
+        Undo.Back(Now, _ => Write(list.WithoutStaleApprovals()));
+    }
+
+    private void Write(Inventory next)
+    {
         // The old state stays when the file cannot be written.
         // Once the file has the new list, this does not throw, so the old state is never written back over it.
         _leftover.Saved(_store?.Save(next) != false);

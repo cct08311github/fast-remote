@@ -13,6 +13,9 @@ public sealed class Undo
 
     public bool Can => _steps.Count > 0;
 
+    /// <summary>The step that <see cref="Back"/> would take back.</summary>
+    public (Inventory Before, Inventory After, string Name)? Last => Can ? _steps[^1] : null;
+
     /// <summary>Call this after a change that can be taken back. One that changed nothing to take back is not kept.</summary>
     public void Remember(Inventory before, Inventory after, string name = "")
     {
@@ -23,9 +26,8 @@ public sealed class Undo
         if (_steps.Count > MostSteps) _steps.RemoveAt(0);
     }
 
-    /// <summary>The inventory with the last remembered change taken back.</summary>
-    /// <param name="save">Writes it. When this throws, the step is kept, so that it can be tried again.</param>
-    public Inventory Back(Inventory now, Action<Inventory>? save = null)
+    /// <summary>The inventory as <see cref="Back"/> would leave it; the step stays.</summary>
+    public Inventory Peek(Inventory now)
     {
         if (_steps.Count == 0) return now;
         var before = _steps[^1].Before;
@@ -47,6 +49,15 @@ public sealed class Undo
             SmartGroups = before.SmartGroups,
             Defaults = before.Defaults,
         }).WithoutStaleApprovals();
+        return result;
+    }
+
+    /// <summary>The inventory with the last remembered change taken back.</summary>
+    /// <param name="save">Writes it. When this throws, the step is kept, so that it can be tried again.</param>
+    public Inventory Back(Inventory now, Action<Inventory>? save = null)
+    {
+        if (_steps.Count == 0) return now;
+        var result = Peek(now);
         save?.Invoke(result);
         _steps.RemoveAt(_steps.Count - 1);
         return result;
