@@ -73,7 +73,8 @@ public sealed class IsolationRuleTests
         Assert.Equal(("無法連到這台電腦", false), (title, wrongPassword));
         Assert.Contains("權限", text);
         Assert.Equal(title, RdpReasons.Explain(2308, 7, wasIn: true, saved: true, isThisComputer: true).Title);
-        Assert.NotEqual(title, RdpReasons.Explain(2308, 7, wasIn: false, saved: true).Title);
+        Assert.Equal("主機拒絕了這條連線", RdpReasons.Explain(2308, 7, wasIn: false, saved: true).Title);
+        Assert.Equal("已由管理員中斷", RdpReasons.Explain(2308, 2, wasIn: true, saved: true, isThisComputer: true).Title);
         Assert.NotEqual(title, RdpReasons.Explain(2308, 0, wasIn: false, saved: true, isThisComputer: true).Title);
         Assert.NotEqual(title, RdpReasons.Explain(264, 7, wasIn: false, saved: true, isThisComputer: true).Title);
     }
