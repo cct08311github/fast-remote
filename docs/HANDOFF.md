@@ -1,31 +1,25 @@
 # FastRemote 交接
 
-**接力棒：** 進行中：Claude（2026-12-24 起，至少到 2026-12-27 16:00 台灣時間）。工作分支：claude/project-thread-42tvvt。Codex 要先請使用者確認 Claude 已停下、沒有人正在推送，才可接手。
+**接力棒：** 進行中：Claude（0.1.2 收尾）。2026-12-25 01:00（台灣時間）起暫停，等 GitHub 額度恢復後做 Windows 檢查，再由 Fable 確認。工作分支：claude/project-thread-42tvvt。Codex 要先請使用者確認，才可接手。
 
-最後更新：2026-12-24，Claude。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
+最後更新：2026-12-25，Claude。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
 ## 現況
 
-**進度只更新在工作分支的 [`docs/handover/README.md`](https://github.com/cct08311github/fast-remote/blob/claude/project-thread-42tvvt/docs/handover/README.md)，接手時先讀它。** 下面是 2026-12-24 的摘要，不一致時以那一頁為準。
+**進度只更新在工作分支的 [`docs/handover/README.md`](https://github.com/cct08311github/fast-remote/blob/claude/project-thread-42tvvt/docs/handover/README.md)，接手時先讀它。** 下面是 2026-12-25 的摘要（工作分支在 `0a78dcc`），不一致時以那一頁為準。
 
 - 使用者手上是 0.1.1（`3448fb9`），支援 RDP 與 SSH。
-- **0.1.1 有還沒修好的安全問題：** 惡意主機若攻破 RDP 連線程序，能讀到使用者的檔案與已存密碼。0.1.2 正在修。
-- 0.1.2 已推送的部分：
-  - 存檔修正、SSH 主機身分重複、無回應主機的時間上限。
-  - 送出密碼前重查核准；連線程序只收單組密碼，並禁止建立子程序。
-  - 回報連線程序的結束原因。
-- 還有三個 0.1.2 的提交只在 Mac，等 Windows 檢查跑完就推送，標題列在上述那一頁。
+- **0.1.1 有還沒修好的安全問題：** 惡意主機若攻破 RDP 連線程序，能讀到使用者的檔案與已存密碼。0.1.2 處理其中的主機清單與已存密碼，還沒交付。
+- 0.1.2 的修正都已推送。**`7d778b4` 與之後的提交都還沒在 Windows 驗證**，因為 GitHub 帳務限制，檢查沒有啟動。恢復前只推標有 `[skip ci]` 的提交。
 - 1.0 做到一半的資料層在工作分支的 `docs/handover/1.0-data-layer.patch`（基準 `b4563f9`，已試過能套用）。459 項單元測試通過，還沒做 Windows 檢查與安全審查。
-- 審查：Fable 六輪審到 `3448fb9`。Gemini 完成兩輪，第 3 輪要看修正後的差異。意見與處理結果在工作分支的 `docs/reviews/`。
+- 審查：Gemini 五輪完成，沒有阻擋出版的項目。Fable 還要看 `7d778b4` 之後的差異，等 Windows 結果定下來再一次看完。
 
 ## 下一步
 
-1. 完成 0.1.2：
-   - 把「低完整性等級加 NO_READ_UP 標籤」做進正式程式。
-   - 修正特定提示會讓連線程序當掉的問題。
-   - 查明大量輸出時視窗停頓 445 毫秒的原因（上限 400）。
-   - 認出連回本機的情況，並說明原因。
-   - Windows 檢查全過；Gemini 第 3 輪與 Fable 複查 `3448fb9` 之後的差異。
+1. 完成 0.1.2。步驟與判斷方式照上述那一頁的「還沒完成」：
+   - 額度恢復後跑 `Windows build` 與 `low-sign-in`，兩者都要通過。
+   - 依結果處理「低權限程序能否得知主視窗的按鍵」。
+   - 移除實驗程式，再由 Fable 複查。
 2. 交付 0.1.2，說明剩餘風險：使用者的其他文件、`.ssh` 金鑰、Windows 認證管理員、剪貼簿與畫面，連線程序仍讀得到。不可寫成「已隔離」。
 3. 1.0，照 `docs/plan.md` 的順序：RDP 日常使用、整理主機、SSH 與 SFTP、批次指令、VNC、總覽與分割畫面、外觀。
 4. 接上全家桶的 `search`（只回編號、名稱、群組）與 `open_item`（只選取，不連線），對外介面要另做安全審查。
