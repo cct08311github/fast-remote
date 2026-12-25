@@ -880,7 +880,18 @@ internal static unsafe partial class Keyboard
         return 1;
     }
 
-    /// <summary>How many windows of this program lie over a part of this one, and whether they leave nothing of it.</summary>
+    /// <summary>For the self-test: how many windows count as lying over this one.</summary>
+    public static int WindowsOver(nint window)
+    {
+        var area = stackalloc int[4];
+        return GetWindowRect(window, area) == 0 ? -1 : Under(window, area).Count;
+    }
+
+    /// <summary>
+    /// How many windows lie over a part of this one, and whether those of this program leave nothing of it. A window of
+    /// another program counts when it hides something, see <see cref="PromptRule.Covers"/>. That is asked last, and only
+    /// about the few that overlap a prompt.
+    /// </summary>
     private static (int Count, bool IsCovered) Under(nint window, int* area)
     {
         var its = stackalloc int[4];
@@ -889,10 +900,16 @@ internal static unsafe partial class Keyboard
         var isCovered = false;
         nint left = 0, one = 0;
         for (var above = GetWindow(window, Above); above != 0; above = GetWindow(above, Above))
-            if (IsWindowVisible(above) != 0 && ProcessOf(above) == Environment.ProcessId && IsIconic(above) == 0 && GetWindowRect(above, its) != 0
+            if (IsWindowVisible(above) != 0 && IsIconic(above) == 0 && GetWindowRect(above, its) != 0
                 && its[0] < area[2] && its[2] > area[0] && its[1] < area[3] && its[3] > area[1])
             {
-                if (count++ == 0) (left, one) = (CreateRectRgn(area[0], area[1], area[2], area[3]), CreateRectRgn(0, 0, 0, 0));
+                if (ProcessOf(above) != Environment.ProcessId)
+                {
+                    if (LookOf(above) is { } look && PromptRule.Covers(look)) count++;
+                    continue;
+                }
+                count++;
+                if (left == 0) (left, one) = (CreateRectRgn(area[0], area[1], area[2], area[3]), CreateRectRgn(0, 0, 0, 0));
                 SetRectRgn(one, its[0], its[1], its[2], its[3]);
                 isCovered = CombineRgn(left, left, one, without) == nothing;
             }
@@ -902,11 +919,13 @@ internal static unsafe partial class Keyboard
     }
 
     /// <summary>Why the person may not see this window as a prompt, or null, see <see cref="PromptRule.Hidden"/>.</summary>
-    public static string? WhyHidden(nint window)
+    public static string? WhyHidden(nint window) => LookOf(window) is { } look ? PromptRule.Hidden(look) : "gone";
+
+    private static WindowLook? LookOf(nint window)
     {
         const uint cloaked = 14;
         var area = stackalloc int[4];
-        if (GetWindowRect(window, area) == 0) return "gone";
+        if (GetWindowRect(window, area) == 0) return null;
         var (width, height) = (area[2] - area[0], area[3] - area[1]);
         uint key, flags;
         byte alpha;
@@ -920,7 +939,7 @@ internal static unsafe partial class Keyboard
         var monitor = new MonitorInfo { Size = (uint)sizeof(MonitorInfo) };
         var (across, down) = MonitorFromRect(area, 0) is not 0 and var most && GetMonitorInfoW(most, &monitor) != 0
             ? (Math.Min(area[2], monitor.Right) - Math.Max(area[0], monitor.Left), Math.Min(area[3], monitor.Bottom) - Math.Max(area[1], monitor.Top)) : (0, 0);
-        return PromptRule.Hidden(new(width, height, GetWindowLongPtrW(window, ExtendedStyle), layer, region, isWhole, isCloaked, across, down));
+        return new(width, height, GetWindowLongPtrW(window, ExtendedStyle), layer, region, isWhole, isCloaked, across, down);
     }
 
     // Used again each time, for a copy of the region of a window. Like all of this class only on the thread of the main window.

@@ -366,6 +366,7 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
         else if (line == "stage escape") MainWindow.Press(0x1B);
         else if (line == "stage next-tab") MainWindow.PressNextTab();
         else if (line == "stage other-program") other = MainWindow.ShowOther(600, 500);
+        else if (line.Split(' ') is ["stage", "other-at", var fromLeft, var fromTop]) other = MainWindow.ShowOther(int.Parse(fromLeft), int.Parse(fromTop));
         else if (line == "stage other-gone") other?.Dispose();
         else if (line.Split(' ') is ["stage", "click", var x, var y]) MainWindow.Click(int.Parse(x), int.Parse(y));
         else Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/app-{line[6..]}.png");

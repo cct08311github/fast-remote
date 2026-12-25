@@ -364,9 +364,37 @@ internal static partial class LiveTest
             await Covers(1, "a window that can hardly be seen");
             await Covers(2, "one that can hardly be seen and follows the pointer");
             await Covers(3, "one that jumps under the pointer");
+            await CountsWhatCovers();
             window.Close(grabber);
             silent.Stop();
             window.Select(remote);
+
+            // A window of another program over a prompt counts, so that the prompt has to stand there anew once that is gone.
+            // One that can hardly be seen does not.
+            async Task CountsWhatCovers()
+            {
+                var (prompt, x, y) = await ShowPrompt();
+                await Task.Delay(1000);
+                var before = Keyboard.WindowsOver(prompt);
+                var old = grabber.TestPrompt;
+                grabber.Send(new SessionCommand("cover") { X = x, Y = y, Width = 200, Height = 120, Scale = 1 });
+                await Until(5, () => grabber.TestPrompt != old && grabber.TestPrompt is { Kind: "prompt shown" }, "", required: false);
+                var cover = grabber.TestPrompt is { Kind: "prompt shown", Text: { } text } ? (nint)long.Parse(text) : 0;
+                await Task.Delay(300);
+                var (isThere, faint) = (Native.IsShown(cover), Keyboard.WindowsOver(prompt));
+                grabber.Send(new SessionCommand("close-cover"));
+                await Until(3, () => !Native.IsShown(cover), "The window over the prompt does not close.");
+                await Stage($"other-at {x} {y}");
+                await Until(2, () => Keyboard.WindowsOver(prompt) > before, "", required: false);
+                var over = Keyboard.WindowsOver(prompt);
+                await Stage("other-gone");
+                await Until(2, () => Keyboard.WindowsOver(prompt) == before, "", required: false);
+                var after = Keyboard.WindowsOver(prompt);
+                Console.WriteLine($"fact windows over a prompt: {before} before, {faint} with one that can hardly be seen ({(isThere ? "shown" : "NOT shown")}), {over} with one of another program, {after} after that is gone");
+                Require(isThere && faint == before && over > before && after == before, "A window of another program over a prompt is not counted as it should be.");
+                remote.Send(new SessionCommand("close-prompt"));
+                await Until(5, () => !Native.IsShown(prompt), "The made-up prompt does not close.");
+            }
 
             async Task Covers(int kind, string what)
             {

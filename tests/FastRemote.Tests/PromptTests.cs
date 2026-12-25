@@ -314,6 +314,36 @@ public sealed class PromptTests
         }) Assert.NotNull(PromptRule.Hidden(hidden));
     }
 
+    [Fact]
+    public void AWindowOfAnotherProgramHidesAPromptUnlessItCanBeSeenThrough()
+    {
+        const nint layered = 0x80000, topmost = 0x8;
+        const uint key = 1, alpha = 2;
+        foreach (var hiding in new[]
+        {
+            Plain, Plain with { ExtendedStyle = topmost }, Plain with { ExtendedStyle = layered, Layer = (255, alpha) }, Plain with { ExtendedStyle = layered, Layer = (128, alpha) },
+            // Round corners, and a program that draws by itself.
+            Plain with { Region = 3 }, Plain with { ExtendedStyle = 0x200000 },
+        }) Assert.True(PromptRule.Covers(hiding));
+        foreach (var other in new[]
+        {
+            Plain with { IsCloaked = true }, Plain with { ExtendedStyle = 0x20 }, Plain with { ExtendedStyle = 0x20 | layered, Layer = (255, alpha) },
+            Plain with { ExtendedStyle = layered }, Plain with { ExtendedStyle = layered, Layer = (127, alpha) }, Plain with { ExtendedStyle = layered, Layer = (255, alpha | key) },
+            Plain with { Region = 1 }, Plain with { Width = 99 }, Plain with { Height = 49 },
+        }) Assert.False(PromptRule.Covers(other));
+    }
+
+    // A window of another program goes away and the prompt comes up: it has to stand there anew. A tool that is always on top
+    // of a part of it, or one that comes over it, takes nothing from it.
+    [Theory]
+    [InlineData(1, 0, 2700, false)]
+    [InlineData(1, 0, 2400, true)]
+    [InlineData(1, 1, 2700, true)]
+    [InlineData(2, 1, 2700, false)]
+    [InlineData(0, 1, 2700, true)]
+    public void WhatWasOverItCountsWhenItGoes(int before, int after, int when, bool counts) =>
+        Assert.Equal(counts ? (Prompt, 0) : (0, Prompt), PressedAt(3000, now => At(Prompt, under: now < when ? before : after)));
+
     [Theory]
     [InlineData(true, false, PromptStep.Leave)]
     [InlineData(true, true, PromptStep.Leave)]

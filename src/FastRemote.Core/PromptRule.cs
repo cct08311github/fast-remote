@@ -46,6 +46,23 @@ public static class PromptRule
         if (look.OnScreenWidth < LeastWidth || look.OnScreenHeight < LeastHeight) return "off the screen";
         return look.Region is none || look.Region is simple && look.IsRegionWhole ? null : "cut out";
     }
+
+    /// <summary>
+    /// Whether a window of another program hides what is under it, so that a prompt under it comes up when it goes away.
+    /// Another question than <see cref="Hidden"/>: a window with round corners, or one that draws without Windows keeping
+    /// its picture, is no prompt but hides one. Not one that is too small to hide a prompt, like a tooltip, nor one that
+    /// lets the clicks through or that can be looked through, like the overlays that some programs lay over the whole
+    /// screen. In doubt it hides nothing.
+    /// </summary>
+    public static bool Covers(WindowLook look)
+    {
+        const nint transparent = 0x20, layered = 0x00080000;
+        const uint colorKey = 1, alpha = 2;
+        const int empty = 1;
+        const byte half = 128;
+        return look.Width >= LeastWidth && look.Height >= LeastHeight && !look.IsCloaked && look.Region != empty && (look.ExtendedStyle & transparent) == 0
+            && ((look.ExtendedStyle & layered) == 0 || look.Layer is { } its && (its.Flags & (colorKey | alpha)) == alpha && its.Alpha >= half);
+    }
 }
 
 /// <summary>What Windows says about how a window is shown.</summary>
@@ -116,7 +133,7 @@ public sealed class PromptClicks
             var isMain = wasMainPressed || isMainDown && !_isMainDown;
             var isPrompt = _seen.TryGetValue(underPointer, out var on);
             // The press can be as old as the look before, so the time ends there. And it can itself have brought the prompt
-            // up from under a window of the program, of which a part could be seen and was clicked.
+            // up from under another window, of which a part could be seen and was clicked.
             var counts = isPrompt && isMain && underPointer == _under && _before.TryGetValue(underPointer, out var was)
                 && was.Prompt.IsWhere(on.Prompt) && _lookedBefore - was.Since >= Stands;
             (_on, _early, _pressedAt) = (counts ? underPointer : 0, isPrompt && !counts && underPointer != Answering ? underPointer : 0, now);
@@ -128,8 +145,8 @@ public sealed class PromptClicks
 
     /// <summary>
     /// The prompts that can be seen at this look. The time of one starts again when it moves, changes its size, was gone,
-    /// or comes up over a window of the program that was above it. The clicked one that is behind the program for longer than
-    /// a moment is not chosen any more: the person sees something else.
+    /// or comes up from under a window that was above it, also one of another program that closes or goes behind. One that
+    /// always stays on top starts nothing again. The clicked one that is behind the program for longer than a moment is not chosen any more: the person sees something else.
     /// </summary>
     public void Saw(IReadOnlyList<SeenPrompt> visible, long now)
     {
@@ -230,8 +247,9 @@ public sealed class Typing
     public bool IsRecent(long now) => now - _at <= Lasts;
 }
 
-/// <summary>A prompt that can be seen, where it is, and under how many windows of the program itself that overlap it.</summary>
-/// <param name="IsCovered">Those windows leave nothing of it to be seen.</param>
+/// <summary>A prompt that can be seen, where it is, and under how many windows that overlap it.</summary>
+/// <param name="Under">The windows of the program itself, and those of others that hide it, see <see cref="PromptRule.Covers"/>.</param>
+/// <param name="IsCovered">Those of the program itself leave nothing of it to be seen.</param>
 public readonly record struct SeenPrompt(nint Window, int Left, int Top, int Right, int Bottom, int Under, bool IsCovered = false)
 {
     public bool IsWhere(SeenPrompt other) => (Left, Top, Right, Bottom) == (other.Left, other.Top, other.Right, other.Bottom);
