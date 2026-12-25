@@ -1,23 +1,23 @@
 # FastRemote 交接
 
-**接力棒：** 進行中：Claude（0.1.2 收尾）。2026-12-25 01:00（台灣時間）起暫停，等 GitHub 額度恢復後做 Windows 檢查，再由 Fable 確認。工作分支：claude/project-thread-42tvvt。Codex 要先請使用者確認，才可接手。
+**接力棒：** 進行中：Claude（0.1.2 的 Windows 驗證）。2026-12-25 10:20（台灣時間）起。工作分支：claude/project-thread-42tvvt。做到哪裡、下一步是什麼，看 [`docs/handover/README.md`](handover/README.md)。
 
 最後更新：2026-12-25，Claude。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
 ## 現況
 
-**進度只更新在工作分支的 [`docs/handover/README.md`](https://github.com/cct08311github/fast-remote/blob/claude/project-thread-42tvvt/docs/handover/README.md)，接手時先讀它。** 下面是 2026-12-25 的摘要（工作分支在 `0a78dcc`），不一致時以那一頁為準。
+**進度只更新在工作分支的 [`docs/handover/README.md`](https://github.com/cct08311github/fast-remote/blob/claude/project-thread-42tvvt/docs/handover/README.md)，接手時先讀它。** 下面是 2026-12-25 的摘要（工作分支在 `c258857`），不一致時以那一頁為準。
 
 - 使用者手上是 0.1.1（`3448fb9`），支援 RDP 與 SSH。
 - **0.1.1 有還沒修好的安全問題：** 惡意主機若攻破 RDP 連線程序，能讀到使用者的檔案與已存密碼。0.1.2 處理其中的主機清單與已存密碼，還沒交付。
-- 0.1.2 的修正都已推送。**`7d778b4` 與之後的提交都還沒在 Windows 驗證**，因為 GitHub 帳務限制，檢查沒有啟動。恢復前只推標有 `[skip ci]` 的提交。
+- 0.1.2 的修正都已推送。**`7d778b4` 與之後的提交都還沒在 Windows 驗證**，之前因為 GitHub 帳務限制，檢查沒有啟動。使用者已在 2026-12-25 10:14 設定好付款與上限（每月約 10 美元，所有私人儲存庫共用），檢查要省著跑：先收齊問題，一次修完再推送。
 - 1.0 做到一半的資料層在工作分支的 `docs/handover/1.0-data-layer.patch`（基準 `b4563f9`，已試過能套用）。459 項單元測試通過，還沒做 Windows 檢查與安全審查。
 - 審查：Gemini 五輪完成，沒有阻擋出版的項目。Fable 還要看 `7d778b4` 之後的差異，等 Windows 結果定下來再一次看完。
 
 ## 下一步
 
 1. 完成 0.1.2。步驟與判斷方式照上述那一頁的「還沒完成」：
-   - 額度恢復後跑 `Windows build` 與 `low-sign-in`，兩者都要通過。
+   - 先補上「一般使用者直接啟動」的檢查，再跑 `Windows build` 與 `low-sign-in`，兩者都要通過。
    - 依結果處理「低權限程序能否得知主視窗的按鍵」。
    - 移除實驗程式，再由 Fable 複查。
 2. 交付 0.1.2，說明剩餘風險：使用者的其他文件、`.ssh` 金鑰、Windows 認證管理員、剪貼簿與畫面，連線程序仍讀得到。不可寫成「已隔離」。
