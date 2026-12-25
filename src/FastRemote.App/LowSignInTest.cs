@@ -80,6 +80,8 @@ internal static class LowSignInTest
             (user, address, port, password) = (told[0], told[1], int.Parse(told[2]), told[3]);
         }
         RdpProcess.ShowsErrors = true;
+        // The relay of these checks is to count the connections of the control only.
+        RdpTab.SkipsCertificateForTests = true;
         Account Make(string name, string secret)
         {
             var id = Guid.NewGuid();

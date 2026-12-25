@@ -7,7 +7,7 @@ using FastRemote.Rdp;
 namespace FastRemote.App;
 
 [SupportedOSPlatform("windows")]
-internal sealed class RdpTab : Tab
+internal sealed partial class RdpTab : Tab
 {
     /// <summary>The card of a connection that was ended for taking the keyboard, or for keeping it, also because it hangs.</summary>
     public const string GrabbingTitle = "這條連線占用鍵盤，已為您中止";
@@ -48,10 +48,11 @@ internal sealed class RdpTab : Tab
             var turn = ++_turn;
             // A question that is still open belongs to the try before this one.
             _asking?.Drop();
+            _looking?.Cancel();
             // The remote desktop gets the size of its place, which the layout gives a moment after the tab is made. A tab
             // behind another one or in a minimized window may get none, so this does not wait for long.
             for (var i = 0; i < 40 && LaidOut() is null; i++) await Task.Delay(50);
-            if (turn != _turn) return;
+            if (turn != _turn || !await CheckCertificate(turn)) return;
             var answer = await Credentials(() => turn == _turn);
             // The tab was closed or connected again while the question was open.
             if (turn != _turn) return;
@@ -157,6 +158,7 @@ internal sealed class RdpTab : Tab
     protected override void CancelAttempt()
     {
         _turn++;
+        _looking?.Cancel();
         (_wanted, _next, _account) = (false, null, null);
         EndProcess();
         if (_trial is not null) _trial.End = "已取消";
@@ -177,6 +179,7 @@ internal sealed class RdpTab : Tab
         if (_savedPassword && !MayStillSendHere(_account!)) return;
         try
         {
+            if (_certificate is { } checkedOne) ControlRecord.Write(settings.Host, checkedOne);
             var (width, height) = LaidOut() ?? WorkingArea();
             RdpProcess? mine = null;
             mine = new RdpProcess(new SessionCommand("open") { Parent = _view.Window, Width = width, Height = height, Scale = Scale },
@@ -188,7 +191,7 @@ internal sealed class RdpTab : Tab
             _trial!.ProcessId = mine.Id;
             mine.Send(new SessionCommand("connect") { Settings = settings });
         }
-        catch (Exception problem) when (problem is System.ComponentModel.Win32Exception or InvalidOperationException) { Fail(problem.Message); }
+        catch (Exception problem) when (problem is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException or System.Security.SecurityException) { Fail(problem.Message); }
     }
 
     /// <summary>In pixels, the size of the place for the picture. Null until the layout has given it one.</summary>
@@ -341,6 +344,7 @@ internal sealed class RdpTab : Tab
     {
         _turn++;
         _asking?.Drop();
+        _looking?.Cancel();
         (_wanted, _next) = (false, null);
         EndProcess();
     }

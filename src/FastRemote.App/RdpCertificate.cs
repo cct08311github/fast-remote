@@ -1,0 +1,115 @@
+using System.Diagnostics;
+using Avalonia.Controls;
+using FastRemote.Core;
+
+namespace FastRemote.App;
+
+/// <summary>
+/// The check of the certificate of a host, before any password is handed out and any connection process is started. What it
+/// cannot see is written at <see cref="CertificateProbe"/>.
+/// </summary>
+internal sealed partial class RdpTab
+{
+    /// <summary>For the self-tests of other things, which connect to servers that say nothing or have a wrong certificate.</summary>
+    public static bool SkipsCertificateForTests { get; set; }
+
+    private CancellationTokenSource? _looking;
+    // The certificate of this attempt, for the control. Null when none was looked at.
+    private string? _certificate;
+
+    /// <summary>False when the attempt ends here, with a card that says why, or has been replaced or cancelled.</summary>
+    private async Task<bool> CheckCertificate(int turn)
+    {
+        _certificate = null;
+        if (SkipsCertificateForTests) return true;
+        var (address, port) = (Host.Address, Host.RealPort);
+        ShowCard("核對主機憑證", "正在確認這台主機的身分，還沒有送出任何帳號或密碼。");
+        Set(TabState.Connecting, "核對憑證中");
+        ProbeResult found;
+        string? recorded;
+        do
+        {
+            recorded = Book.Now.CertificateAt(address, port);
+            using var looking = _looking = new CancellationTokenSource();
+            try { found = await CertificateProbe.Look(address, port, recorded, looking.Token); }
+            catch (OperationCanceledException) { return false; }
+            finally { if (_looking == looking) _looking = null; }
+            if (turn != _turn || !IsStillAt(address, port)) return false;
+            // Another tab can have written one in the meantime.
+        }
+        while (recorded != Book.Now.CertificateAt(address, port));
+
+        if (found.End != ProbeEnd.Shown)
+        {
+            var why = found.End switch
+            {
+                ProbeEnd.Unreachable => $"無法連到 {address} 的連接埠 {port}。請確認主機已開機、網路暢通，位址和連接埠沒有打錯。",
+                ProbeEnd.TimedOut => $"主機在 {CertificateProbe.Limit.TotalSeconds:0} 秒內沒有回應。",
+                ProbeEnd.NotRdp => "主機的回應不像遠端桌面，請確認連接埠。",
+                ProbeEnd.NoTls => "這台主機沒有提供加密連線（TLS），無法確認它的身分。",
+                ProbeEnd.NoCredSsp => "這台主機沒有提供網路層級驗證（NLA）。",
+                _ => "和主機建立加密連線失敗，無法確認它的身分。",
+            };
+            ShowCard("沒有連線", why + "沒有送出任何帳號或密碼。", Again());
+            Set(TabState.Ended, "無法核對憑證");
+            return false;
+        }
+
+        if (!found.MayGo)
+        {
+            var yes = found.Answer == CertificateAnswer.AskChanged ? await ReplaceRecord(address, port, recorded, found.Fingerprint)
+                : await Choose("第一次連到這台主機，請核對憑證",
+                    $"{Host.Name}\n位址 {address}，連接埠 {port}\n憑證指紋（SHA-256）：\n{Grouped(found.Fingerprint)}\nWindows 無法自行確認這張憑證。請向管理員核對指紋。還沒有送出任何帳號或密碼。",
+                    "取消", "連線並記住");
+            if (turn != _turn || !IsStillAt(address, port)) return false;
+            // Not saved, not connected: the next time would ask again, or compare with what is out of date.
+            if (yes) yes = await Window.Change(() => Book.Change(i => i.WithCertificate(address, port, found.Fingerprint))) && Book.Now.CertificateAt(address, port) == found.Fingerprint;
+            if (turn != _turn) return false;
+            if (!yes)
+            {
+                ShowCard("尚未連線", "沒有送出任何帳號或密碼。", Again("連線"));
+                Set(TabState.Ended, "尚未連線");
+                return false;
+            }
+        }
+        _certificate = found.Fingerprint;
+        Set(TabState.Connecting, "連線中");
+        return true;
+    }
+
+    /// <summary>A changed certificate takes two answers, and not connecting is the marked one both times.</summary>
+    private async Task<bool> ReplaceRecord(string address, int port, string? recorded, string shown)
+    {
+        var old = recorded is { Length: > 0 } one ? Grouped(one) : "（清單裡有兩個不同的紀錄）";
+        var prints = $"原本記住的指紋：\n{old}\n這次看到的指紋：\n{Grouped(shown)}";
+        return await Choose("警告：這台主機的憑證和之前不同",
+                $"{Host.Name}（{address}，連接埠 {port}）\n可能是主機重灌或換了憑證，也可能是有人冒充這台主機。沒有送出任何帳號或密碼。\n{prints}",
+                "不連線", "管理員已確認更換…")
+            && await Choose("用新的憑證取代原本的紀錄？", $"只有在管理員確認 {address} 換過憑證時才這樣做。\n{prints}", "不連線", "取代並連線", "danger");
+    }
+
+    /// <summary>
+    /// A question as a card inside the tab. It takes no keyboard, and a click in its first moment does not count as yes. One
+    /// that is never answered, because the tab was closed or connected again, is simply left.
+    /// </summary>
+    private Task<bool> Choose(string title, string text, string no, string yes, string kind = "quiet")
+    {
+        var answer = new TaskCompletionSource<bool>();
+        var since = Stopwatch.StartNew();
+        ShowCard(title, text, Look.Button(no, () => answer.TrySetResult(false), "primary"),
+            Look.Button(yes, () => { if (!QuestionRule.IsTooSoon(since.ElapsedMilliseconds)) answer.TrySetResult(true); }, kind));
+        Set(TabState.Ended, "等待確認憑證");
+        return answer.Task;
+    }
+
+    /// <summary>False, and the tab goes on as the list says now, when the host was removed or leads elsewhere.</summary>
+    private bool IsStillAt(string address, int port)
+    {
+        if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } now) SayDeleted();
+        else if (now.Protocol != Host.Protocol || now.Address != address || now.RealPort != port) Connect();
+        else return true;
+        return false;
+    }
+
+    private static string Grouped(string fingerprint) => string.Join(' ', fingerprint.Chunk(4).Select(four => new string(four)));
+}

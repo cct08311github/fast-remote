@@ -23,6 +23,8 @@ internal static class SilentHostTest
             RdpProcess.SignsInHere = Environment.GetCommandLineArgs().Contains("--signs-in");
             // So that the connection processes name a function that they could not load, and it is passed on here.
             RdpProcess.ForTests = true;
+            // Silent hosts are for the time limit of a connection, which the check of the certificate would not let start.
+            RdpTab.SkipsCertificateForTests = true;
             var tabs = new List<RdpTab>();
             while (await Task.Run(Console.ReadLine) is { Length: > 0 } line)
             {
