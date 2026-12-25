@@ -137,10 +137,24 @@ public sealed class CertificateTests : IDisposable
         Assert.Equal(Trust.Intact, trust);
         Assert.Equal(A, read.CertificateAt("server.test", 3389));
         // Changed by somebody else: the record is not used.
-        var path = Path.Combine(_folder, "hosts.json");
+        var path = store.FilePath;
         File.WriteAllText(path, File.ReadAllText(path).Replace(A, B));
         var (changed, doubt) = new Store(_folder, new FakeProtection()).Load();
         Assert.Equal(Trust.Changed, doubt);
         Assert.Null(changed.CertificateAt("server.test", 3389));
+    }
+
+    [Fact]
+    public void AfterAnUndoOnlyTheRecordsOfPlacesThatAHostStillLeadsToStay()
+    {
+        var kept = new Host { Id = Guid.NewGuid(), Name = "a", Address = "a.test", Protocol = Protocol.Rdp };
+        var added = new Host { Id = Guid.NewGuid(), Name = "b", Address = "b.test", Protocol = Protocol.Rdp };
+        var before = new Inventory { Hosts = [kept] };
+        var after = before with { Hosts = [kept, added] };
+        var undo = new Undo();
+        undo.Remember(before, after);
+        var back = undo.Back(after.WithCertificate("a.test", 3389, A).WithCertificate("b.test", 3389, B));
+        Assert.Equal(A, back.CertificateAt("a.test", 3389));
+        Assert.Null(back.CertificateAt("b.test", 3389));
     }
 }

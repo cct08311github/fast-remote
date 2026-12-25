@@ -70,7 +70,7 @@ public sealed partial class Store(string folder, IProtection protection)
     private static ReadOnlySpan<byte> Start => "FastRemote 2 "u8;
     private static ReadOnlySpan<byte> OldStart => "FastRemote 1 "u8;
     private static int HeadLength => Start.Length + SignatureLength + 1;
-    private string FilePath => Path.Combine(folder, "hosts2.json");
+    internal string FilePath => Path.Combine(folder, "hosts2.json");
     private string BackupPath => Path.Combine(folder, "hosts2.backup.json");
     private string MarkPath => Path.Combine(folder, "hosts2.mark");
     private string OldPath => Path.Combine(folder, "hosts.json");

@@ -291,7 +291,7 @@ internal sealed class MainWindow : Window
         {
             var goOn = Look.Button("沒有金鑰檔也繼續…", async () =>
             {
-                if (await Ask.Show(this, "沒有金鑰檔也繼續使用？", "原來的清單檔會先另存一份（檔名以 hosts2.nokey 開頭）。儲存的密碼、金鑰檔設定、SSH 主機身分與位址的許可會清除，需要重新確認與輸入。", "繼續", careful: true))
+                if (await Ask.Show(this, "沒有金鑰檔也繼續使用？", "原來的清單檔會先另存一份（檔名以 hosts2.nokey 開頭）。儲存的密碼、金鑰檔設定、SSH 主機身分與位址的許可會清除，需要重新確認與輸入。如果有自己備份的 file.key，請按取消，放回原處後重新啟動，密碼就能保住。另存的副本仍含舊的加密密碼，不需要時可手動刪除。", "繼續", careful: true))
                     await Change(Book.GoOnWithoutKey);
             });
             DockPanel.SetDock(goOn, Dock.Right);
