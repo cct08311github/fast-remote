@@ -1,6 +1,6 @@
 # FastRemote 交接
 
-**接力棒：** 進行中：Claude（1.0 之前的兩項實驗）。2026-12-25 12:45（台灣時間）起。工作分支：claude/project-thread-42tvvt。做到哪裡、下一步是什麼，看 [`docs/handover/README.md`](handover/README.md)。
+**接力棒：** 進行中：Claude（1.0：憑證與每條連線的身分）。2026-12-25 12:45（台灣時間）起。工作分支：claude/project-thread-42tvvt。做到哪裡、下一步是什麼，看 [`docs/handover/README.md`](handover/README.md)。
 
 最後更新：2026-12-25，Claude。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
@@ -10,7 +10,7 @@
 
 - **0.1.2 安全版可以交付：`5b354be`**，Windows 檢查與低權限登入檢查全部通過。說明在 [`docs/releases/0.1.2.md`](releases/0.1.2.md)。還沒連過另一台真實的 Windows 主機。
 - 0.1.1（`3448fb9`）有安全問題：惡意主機若攻破 RDP 連線程序，能讀到使用者的檔案與已存密碼。請改用 0.1.2。
-- 1.0 做到一半的資料層在工作分支的 `docs/handover/1.0-data-layer.patch`（基準 `b4563f9`，已試過能套用）。459 項單元測試通過，還沒做 Windows 檢查與安全審查。
+- 1.0 的資料層已接到 0.1.2 之上：690 項單元測試通過，還沒有在 Windows 上執行過。兩項實驗已完成，結果在交接文件
 - 審查：Gemini 八輪、Fable 十輪與內部安全審查都已完成，紀錄在 `docs/reviews/`。
 
 ## 下一步
