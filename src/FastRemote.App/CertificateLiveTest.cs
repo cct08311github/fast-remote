@@ -23,7 +23,10 @@ internal static class CertificateLiveTest
 {
     public static async Task Run(MainWindow window)
     {
-        using var server = new Server();
+        // Where the certificate says its issuer can be fetched. Nothing may come here before the person has answered.
+        using var fetched = new TcpListener(IPAddress.Parse("127.0.0.2"), 0);
+        fetched.Start();
+        using var server = new Server($"http://127.0.0.2:{((IPEndPoint)fetched.LocalEndpoint).Port}/issuer.cer");
         var id = Guid.NewGuid();
         var account = new Account { Id = id, Name = "測試 憑證", User = "made-up", Domain = "TEST", Secret = Secrets.Protect("Made-up-" + Guid.NewGuid().ToString("N"), id.ToString()) };
         var host = new Host { Id = Guid.NewGuid(), Name = "憑證測試", Address = "127.0.0.2", Port = server.Port, Account = id };
@@ -34,6 +37,8 @@ internal static class CertificateLiveTest
             var first = Open();
             await Until(() => first.CardText.StartsWith("第一次連到這台主機", StringComparison.Ordinal), "The first connection does not ask about the certificate.");
             Require(first.ProcessId == 0 && server.Inside == 0, "Something was started or sent before the answer.");
+            await Task.Delay(1000);
+            Require(!fetched.Pending(), "Something that the certificate names was fetched.");
             // A yes in the first moment does not count.
             await Task.Delay(1500);
             Click(first, "連線並記住");
@@ -94,11 +99,13 @@ internal static class CertificateLiveTest
     private sealed class Server : IDisposable
     {
         private readonly TcpListener _listener = new(IPAddress.Parse("127.0.0.2"), 0);
-        private X509Certificate2 _certificate = Make();
+        private readonly string _issuerAt;
+        private X509Certificate2 _certificate;
         private int _inside, _connections;
 
-        public Server()
+        public Server(string issuerAt)
         {
+            (_issuerAt, _certificate) = (issuerAt, Make(issuerAt));
             _listener.Start();
             _ = Accept();
         }
@@ -106,14 +113,20 @@ internal static class CertificateLiveTest
         public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
         public int Inside => Volatile.Read(ref _inside);
         public int Connections => Volatile.Read(ref _connections);
-        public void Change() => _certificate = Make();
+        public void Change() => _certificate = Make(_issuerAt);
         public void Dispose() => _listener.Stop();
 
-        private static X509Certificate2 Make()
+        // From an authority that is not sent along.
+        private static X509Certificate2 Make(string issuerAt)
         {
+            using var authorityKey = RSA.Create(2048);
+            var authority = new CertificateRequest("CN=Made-up authority " + Guid.NewGuid(), authorityKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            authority.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+            using var issuer = authority.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddDays(2));
             using var key = RSA.Create(2048);
-            using var made = new CertificateRequest("CN=made-up.test", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
-                .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+            var request = new CertificateRequest("CN=made-up.test", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            request.CertificateExtensions.Add(new X509AuthorityInformationAccessExtension(null, [issuerAt]));
+            using var made = request.Create(issuer, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1), [1, 2, 3, 4]).CopyWithPrivateKey(key);
             // Windows cannot serve with a key that is only in memory.
             return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pkcs12), null);
         }
@@ -148,7 +161,7 @@ internal static class CertificateLiveTest
                     await stream.WriteAsync(new byte[] { 3, 0, 0, 19, 14, 0xD0, 0, 0, 0, 0, 0, 2, 0, 8, 0, 2, 0, 0, 0 }).ConfigureAwait(false);
                 }
                 using var tls = new SslStream(stream);
-                await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = certificate }).ConfigureAwait(false);
+                await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificateContext = SslStreamCertificateContext.Create(certificate, null, offline: true) }).ConfigureAwait(false);
                 var bytes = new byte[4096];
                 for (int read; (read = await tls.ReadAsync(bytes).ConfigureAwait(false)) > 0;) Interlocked.Add(ref _inside, read);
             }

@@ -42,7 +42,8 @@ public sealed class CertificateProbeTests
             try
             {
                 using var tls = new SslStream(stream);
-                await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = certificate });
+                // Offline, so that the made-up host fetches nothing either.
+                await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificateContext = SslStreamCertificateContext.Create(certificate, null, offline: true) });
                 finished = true;
                 var rest = new byte[100];
                 for (int read; (read = await tls.ReadAsync(rest)) > 0;) after += read;
@@ -55,6 +56,32 @@ public sealed class CertificateProbeTests
     private static string Print(X509Certificate2 certificate) => Convert.ToHexString(SHA256.HashData(certificate.RawData));
     private static Task<ProbeResult> Look(int port, string? recorded, TimeSpan? limit = null) =>
         CertificateProbe.Look("127.0.0.1", port, recorded, CancellationToken.None, limit);
+
+    /// <summary>A certificate from an authority that is not sent along, which it names a place to fetch it from.</summary>
+    private static X509Certificate2 NamingItsIssuerAt(string url)
+    {
+        using var authorityKey = RSA.Create(2048);
+        var authority = new CertificateRequest("CN=Made-up authority " + Guid.NewGuid(), authorityKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        authority.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        using var issuer = authority.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddDays(2));
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509AuthorityInformationAccessExtension(null, [url]));
+        using var made = request.Create(issuer, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1), [1, 2, 3, 4]).CopyWithPrivateKey(key);
+        return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pkcs12), null);
+    }
+
+    [Fact]
+    public async Task NothingIsFetchedForTheCertificate()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var certificate = NamingItsIssuerAt($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/issuer.cer");
+        var (port, _) = Host(Yes, certificate);
+        Assert.Equal(CertificateAnswer.AskFirst, (await Look(port, null)).Answer);
+        await Task.Delay(500);
+        Assert.False(listener.Pending());
+    }
 
     [Fact]
     public async Task FirstTimeAsks()

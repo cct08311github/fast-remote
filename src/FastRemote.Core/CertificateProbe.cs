@@ -2,6 +2,7 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 
 namespace FastRemote.Core;
 
@@ -67,7 +68,10 @@ public static class CertificateProbe
             await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
             {
                 TargetHost = host,
+                // A resumed session would show no certificate of the host that answers now.
                 AllowTlsResume = false,
+                // The certificate comes from a host that is not known yet, so nothing that it names is fetched.
+                CertificateChainPolicy = new X509ChainPolicy { RevocationMode = X509RevocationMode.NoCheck, DisableCertificateDownloads = true },
                 // None, also not one that Windows would pick by itself.
                 LocalCertificateSelectionCallback = (_, _, _, _, _) => null!,
                 // The handshake proves that the host has the key. One that may not go is refused here; nothing is sent either way.
