@@ -14,13 +14,13 @@ internal sealed partial class RdpTab
     public static bool SkipsCertificateForTests { get; set; }
 
     private CancellationTokenSource? _looking;
-    // The certificate of this attempt, for the control. Null when none was looked at.
-    private string? _certificate;
+    // What was checked for this attempt: where, and the certificate that the person accepted for it, if there is one.
+    private (string Address, int Port, string? Accepted)? _checked;
 
     /// <summary>False when the attempt ends here, with a card that says why, or has been replaced or cancelled.</summary>
     private async Task<bool> CheckCertificate(int turn)
     {
-        _certificate = null;
+        _checked = null;
         if (SkipsCertificateForTests) return true;
         var (address, port) = (Host.Address, Host.RealPort);
         ShowCard("核對主機憑證", "正在確認這台主機的身分，還沒有送出任何帳號或密碼。");
@@ -76,10 +76,17 @@ internal sealed partial class RdpTab
         }
         // Only a certificate that the person accepted is written for the control. With a valid chain and no record it
         // makes its own check.
-        _certificate = found.MayGo && recorded is null ? null : found.Fingerprint;
+        _checked = (address, port, found.MayGo && recorded is null ? null : found.Fingerprint);
         Set(TabState.Connecting, "連線中");
         return true;
     }
+
+    /// <summary>
+    /// False when what is about to start is not what was checked: it leads elsewhere, or the accepted certificate of that
+    /// place is another one by now.
+    /// </summary>
+    private bool IsChecked(string address, int port) => SkipsCertificateForTests
+        || _checked is { } done && done.Address == address && done.Port == port && (done.Accepted is null || Book.Now.CertificateAt(address, port) == done.Accepted);
 
     /// <summary>A changed certificate takes two answers, and not connecting is the marked one both times.</summary>
     private async Task<bool> ReplaceRecord(string address, int port, string? recorded, string shown)

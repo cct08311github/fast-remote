@@ -177,9 +177,11 @@ internal sealed partial class RdpTab : Tab
         (_wanted, _next) = (false, null);
         // This can run later than the sign-in was decided on, when the view is made. So the list is looked at once more.
         if (_savedPassword && !MayStillSendHere(_account!)) return;
+        // Else it is all done again, with the check.
+        if (!IsChecked(settings.Host, settings.Port)) { Connect(); return; }
         try
         {
-            if (_certificate is { } checkedOne) ControlRecord.Write(settings.Host, checkedOne);
+            if (_checked?.Accepted is { } accepted) ControlRecord.Write(settings.Host, accepted);
             var (width, height) = LaidOut() ?? WorkingArea();
             RdpProcess? mine = null;
             mine = new RdpProcess(new SessionCommand("open") { Parent = _view.Window, Width = width, Height = height, Scale = Scale },
