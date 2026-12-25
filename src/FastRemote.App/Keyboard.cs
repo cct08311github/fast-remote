@@ -133,6 +133,13 @@ internal static unsafe partial class Keyboard
     // A window that came after the start of this look is not in the list yet, and at the next look it is.
     private static int ApartFor(nint root) => GrabRule<RdpProcess>.Apart(root == Shell, Visible.Contains(root));
 
+    /// <summary>
+    /// Whether the person is typing in a place of this program: the search, a window like the management of the accounts, or
+    /// the question for a password in the tab in front. Not a terminal in front, which is there nearly all the time.
+    /// </summary>
+    private static bool IsTypingHere =>
+        (Application.Current as FastRemoteApp)?.Window is { } main && (main.SearchBox is { IsOpen: true } || main.HasOtherWindow || main.Current is RdpTab { Asking: not null });
+
     private static nint RootOf(nint window) => window == 0 ? 0 : GetAncestor(window, TopOfParents);
 
     /// <summary>
@@ -172,7 +179,7 @@ internal static unsafe partial class Keyboard
         }
         // The prompt that is answered can belong to the same process as the one that took the keyboard from it.
         RdpProcess? Holder() => window != 0 && ProcessOf(window) == had && RootOf(WindowWithKeyboard()) == RootOf(window) ? null : Watchdog.Find(Owner());
-        if (Grabs.Move(connection, Move, Holder, Environment.TickCount64, ApartFor(RootOf(keys)))) End(connection);
+        if (Grabs.Move(connection, Move, Holder, Environment.TickCount64, ApartFor(RootOf(keys)), IsTypingHere)) End(connection);
     }
 
     /// <summary>Whether the input of this thread is joined with that of the process, so that SetFocus here can take it from it.</summary>
@@ -198,7 +205,7 @@ internal static unsafe partial class Keyboard
         if (Watchdog.Find(ProcessOf(keys)) is not { } connection || connection == _connection) return;
         var root = RootOf(keys);
         if (root == Clicks.Answering || root == Shell && IsRightlyInFront(main, connection.Id, isSearching, hasPrompt)) return;
-        if (Grabs.Again(connection, now, ApartFor(root))) End(connection);
+        if (Grabs.Again(connection, now, ApartFor(root), IsTypingHere)) End(connection);
     }
 
     // Without a click only while the main window is in front: with a search or a question open, the typing is meant for that.
@@ -415,7 +422,7 @@ internal static unsafe partial class Keyboard
             {
                 if (wasRetried) Retried++;
                 // Before anything below asks a connection to take it.
-                if (had is not null && Owner() != had.Id) Grabs.Moved(had);
+                if (had is not null && Owner() != had.Id) Grabs.Moved(had, Environment.TickCount64);
                 var wasStuck = _isStuck;
                 _isStuck = moved == Moved.Kept;
                 if (!_isStuck)

@@ -323,6 +323,33 @@ internal static partial class LiveTest
             await HoldsOn("cling-hidden", "a window of its own that cannot be seen", 2000, 8000);
             window.Close(grabber);
 
+            // With the search or the accounts open what is typed is meant for those. A prompt that comes up once is left alone
+            // there, and one that takes the keyboard back is ended at the second time.
+            foreach (var place in new[] { "the search", "the accounts" })
+            {
+                grabber = await Greedy(isBehind: true);
+                if (place == "the search") window.Find("zzzz");
+                else _ = window.ShowAccounts();
+                await Task.Delay(700);
+                var isOpen = window.SearchBox.IsVisible || window.HasOtherWindow;
+                var takenBack = Keyboard.TakenBack;
+                grabber.Send(new SessionCommand("prompt"));
+                await Until(5, () => Keyboard.TakenBack > takenBack, "", required: false);
+                await Task.Delay(2000);
+                var (isSeen, isWithout) = (Keyboard.TakenBack > takenBack, Keyboard.Owner() == Environment.ProcessId);
+                Console.WriteLine($"fact a prompt that comes up with {place} open ({(isOpen ? "open" : "NOT open")}): {(isSeen ? "it took the keyboard" : "it never took the keyboard")}, after 2 s the keyboard is {(isWithout ? "with the program" : "NOT with the program")}, {grabber.State}, counted {Keyboard.GrabsOf(grabber.ProcessId)}");
+                Require(isOpen && isWithout && grabber.State != TabState.Ended, $"A prompt that comes up with {place} open is not left alone without the keyboard.");
+                var last = grabber.TestPrompt is { Kind: "prompt shown", Text: { } text } ? (nint)long.Parse(text) : 0;
+                grabber.Send(new SessionCommand("close-prompt"));
+                await Until(5, () => last != 0 && !Native.IsShown(last), "The made-up prompt does not close.");
+                await Task.Delay(500);
+                await HoldsOn("cling-prompt", $"a prompt nobody clicked and {place} open", 200, 3000);
+                if (place == "the search") window.SearchBox.Hide();
+                else window.OwnedWindows.OfType<AccountsWindow>().Single().Close();
+                await Task.Delay(300);
+                window.Close(grabber);
+            }
+
             // No window of it has the keyboard at two looks running, so only the process can be counted.
             grabber = await Greedy(isBehind: true);
             await HoldsOn("cling-prompts", "two prompts that hand it to each other", 9000, 30_000);

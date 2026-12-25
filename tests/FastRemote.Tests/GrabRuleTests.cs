@@ -184,6 +184,72 @@ public sealed class GrabRuleTests
         Assert.InRange(_rule.Highest, 1, Most - 1);
     }
 
+    // A look every 30 ms while the person types in the program. At each, whether "a" has the keyboard, and whether it has it
+    // again at once after it was taken from it. Says when it was ended.
+    private int? TypesHere(Func<int, bool> has, Func<int, bool> atOnce, int until = Span, bool isTyping = true, int apart = GrabRule<string>.ApartOfAPrompt)
+    {
+        var isWithIt = false;
+        for (var now = 0; now < until; now += 30)
+        {
+            isWithIt |= has(now);
+            if (isWithIt && _rule.Again("a", now, apart, isTyping)) return now;
+            _rule.NowWith(isWithIt ? "a" : null);
+            if (!isWithIt) continue;
+            if (_rule.Took("a", now)) return now;
+            if (_rule.Move("a", () => true, () => atOnce(now) ? "a" : null, now, apart, isTyping)) return now;
+            isWithIt = atOnce(now);
+        }
+        return null;
+    }
+
+    [Fact]
+    public void WhileThePersonTypesHereTheSecondTimeThatItIsUndoneEndsIt()
+    {
+        Assert.InRange(TypesHere(_ => true, _ => true)!.Value, 250, 300);
+        // One that waits for the next look is no better off.
+        Assert.InRange(new GrabRuleTests().TypesHere(_ => true, _ => false)!.Value, 250, 330);
+        // And when nobody types here it has the time that it had.
+        Assert.InRange(new GrabRuleTests().TypesHere(_ => true, _ => true, isTyping: false)!.Value, Most * 1000, Most * 1030);
+    }
+
+    // It takes the keyboard when it comes up, then with its button, and stands there without it from then on.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(30)]
+    [InlineData(240)]
+    public void APromptThatComesUpWhileThePersonTypesHereIsNotEnded(int made)
+    {
+        Assert.Null(TypesHere(now => now <= made, now => now < made));
+        Assert.InRange(_rule.Highest, 1, Most - 1);
+    }
+
+    [Fact]
+    public void OnesThatComeUpOneAfterAnotherWhileThePersonTypesHereAreNotEnded() =>
+        Assert.Null(TypesHere(now => now % 5000 < 30, _ => false));
+
+    [Fact]
+    public void TheAnswerToAPromptStartsTheTimesAgain()
+    {
+        for (var prompt = 0; prompt < 5; prompt++)
+        {
+            var now = prompt * 1000;
+            Assert.False(_rule.Took("a", now));
+            Assert.False(_rule.Move("a", () => true, () => "a", now, 1000, isTyping: true));
+            _rule.NowWith(null);
+            // Clicked, typed into, and gone.
+            _rule.Chosen("a");
+            _rule.Given("a");
+        }
+        Assert.Null(TypesHere(now => now is 6000, _ => false, 9000));
+    }
+
+    [Fact]
+    public void APressThatCameTooSoonIsNotUndoingIt()
+    {
+        _rule.Pressed("a", 0);
+        Assert.Null(TypesHere(now => now < 600, now => now < 600, 5000));
+    }
+
     [Theory]
     [InlineData(GrabRule<string>.ApartOfAWindow)]
     [InlineData(GrabRule<string>.ApartOfAPrompt)]
@@ -236,7 +302,7 @@ public sealed class GrabRuleTests
     {
         const int apart = GrabRule<string>.ApartOfAWindow;
         _rule.Took("a", 1000);
-        _rule.Moved("a");
+        _rule.Moved("a", 1000);
         Assert.False(_rule.Again("a", 1000 + apart - 1, apart));
         Assert.Equal(1, _rule.Highest);
         _rule.Again("a", 1000 + apart, apart);
@@ -251,11 +317,11 @@ public sealed class GrabRuleTests
     [InlineData(true)]
     public void OneThatWasGivenItOrClickedHasItRightly(bool isClicked)
     {
-        _rule.Moved("a");
+        _rule.Moved("a", 0);
         if (isClicked)
         {
             _rule.Took("a", 0);
-            _rule.Moved("a");
+            _rule.Moved("a", 0);
             _rule.Chosen("a");
         }
         else _rule.Given("a");

@@ -27,8 +27,19 @@ namespace FastRemote.Core;
 /// Windows, or a control that asks when it connects or connects again, counts once each, so two or three.
 /// </para>
 /// <para>
+/// While the person types in a place of the program itself, like the search or the management of the accounts, a password can
+/// be what is typed, and none of that is put up with: the second time that taking it back is undone ends it, see
+/// <see cref="Undone"/>. Taking the keyboard is no such time, only having it again right after it was taken away. A prompt
+/// that comes up for a good reason just then takes it once, loses it and stands there without it. While it is being made it
+/// can take it more than once, with its window and then with its button, so what follows within
+/// <see cref="ApartOfAWindow"/> is the same time. Two prompts of one connection can both do that, but the second only comes
+/// after the first was answered with a click, and that starts everything again, see <see cref="Chosen"/>.
+/// </para>
+/// <para>
 /// Not caught:
 /// one with a prompt that is plainly visible has those 10 s, and so has any window that is only seen to hold on;
+/// one that waits for longer than <see cref="Soon"/> each time before it takes it again, while the person types in a place of
+/// the program: that is no different from a prompt that comes up, so it has the times of all others;
 /// one that takes it no more often than <see cref="Most"/> times in <see cref="Span"/>;
 /// one that takes it after a look and gives it back before the next, which no look sees;
 /// of two connections that hand it to each other, one that never has it at a look: only the other is counted, and ended;
@@ -65,6 +76,9 @@ public sealed class GrabRule<T> where T : class
     /// </summary>
     public const int Excused = 1000;
 
+    /// <summary>One that has the keyboard again so soon after it was taken from it has undone that. In milliseconds.</summary>
+    public const int Soon = 250;
+
     private sealed class Grabs
     {
         public readonly Queue<long> Times = [];
@@ -75,6 +89,8 @@ public sealed class GrabRule<T> where T : class
         // How long it was seen to hold on since the last count, and when it was last seen.
         public long Held, SeenAt;
         public long? PressedAt;
+        // When the program last took it from it, and when that was first undone while the person typed in the program.
+        public long? MovedAt, UndoneAt;
     }
 
     private readonly Dictionary<T, Grabs> _all = [];
@@ -107,26 +123,45 @@ public sealed class GrabRule<T> where T : class
     /// <param name="holder">Which connection has the keyboard where it should not, or null.</param>
     /// <param name="now">In milliseconds.</param>
     /// <param name="apart"><see cref="ApartOfAWindow"/> or <see cref="ApartOfAPrompt"/>.</param>
-    public bool Move(T from, Func<bool> move, Func<T?> holder, long now, int apart)
+    /// <param name="isTyping">The person types in a place of the program itself.</param>
+    public bool Move(T from, Func<bool> move, Func<T?> holder, long now, int apart, bool isTyping = false)
     {
         var isTaken = move();
         var isBack = ReferenceEquals(holder(), from);
         // A call that failed, and left the keyboard where it was, says nothing about who holds on.
-        if (isTaken || !isBack) Moved(from);
-        return isBack && Again(from, now, apart);
+        if (isTaken || !isBack) Moved(from, now);
+        return isBack && Again(from, now, apart, isTyping);
     }
 
     /// <summary>The program has taken the keyboard from this one.</summary>
-    public void Moved(T from) => Of(from).IsMoved = true;
+    public void Moved(T from, long now)
+    {
+        var its = Of(from);
+        (its.IsMoved, its.MovedAt) = (true, now);
+    }
 
     /// <summary>
     /// This one has the keyboard, without a right to it. Counts when the program had taken it from it. True when it is to be
     /// ended.
     /// </summary>
-    public bool Again(T who, long now, int apart)
+    public bool Again(T who, long now, int apart, bool isTyping = false)
     {
         var its = Of(who);
-        return its.IsMoved && (!its.IsHolding || now - its.CountedAt >= apart) && Count(its, now);
+        if (!its.IsMoved) return false;
+        var isUndone = isTyping && Undone(its, now);
+        return (!its.IsHolding || now - its.CountedAt >= apart) && Count(its, now) || isUndone;
+    }
+
+    /// <summary>
+    /// It has the keyboard that the program had taken from it. True at the second time in <see cref="Span"/> that this was
+    /// soon after, and not in the same moment as the first. Not after a press on its prompt: that is Windows.
+    /// </summary>
+    private static bool Undone(Grabs its, long now)
+    {
+        if (!(now - its.MovedAt <= Soon) || now - its.PressedAt <= Excused) return false;
+        if (now - its.UndoneAt < Span) return now - its.UndoneAt >= ApartOfAWindow;
+        its.UndoneAt = now;
+        return false;
     }
 
     /// <summary>It was asked to take the keyboard, or has it rightly: that it has it is no answer to an earlier move.</summary>
@@ -163,7 +198,7 @@ public sealed class GrabRule<T> where T : class
     {
         if (!_all.TryGetValue(who, out var its)) return;
         its.Times.Clear();
-        (its.IsMoved, its.Held) = (false, 0);
+        (its.IsMoved, its.Held, its.UndoneAt) = (false, 0, null);
     }
 
     /// <summary>The person pressed on a prompt of it that this does not choose. What Windows does then is no grab.</summary>
