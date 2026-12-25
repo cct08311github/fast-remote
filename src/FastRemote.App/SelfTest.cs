@@ -60,7 +60,7 @@ internal static class SelfTest
         var account = new Account { Id = Guid.NewGuid(), Name = "a", User = "u", Secret = [1, 2, 3] };
         var store = new Store(files, new PlainProtection());
         store.Save(new Inventory { Accounts = [account] });
-        var backup = Path.Combine(files, "hosts.backup.json");
+        var backup = Path.Combine(files, "hosts2.backup.json");
         var old = File.ReadAllBytes(backup);
         var book = new HostBook(new Inventory { Accounts = [account] }, store);
         book.Remove(account);
