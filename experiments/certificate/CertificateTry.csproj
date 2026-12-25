@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Experiment for issue 21: what the control of Windows sends to a server whose certificate is not the recorded one.
+       It is not part of the program and not in the solution. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <ApplicationManifest>../../src/FastRemote.App/app.manifest</ApplicationManifest>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/FastRemote.Rdp/FastRemote.Rdp.csproj" />
+    <ProjectReference Include="../../src/FastRemote.Core/FastRemote.Core.csproj" />
+    <!-- The connection process is driven, seen and clicked as the checks do it. -->
+    <Compile Include="../../tests/FastRemote.WindowsCheck/Session.cs" />
+    <Compile Include="../../tests/FastRemote.WindowsCheck/MainWindow.cs" />
+    <Compile Include="../../tests/FastRemote.WindowsCheck/Screen.cs" />
+    <Compile Include="../../tests/FastRemote.WindowsCheck/AssemblyInfo.cs" />
+  </ItemGroup>
+</Project>
