@@ -135,7 +135,8 @@ public sealed partial record Inventory
             var id = host.Account ?? GroupsOf(host).Select(g => g.Account).FirstOrDefault(a => a is not null);
             return !(id is { } a && accounts.TryGetValue(a, out var account) && account.Protocol == host.Protocol && host.Allowed == Allowance(host, account));
         }
-        return Hosts.Any(Stale) ? this with { Hosts = [.. Hosts.Select(h => Stale(h) ? h with { Allowed = null } : h)] } : this;
+        var next = Hosts.Any(Stale) ? this with { Hosts = [.. Hosts.Select(h => Stale(h) ? h with { Allowed = null } : h)] } : this;
+        return next.WithoutOrphanCertificates();
     }
 
     // Looked up once for each list of groups, which never changes after it is made.
@@ -166,17 +167,17 @@ public sealed partial record Inventory
 
     public ServerState StateOf(KnownServer server)
     {
-        var there = Servers.Where(s => s.IsAt(server.Host, server.Port)).ToArray();
+        var there = Servers.Where(s => IsCertificate(s) == IsCertificate(server) && s.IsAt(server.Host, server.Port)).ToArray();
         return there.Length == 0 ? ServerState.New : there.All(s => s.Kind == server.Kind && s.Fingerprint == server.Fingerprint) ? ServerState.Known : ServerState.Changed;
     }
 
     /// <summary>Adds an accepted server. One that is listed already, or that has another identity there, changes nothing.</summary>
     public Inventory WithServer(KnownServer server) => StateOf(server) == ServerState.New ? this with { Servers = [.. Servers, server] } : this;
 
-    public Inventory WithoutServers(string host, int port) => this with { Servers = [.. Servers.Where(s => !s.IsAt(host, port))] };
+    public Inventory WithoutServers(string host, int port) => this with { Servers = [.. Servers.Where(s => IsCertificate(s) || !s.IsAt(host, port))] };
 
     /// <summary>The list has two identities for this address, and only the person can tell which is right.</summary>
-    public bool HasTwoServers(string host, int port) => Servers.Where(s => s.IsAt(host, port)).Select(s => (s.Kind, s.Fingerprint)).Distinct().Count() > 1;
+    public bool HasTwoServers(string host, int port) => Servers.Where(s => !IsCertificate(s) && s.IsAt(host, port)).Select(s => (s.Kind, s.Fingerprint)).Distinct().Count() > 1;
 
     /// <summary>One server that is listed twice becomes one. Two different identities both stay.</summary>
     public Inventory WithoutRepeatedServers()

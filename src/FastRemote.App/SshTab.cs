@@ -144,7 +144,7 @@ internal sealed class SshTab : Tab
                     Host = Host.Address, Port = Host.RealPort, User = user!, Password = password is { Length: > 0 } ? password : null, KeyFile = Host.KeyFile, KeyPassphrase = passphrase,
                     Columns = columns, Rows = rows,
                 };
-                var keys = new HostKeys(Book.Now.Servers.Select(s => new HostKey(s.Host, s.Port, s.Kind, s.Fingerprint)));
+                var keys = new HostKeys(Book.Now.Servers.Where(s => s.Kind != CertificateRule.Kind).Select(s => new HostKey(s.Host, s.Port, s.Kind, s.Fingerprint)));
                 HostKey? shown = null;
                 try
                 {
