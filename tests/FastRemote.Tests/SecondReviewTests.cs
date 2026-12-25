@@ -191,31 +191,14 @@ public sealed class SecondReviewTests : IDisposable
     }
 
     // N2
-    private static Import.Result Result(int added = 0, int known = 0, int unreadable = 0, ImportProblem problem = ImportProblem.None, int over = 0) =>
-        new(new Inventory(), added, known, unreadable, problem, over);
-
     [Fact]
-    public void SuccessIsOnlyToldWhenTheListWasSaved()
-    {
-        Assert.Equal("匯入了 3 台主機", Import.Report([("a.csv", Result(3))], saved: true).Title);
-        var (title, text) = Import.Report([("a.csv", Result(3))], saved: false);
-        Assert.Equal("沒有匯入任何主機", title);
-        Assert.Contains("沒有儲存", text);
-    }
-
-    [Fact]
-    public void EveryProblemAndTheFullListHaveTheirOwnWords()
+    public void EveryProblemOfAFileHasItsOwnWords()
     {
         var texts = Enum.GetValues<ImportProblem>().Where(p => p != ImportProblem.None)
-            .Select(p => Import.Report([("x.rdg", Result(unreadable: 1, problem: p))], true)).ToArray();
-        Assert.All(texts, t => Assert.Equal("沒有匯入任何主機", t.Title));
-        Assert.All(texts, t => Assert.Contains("「x.rdg」沒有匯入：", t.Text));
-        Assert.All(texts, t => Assert.DoesNotContain("讀不出位址", t.Text));
-        Assert.All(texts, t => Assert.DoesNotContain("原因不明", t.Text));
-        Assert.Equal(texts.Length, texts.Select(t => t.Text).Distinct().Count());
-        var full = Import.Report([("a.csv", Result(1, over: 7))], true).Text;
-        Assert.Contains("另外 7 台沒有匯入", full);
-        Assert.DoesNotContain("讀不出", full);
+            .Select(p => Import.WhyRefused([("x.rdg", new Import.Result(new Inventory(), 0, 0, 1, p))])).ToArray();
+        Assert.All(texts, t => Assert.StartsWith("「x.rdg」沒有讀入：", t));
+        Assert.All(texts, t => Assert.DoesNotContain("原因不明", t));
+        Assert.Equal(texts.Length, texts.Distinct().Count());
     }
 
     // N4. The question about a saved password names the protocol, the address and the port.

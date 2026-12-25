@@ -19,8 +19,6 @@ internal sealed class ManyWindow : SmallWindow
 {
     public enum From { Paste, Pattern, File }
 
-    private const int LargestFile = 20 * 1024 * 1024;
-
     private sealed class Row(PreviewLine line)
     {
         public PreviewLine Line { get; } = line;
@@ -42,6 +40,10 @@ internal sealed class ManyWindow : SmallWindow
     private From _from;
     private Preview _preview, _fromFile;
     private Row[] _rows = [];
+    // A newer preview is on its way, so what is on the screen is not to be added.
+    private bool _pending, _reading;
+
+    private sealed class TooLarge(string why) : Exception(why);
     // One at a time: a new one ends the one before, and closing the window ends the last.
     private CancellationTokenSource? _work;
 
@@ -105,8 +107,8 @@ internal sealed class ManyWindow : SmallWindow
         var body = Look.Column(10,
             Look.Text("加入多台主機", size: 16, weight: FontWeight.SemiBold),
             Look.Row(16, modes), new Panel { Height = 128, Children = { paste, pattern, file } }, new Panel { Height = 52, Children = { options } },
-            Columns(new Control(), Head("名稱"), Head("位址"), Head("方式"), Head("群組"), Head("說明")), _list, _sum, _note);
-        Fill("加入多台主機", 780, body, Look.Button("取消", Close), _add);
+            Columns(new Control(), Head("名稱"), Head("位址"), Head("方式"), Head("群組"), Head("帳號"), Head("說明")), _list, _sum, _note);
+        Fill("加入多台主機", 900, body, Look.Button("取消", Close), _add);
         Opened += (_, _) =>
         {
             // On a low screen the list gives way, so that the buttons stay on the screen.
@@ -121,7 +123,7 @@ internal sealed class ManyWindow : SmallWindow
 
     private static Grid Columns(params Control[] cells)
     {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("30,2*,2*,44,2*,2.2*"), ColumnSpacing = 8, Margin = new Thickness(8, 0, 20, 0) };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("30,2*,2*,40,1.6*,2*,2*"), ColumnSpacing = 8, Margin = new Thickness(8, 0, 20, 0) };
         for (var i = 0; i < cells.Length; i++)
         {
             Grid.SetColumn(cells[i], i);
@@ -150,7 +152,8 @@ internal sealed class ManyWindow : SmallWindow
             ToolTip.SetTip(block, text.Length > 0 ? new TextBlock { Text = text } : null);
             return block;
         }
-        var grid = Columns(box, Cell(line.Name), Cell(address), Cell(usable ? Look.Name(line.Protocol) : ""), Cell(_preview.NewGroup ? Inside(line.Group) : line.Group), Cell(why, Look.Danger));
+        var grid = Columns(box, Cell(line.Name), Cell(address), Cell(usable ? Look.Name(line.Protocol) : ""), Cell(_preview.NewGroup ? Inside(line.Group) : line.Group),
+            Cell(line.UserFromGroup ? $"{line.User}（群組的）" : line.User), Cell(why, Look.Danger));
         (grid.Margin, grid.Height) = (new Thickness(8, 0), 28);
         return grid;
     }
@@ -170,12 +173,13 @@ internal sealed class ManyWindow : SmallWindow
     {
         var chosen = _rows.Count(r => r.Chosen);
         _sum.Text = $"將加入 {chosen} 台，略過 {_rows.Length - chosen} 台";
-        _add.IsEnabled = chosen > 0;
+        _add.IsEnabled = !_pending && chosen > 0;
     }
 
     private void Put(Preview preview, string? problem = null)
     {
         _preview = preview;
+        _pending = false;
         // What is left out comes first, so that the reasons are seen without looking for them.
         _rows = [.. preview.Lines.OrderBy(l => l.State == LineState.New).Select(l => new Row(l))];
         _list.ItemsSource = _rows;
@@ -194,8 +198,11 @@ internal sealed class ManyWindow : SmallWindow
     {
         _work?.Cancel();
         var cancel = (_work = new CancellationTokenSource()).Token;
+        _pending = true;
         _add.IsEnabled = false;
         _stop.IsVisible = false;
+        // A reading that this ends does not come back to say so.
+        if (_reading) (_reading, _file.Text) = (false, "已取消讀取。");
         var now = _main.Book.Now;
         var into = _groups[Math.Max(0, _group.SelectedIndex)].Value;
         var protocol = Protocols[Math.Max(0, _protocol.SelectedIndex)].Value;
@@ -239,12 +246,18 @@ internal sealed class ManyWindow : SmallWindow
         var now = _main.Book.Now;
         _fromFile = Preview.Empty(now);
         Put(_fromFile);
-        (_file.Text, _stop.IsVisible) = ("讀取中…", true);
+        if (Import.TooMuch(files.Count, 0, 0) is { } many)
+        {
+            (_reading, _file.Text, _stop.IsVisible) = (false, many, false);
+            return;
+        }
+        (_reading, _file.Text, _stop.IsVisible) = (true, "讀取中…", true);
         try
         {
             var preview = await Task.Run(async () =>
             {
                 var contents = new List<(string Name, byte[] Bytes)>();
+                var together = 0L;
                 foreach (var (name, open) in files)
                 {
                     await using var stream = await open();
@@ -252,7 +265,8 @@ internal sealed class ManyWindow : SmallWindow
                     var part = new byte[81920];
                     while (await stream.ReadAsync(part, cancel) is > 0 and var count)
                     {
-                        if (bytes.Length + count > LargestFile) throw new InvalidDataException();
+                        if (Import.TooMuch(files.Count, bytes.Length + count, together + count) is { } why) throw new TooLarge(why);
+                        together += count;
                         bytes.Write(part, 0, count);
                     }
                     contents.Add((name, bytes.ToArray()));
@@ -260,28 +274,33 @@ internal sealed class ManyWindow : SmallWindow
                 return Import.Files(now, contents, cancel: cancel);
             }, cancel);
             if (cancel.IsCancellationRequested) return;
-            (_fromFile, _file.Text, _stop.IsVisible) = (preview, $"已讀入 {files.Count} 個檔案。", false);
+            (_reading, _fromFile, _file.Text, _stop.IsVisible) = (false, preview, $"已讀入 {files.Count} 個檔案。", false);
             Put(preview);
         }
         catch (OperationCanceledException)
         {
             // Ended by a newer look, which has set the window itself, or by the person.
-            if (_work?.Token == cancel) (_file.Text, _stop.IsVisible) = ("已取消讀取。", false);
+            if (_work?.Token == cancel) (_reading, _file.Text, _stop.IsVisible) = (false, "已取消讀取。", false);
         }
         // The message of the system can have the path in it, so it is not shown.
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or TooLarge)
         {
-            (_file.Text, _stop.IsVisible) = (problem is InvalidDataException ? "檔案太大。" : "無法讀取這個檔案。", false);
+            if (_work?.Token == cancel) (_reading, _file.Text, _stop.IsVisible) = (false, problem is TooLarge ? problem.Message : "無法讀取這個檔案。", false);
         }
     }
 
     private async Task Add()
     {
+        if (_pending) return;
         var chosen = _rows.Where(r => r.Chosen).Select(r => r.Line.Id).ToHashSet();
         var preview = _preview;
         Saved? saved = null;
         if (!Try(() => _main.Book.Change(now => (saved = Import.Save(now, preview, chosen)).Inventory))) return;
-        if (saved!.GroupGone) { Say("選的群組已經不在清單中。請重新開啟這個視窗。"); return; }
+        if (saved!.Problem != SaveProblem.None)
+        {
+            Say(saved.Problem == SaveProblem.GroupGone ? "選的群組已經不在清單中。請重新開啟這個視窗。" : "清單裡的群組會超過上限，沒有加入任何主機。請先整理群組，或取消一部分主機。");
+            return;
+        }
         _add.IsEnabled = false;
         if (_main.Book.Problem is not null && saved.Added > 0) await Ask.Tell(this, "沒有加入任何主機", "主機清單沒有儲存，這次加入的主機沒有保留下來。");
         else if (saved.Already > 0) await Ask.Tell(this, $"加入了 {saved.Added} 台主機", $"另外 {saved.Already} 台剛才已經在清單中，或清單已滿，沒有加入。");

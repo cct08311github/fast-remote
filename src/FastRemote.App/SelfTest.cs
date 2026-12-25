@@ -321,6 +321,18 @@ internal static class SelfTest
         list.SelectedIndex = 2;
         list.ContainerFromIndex(2)!.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Space });
         require(Says(many, "將加入 17 台，略過 3 台"), "Space does not leave a line out.");
+        // While a newer preview is on its way, a row of the old one does not offer the button again.
+        var pasted = Named<TextBox>(many, "貼上清單");
+        var text = pasted.Text;
+        pasted.Text = text + "再一台\t198.51.100.30\n";
+        // The box says that its text changed only after this.
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+        list.ContainerFromIndex(2)!.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Space });
+        require(!Labelled(many, "加入").IsEnabled, "A line that is toggled offers to add from a preview that is out of date.");
+        pasted.Text = text;
+        await settle(600);
+        list.SelectedIndex = 2;
+        list.ContainerFromIndex(2)!.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Space });
         Press(Labelled(many, "加入"));
         await settle(200);
         var added = window.Book.Now.Hosts.Where(h => before.Hosts.All(o => o.Id != h.Id)).ToList();
@@ -359,6 +371,16 @@ internal static class SelfTest
         await settle(100);
         Press(Labelled(many, "取消讀取"));
         require(await Task.WhenAny(reading, Task.Delay(2000)) == reading && Says(many, "已取消讀取"), "Reading a file cannot be ended.");
+        reading = many.Read([("大.rdg", () => Task.FromResult<Stream>(new Endless()))]);
+        await settle(100);
+        Named<RadioButton>(many, "名稱規則").IsChecked = true;
+        await settle(100);
+        Named<RadioButton>(many, "選擇檔案").IsChecked = true;
+        await settle(100);
+        require(await Task.WhenAny(reading, Task.Delay(2000)) == reading && Says(many, "已取消讀取") && !Says(many, "讀取中"), "Changing the way while reading leaves it as if it were still reading.");
+        await many.Read([.. Enumerable.Range(0, Import.MostFiles + 1).Select(i => ($"{i}.rdg", (Func<Task<Stream>>)(() => Task.FromResult<Stream>(new Endless()))))]);
+        await settle(100);
+        require(Says(many, "一次最多選"), "Too many files are not refused in plain words.");
         reading = many.Read([("大.rdg", () => Task.FromResult<Stream>(new Endless()))]);
         await settle(100);
         many.Close();

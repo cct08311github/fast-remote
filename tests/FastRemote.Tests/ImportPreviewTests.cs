@@ -113,6 +113,36 @@ public sealed class ImportPreviewTests
     }
 
     [Fact]
+    public void Each_new_line_says_the_account_and_where_it_comes_from()
+    {
+        var lines = Import.Pasted(List, "名稱\t位址\t帳號\nown\t192.0.2.2\tCORP\\root\ngroup\t192.0.2.3\t\nssh\t192.0.2.4\t", Protocol.Rdp, Servers).Lines;
+        Assert.Equal(("CORP\\root", false), (lines[0].User, lines[0].UserFromGroup));
+        Assert.Equal(("ops", true), (lines[1].User, lines[1].UserFromGroup));
+        // The account of the group is for RDP only.
+        var ssh = Import.Pasted(List, "192.0.2.9", Protocol.Ssh, Servers).Lines.Single();
+        Assert.Equal(("", false), (ssh.User, ssh.UserFromGroup));
+    }
+
+    [Fact]
+    public void Too_many_groups_is_not_said_as_a_group_that_is_gone()
+    {
+        var full = new Inventory { Groups = [.. Enumerable.Range(0, Import.MostGroupsInAll).Select(i => new Group { Id = Guid.NewGuid(), Name = $"g{i}" })] };
+        var preview = Import.Pasted(new Inventory(), "名稱\t位址\t群組\nweb\t192.0.2.2\ta", Protocol.Rdp, null);
+        var saved = Import.Save(full, preview, All(preview));
+        Assert.Equal(SaveProblem.TooManyGroups, saved.Problem);
+        Assert.Same(full, saved.Inventory);
+    }
+
+    [Fact]
+    public void The_chosen_files_have_limits()
+    {
+        Assert.Null(Import.TooMuch(Import.MostFiles, Import.LargestFile, Import.LargestFiles));
+        string?[] why = [Import.TooMuch(Import.MostFiles + 1, 1, 1), Import.TooMuch(1, Import.LargestFile + 1, 1), Import.TooMuch(3, 1, Import.LargestFiles + 1)];
+        Assert.All(why, w => Assert.NotNull(w));
+        Assert.Equal(3, why.Distinct().Count());
+    }
+
+    [Fact]
     public void A_list_that_has_changed_is_looked_through_again_when_saving()
     {
         var before = List;
@@ -130,7 +160,7 @@ public sealed class ImportPreviewTests
         Assert.Null(saved.Inventory.Accounts.Single(a => a.Id == added.Account).Secret);
 
         var gone = Import.Save(before with { Groups = [], Hosts = [] }, preview, All(preview));
-        Assert.True(gone.GroupGone);
+        Assert.Equal(SaveProblem.GroupGone, gone.Problem);
         Assert.Empty(gone.Inventory.Hosts);
     }
 }

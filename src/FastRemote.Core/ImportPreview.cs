@@ -6,7 +6,13 @@ namespace FastRemote.Core;
 public enum LineState { New, InList, Twice, Unusable, Full }
 
 /// <summary>One line of what would be added. <paramref name="Group"/> is the path of the group the host would be in.</summary>
-public sealed record PreviewLine(Guid Id, string Name, string Address, int Port, Protocol Protocol, string Group, LineState State);
+public sealed record PreviewLine(Guid Id, string Name, string Address, int Port, Protocol Protocol, string Group, LineState State)
+{
+    /// <summary>The user name the host would sign in with; empty when it is asked for when connecting.</summary>
+    public string User { get; init; } = "";
+    /// <summary>That account is the one of the group, not one that came with the line.</summary>
+    public bool UserFromGroup { get; init; }
+}
 
 /// <summary>
 /// Many hosts before they are added. <paramref name="After"/> is the list as it would be with all the new ones;
@@ -22,7 +28,10 @@ public sealed record Preview(Inventory Before, Inventory After, IReadOnlyList<Pr
     public static Preview Empty(Inventory of) => new(of, of, []);
 }
 
-public sealed record Saved(Inventory Inventory, int Added, int Already, bool GroupGone = false);
+/// <summary>Why nothing at all was added.</summary>
+public enum SaveProblem { None, GroupGone, TooManyGroups }
+
+public sealed record Saved(Inventory Inventory, int Added, int Already, SaveProblem Problem = SaveProblem.None);
 
 public static partial class Import
 {
@@ -102,7 +111,14 @@ public static partial class Import
                 paths[group] = path = string.Join(" / ", after.GroupsOf(new Host { Id = Guid.Empty, Name = "", Address = "", Group = group }).Select(g => g.Name).Reverse());
             return path;
         }
-        return new Preview(before, after, [.. lines.Select(l => l.State == LineState.New && hosts.TryGetValue(l.Id, out var host) ? l with { Group = Path(host.Group) } : l)]);
+        PreviewLine Complete(PreviewLine line)
+        {
+            if (line.State != LineState.New || !hosts.TryGetValue(line.Id, out var host)) return line;
+            var account = after.AccountOf(host);
+            var user = account is null ? "" : account.Domain.Length > 0 ? $"{account.Domain}\\{account.User}" : account.User;
+            return line with { Group = Path(host.Group), User = user, UserFromGroup = account is not null && host.Account is null };
+        }
+        return new Preview(before, after, [.. lines.Select(Complete)]);
     }
 
     /// <summary>
@@ -131,7 +147,7 @@ public static partial class Import
             var missing = new Stack<Group>();
             for (var id = host.Group; id is { } one && !here.Contains(one); )
             {
-                if (before.Contains(one) || !after.TryGetValue(one, out var group) || missing.Count > MostGroups + 1) return new Saved(now, 0, 0, GroupGone: true);
+                if (before.Contains(one) || !after.TryGetValue(one, out var group) || missing.Count > MostGroups + 1) return new Saved(now, 0, 0, SaveProblem.GroupGone);
                 missing.Push(group);
                 id = group.Parent;
             }
@@ -143,7 +159,7 @@ public static partial class Import
             hosts.Add(host with { Account = AccountFor(host.Account), Allowed = null });
             added++;
         }
-        if (groups.Count > MostGroupsInAll) return new Saved(now, 0, 0, GroupGone: true);
+        if (groups.Count > MostGroupsInAll) return new Saved(now, 0, 0, SaveProblem.TooManyGroups);
         return added == 0 ? new Saved(now, 0, already) : new Saved(now with { Hosts = hosts, Groups = groups, Accounts = accounts }, added, already);
 
         // Only an account without a password is shared with what is there.
