@@ -116,16 +116,16 @@ public sealed class BulkTests
     }
 
     [Fact]
-    public void TakingBackPutsTheWholeListBack()
+    public void TakingBackKeepsWhatWasChangedOrMadeSince()
     {
         var all = Two();
         var changed = all.ChangeMany(FirstTwo(all), new() { Group = new(Lab), AddTags = ["moved"] });
         var undo = new Undo();
         undo.Remember(all, changed);
-        // After it: a new host and an edit of one of the two, which go back with the change.
+        // After it: a new host and an edit of one of the two, which stay.
         var later = changed with { Hosts = [changed.Hosts[0], changed.Hosts[1] with { Note = "edited since" }, changed.Hosts[2], Sample.Host("newer", "n.test")] };
         var back = undo.Back(later);
-        Assert.Equal(all.Hosts.Select(h => h with { Allowed = null }), back.Hosts.Select(h => h with { Allowed = null }));
+        Assert.Equal([.. all.Hosts.Select(h => h with { Allowed = null, Note = h.Id == all.Hosts[1].Id ? "edited since" : h.Note }), later.Hosts[3]], back.Hosts.Select(h => h with { Allowed = null }));
         Assert.Equal(all.Groups, back.Groups);
     }
 

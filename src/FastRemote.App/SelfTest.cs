@@ -390,6 +390,9 @@ internal static class SelfTest
     }
 
     /// <summary>Several hosts chosen in the side list, with a list of 1000.</summary>
+    private static void Press(Window window, string title) => window.GetVisualDescendants().OfType<Button>()
+        .First(b => b.Content as string == title || (b.Content as TextBlock)?.Text == title).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+
     private static async Task<string> Several(MainWindow window, Action<bool, string> require, Action<Window, string> save, Func<int, Task> settle)
     {
         var before = window.Book.Now;
@@ -449,6 +452,9 @@ internal static class SelfTest
             await settle(100);
             require(sidebar.Chosen.Order().SequenceEqual(carried.Order()) && Says($"搬移 {carried.Length} 台（Esc 取消）"), $"While {carried.Length} are dragged, {sidebar.Chosen.Count} are shown.");
             if (picture is not null) save(window, picture);
+            window.Book.Change(n => n with { Groups = [.. n.Groups] });
+            await settle(100);
+            require(Says($"搬移 {carried.Length} 台（Esc 取消）"), "A change of the list takes away what is dragged.");
             if (giveUp) list.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
             list.RaiseEvent(new PointerReleasedEventArgs(list, pointer, window, goal, 0, let, KeyModifiers.None, MouseButton.Left));
             await settle(100);
@@ -507,6 +513,25 @@ internal static class SelfTest
         await settle(300);
         save(editor, "rule");
         editor.Close();
+        // Made and removed through the editor itself.
+        var making = new RuleWindow(window, null);
+        _ = making.ShowDialog(window);
+        await settle(300);
+        making.GetVisualDescendants().OfType<TextBox>().First().Text = "新的規則";
+        Press(making, "儲存");
+        await settle(200);
+        var made = window.Book.Now.SmartGroups.SingleOrDefault(s => s.Name == "新的規則");
+        require(made is not null, "The rule editor does not save.");
+        var removing = new RuleWindow(window, made);
+        _ = removing.ShowDialog(window);
+        await settle(300);
+        Press(removing, "刪除");
+        await settle(800);
+        var sure = removing.OwnedWindows.OfType<Ask>().Single();
+        require(window.Book.Now.SmartGroups.Any(s => s.Id == made!.Id), "A rule group goes before the answer.");
+        Press(sure, "刪除");
+        await settle(300);
+        require(window.Book.Now.SmartGroups.All(s => s.Id != made!.Id), "A rule group is not removed after a yes.");
         // Ctrl+Z on the list asks, naming the step; the step itself is tried without the question.
         var from = window.Book.Now.Hosts.Single(h => h.Id == tagged.Id).Group;
         var other = window.Book.Now.Groups.First(g => g.Id != from).Id;

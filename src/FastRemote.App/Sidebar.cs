@@ -41,7 +41,7 @@ internal sealed class Sidebar : Border
     private Border? _marked;
     // The rows that were chosen before the press, and what the hint said, to be put back when a drag is given up.
     private HashSet<(Guid, Guid)> _was = [];
-    private string? _said;
+    private string? _said, _carrying;
     private Border _bottom = null!;
     private Control _buttons = null!;
     private readonly TextBlock _top = Look.Text("放到這裡：移到最上層", Look.Quiet);
@@ -164,7 +164,10 @@ internal sealed class Sidebar : Border
     private void Fill()
     {
         var now = _window.Book.Now;
-        _hint.Text = now.Hosts.Count == 0 ? "搜尋主機" : $"搜尋 {now.Hosts.Count} 台主機";
+        var count = now.Hosts.Count == 0 ? "搜尋主機" : $"搜尋 {now.Hosts.Count} 台主機";
+        // While something is dragged the hint says what; a change of the list does not take that away.
+        if (_dragging) (_said, _hint.Text) = (count, _carrying);
+        else _hint.Text = count;
         var lines = new List<Line>();
         Section(Favorites, "常用", now.Hosts.Where(h => h.Favorite).ToArray());
         // These three start shut, so that the groups stay where they are when something is added to one of them.
@@ -299,7 +302,7 @@ internal sealed class Sidebar : Border
     {
         Choose(l => l.Host is { } h ? hosts.Contains(h.Id) : l.Group is { } g && g.Id == group);
         _said = _hint.Text;
-        _hint.Text = group is null ? $"搬移 {hosts.Count} 台（Esc 取消）" : "搬移群組（Esc 取消）";
+        _hint.Text = _carrying = group is null ? $"搬移 {hosts.Count} 台（Esc 取消）" : "搬移群組（Esc 取消）";
         _bottom.Child = _top;
     }
 

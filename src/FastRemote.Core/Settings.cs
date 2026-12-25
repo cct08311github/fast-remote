@@ -87,9 +87,11 @@ public sealed record HostOptions
         _values[(int)option] = value;
     }
 
-    private HostOptions With(Func<Option, object?> value)
+    private HostOptions With(Func<Option, object?> value) => Of(value);
+
+    internal static HostOptions Of(Func<Option, object?> value)
     {
-        var values = new object?[_values.Length];
+        var values = new object?[Enum.GetValues<Option>().Length];
         foreach (var option in Enum.GetValues<Option>()) values[(int)option] = value(option);
         return new HostOptions { _values = values };
     }

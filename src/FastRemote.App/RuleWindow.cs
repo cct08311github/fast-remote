@@ -32,8 +32,9 @@ internal sealed class RuleWindow : SmallWindow
             if (Try(() => main.Book.Change(i => i with { SmartGroups = rule is null || i.SmartGroups.All(s => s.Id != next.Id) ? [.. i.SmartGroups, next] : [.. i.SmartGroups.Select(s => s.Id == next.Id ? next : s)] }))) Close();
         }, "primary");
         good.IsDefault = true;
-        var remove = Look.Button("刪除", () =>
+        var remove = Look.Button("刪除", async () =>
         {
+            if (!await Ask.Show(this, $"刪除規則群組「{rule!.Name}」？", "主機不會刪除。", "刪除", danger: true)) return;
             if (Try(() => main.Book.Step($"刪除規則群組「{rule!.Name}」", i => i with { SmartGroups = [.. i.SmartGroups.Where(s => s.Id != rule.Id)] }))) Close();
         });
         var cancel = Look.Button("取消", Close);

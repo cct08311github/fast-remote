@@ -16,14 +16,15 @@ internal static class ListCommands
     {
         if (main.Book.Undo.Last is not { } step) return;
         var now = main.Book.Now;
-        var (list, held) = main.Book.TakenBack();
-        var hosts = now.Hosts.Count(h => list.Hosts.All(o => o.Id != h.Id));
-        var groups = now.Groups.Count(g => list.Groups.All(o => o.Id != g.Id));
-        var text = "清單回到這一步之前的樣子；之後對主機、群組和規則群組做的其他修改也會一起回去。";
-        if (hosts > 0 || groups > 0) text += $"\n之後新增的 {hosts} 台主機、{groups} 個群組會一起移除。";
-        if (held > 0) text += $"\n有 {held} 個主機或群組的分享在那之後變動過，無法確定原本的設定，多出來的分享會維持關閉。";
-        text += "\n密碼和連線的確認不會回來。";
-        if (!await Ask.Show(main, $"復原「{step.Name}」？", text, "復原", danger: hosts > 0 || groups > 0)) return;
+        var (_, held, lost) = main.Book.TakenBack();
+        var text = $"只把「{step.Name}」改過的地方改回去。";
+        if (lost.ChangedSince > 0) text += $"\n有 {lost.ChangedSince} 項在那之後又改過，改過的地方保留現在的樣子。";
+        if (lost.GoneSince > 0) text += $"\n有 {lost.GoneSince} 項在那之後已經刪除，不會回來。";
+        if (lost.ToTop > 0) text += $"\n有 {lost.ToTop} 項回不到原本的群組。";
+        if (lost.NoAccount > 0) text += $"\n有 {lost.NoAccount} 項原本的帳號已經刪除。";
+        if (lost.Unapproved > 0) text += $"\n有 {lost.Unapproved} 台主機的連線確認不會回來。";
+        if (held > 0) text += $"\n有 {held} 個主機或群組多出來的分享會維持關閉。";
+        if (!await Ask.Show(main, $"復原「{step.Name}」？", text, "復原")) return;
         if (!ReferenceEquals(now, main.Book.Now)) { await Ask.Tell(main, "沒有復原", "清單剛才有變更。請再按一次復原。"); return; }
         await main.Change(main.Book.TakeBack);
     }

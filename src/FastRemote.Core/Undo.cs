@@ -1,10 +1,9 @@
 namespace FastRemote.Core;
 
 /// <summary>
-/// Takes back the last deletions and changes of many hosts, by putting back the hosts, groups, smart groups and defaults as
-/// they were before. What was changed since then goes back with them. Passwords, approvals and accepted servers are never
-/// taken from before: those of the present stay, so nothing removed comes back and nothing given since is lost. It lives in
-/// memory only.
+/// Takes back the last deletions and changes of many hosts. Only what the step changed goes back; what has been changed or
+/// made since stays. Passwords, approvals and accepted servers are never taken from before, so nothing removed comes back
+/// and nothing given since is lost. It lives in memory only.
 /// </summary>
 public sealed class Undo
 {
@@ -27,29 +26,14 @@ public sealed class Undo
     }
 
     /// <summary>The inventory as <see cref="Back"/> would leave it; the step stays.</summary>
-    public Inventory Peek(Inventory now)
-    {
-        if (_steps.Count == 0) return now;
-        var before = _steps[^1].Before;
-        var accounts = now.Accounts.Select(a => a.Id).ToHashSet();
-        Guid? Existing(Guid? account) => account is { } a && accounts.Contains(a) ? a : null;
-        var present = now.Hosts.DistinctBy(h => h.Id).ToDictionary(h => h.Id);
-        // What the person allowed for a host belongs to where it leads, and stays only when that is still the same.
-        Host Restored(Host old) => old with
-        {
-            Account = Existing(old.Account),
-            Allowed = present.GetValueOrDefault(old.Id) is { } current && current.Protocol == old.Protocol && current.Address == old.Address && current.Port == old.Port
-                ? current.Allowed : null,
-        };
+    public Inventory Peek(Inventory now) => Peek(now, out _);
 
-        var result = (now with
-        {
-            Hosts = [.. before.Hosts.Select(Restored)],
-            Groups = [.. before.Groups.Select(g => g with { Account = Existing(g.Account) })],
-            SmartGroups = before.SmartGroups,
-            Defaults = before.Defaults,
-        }).WithoutStaleApprovals();
-        return result;
+    public Inventory Peek(Inventory now, out UndoLoss lost)
+    {
+        lost = default;
+        if (_steps.Count == 0) return now;
+        var (before, after, _) = _steps[^1];
+        return UndoMerge.Apply(before, after, now, out lost).WithoutStaleApprovals();
     }
 
     /// <summary>The inventory with the last remembered change taken back.</summary>
