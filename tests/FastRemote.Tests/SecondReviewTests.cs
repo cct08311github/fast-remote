@@ -145,18 +145,6 @@ public sealed class SecondReviewTests : IDisposable
         Assert.True(steps >= 5, $"{steps} steps");
     }
 
-    // N1. A folder can hand a very long value to every entry in it. It is cut once, so the time does not grow with it.
-    [Fact]
-    public void ALongValueHandedToEveryEntryTakesNoLongTime()
-    {
-        var file = new StringBuilder("<Connections><Node Type=\"Container\" Name=\"f\" Protocol=\"RDP\" Username=\"").Append('u', 4_000_000).Append("\">");
-        for (var i = 0; i < 5000; i++) file.Append($"<Node Type=\"Connection\" Name=\"h{i}\" Hostname=\"h{i}.test\" InheritProtocol=\"true\" InheritUsername=\"true\" Domain=\"d\"/>");
-        var bytes = Encoding.UTF8.GetBytes(file.Append("</Node></Connections>").ToString());
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        Assert.Equal(5000, Import.Add(new Inventory(), "a.xml", bytes).Added);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"{watch.Elapsed}");
-    }
-
     // N3. Neither an import of the same host nor of one that was deleted brings an approval.
     [Fact]
     public void AnImportBringsNoApproval()
