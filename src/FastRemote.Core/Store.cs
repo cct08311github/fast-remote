@@ -89,7 +89,7 @@ public sealed partial class Store(string folder, IProtection protection)
         _last = Print(main);
         // Whoever has the lock puts a new file in its place in one step, so one that this program signed is whole. Anything
         // else needs the lock: the file may be about to be written for the first time.
-        if (isBusy) return main is not null && Read(main) is (var own, Trust.Intact) ? (own, Trust.Intact) : throw new IOException(BusyAtStart);
+        if (isBusy) return main is not null && Read(main) is (var own, Trust.Intact) ? (own.WithoutStaleApprovals(), Trust.Intact) : throw new IOException(BusyAtStart);
         if (main is null && !File.Exists(BackupPath)) return (new Inventory(), Trust.Intact);
         // A power cut can leave a broken file behind. The backup is at most one change older. A file that only cannot be read
         // just now, because another program holds it, is an error instead: with the older backup in use, the next change

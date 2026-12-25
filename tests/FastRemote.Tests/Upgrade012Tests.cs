@@ -42,6 +42,17 @@ public sealed class Upgrade012Tests : IDisposable
         else Assert.True(JsonNode.DeepEquals(old, now), $"{at}: {old?.ToJsonString()} became {now?.ToJsonString()}");
     }
 
+    // N3. Also when another program has the lock at the start, and the list is only shown.
+    [Fact]
+    public void AStaleApprovalIsGoneAlsoFromAListThatIsReadWhileAnotherHasTheLock()
+    {
+        Write();
+        var store = Store();
+        store.Wait = _ => { };
+        using var held = new FileStream(At("hosts.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        Assert.Null(store.Load().Inventory.Hosts[1].Allowed);
+    }
+
     [Fact]
     public void NothingIsLostByTheUpgradeAndTheCopyIsAListOf012()
     {
