@@ -13,6 +13,8 @@ public sealed class UpgradeTests : IDisposable
     private Store Store() => new(_folder, new FakeProtection());
     private string At(string name) => Path.Combine(_folder, name);
     private string Head(string name) => Encoding.ASCII.GetString(File.ReadAllBytes(At(name)).AsSpan(0, 13));
+    /// <summary>The second line of a signed file, where the format is said.</summary>
+    private string SecondLine(string name) => File.ReadAllText(At(name)).Split('\n')[1];
 
     private const string Old = """
         {"hosts":[{"id":"00000000-0000-0000-0000-000000000001","name":"a","address":"192.0.2.1","note":"","allowed":"Rdp 9:192.0.2.1 3389 1:u 0: 00000000-0000-0000-0000-000000000002","account":"00000000-0000-0000-0000-000000000002"}],
@@ -192,7 +194,7 @@ public sealed class UpgradeTests : IDisposable
         Store().Save(inventory with { Hosts = [inventory.Hosts[0] with { Note = "new" }] });
         var copy = File.ReadAllBytes(At("hosts.v1.json"));
         TheCopyIsAListOfVersionOne("a");
-        Assert.Equal(("FastRemote 2 ", "FastRemote 2 "), (Head("hosts.json"), Head("hosts.backup.json")));
+        Assert.Equal(("FastRemote 2", "FastRemote 2"), (SecondLine("hosts.json"), SecondLine("hosts.backup.json")));
         Assert.Equal(File.ReadAllBytes(At("hosts.json")), File.ReadAllBytes(At("hosts.backup.json")));
 
         Store().Save(inventory with { Hosts = [] });
@@ -208,11 +210,14 @@ public sealed class UpgradeTests : IDisposable
         Store().Save(Store().Load().Inventory);
         foreach (var name in new[] { "hosts.json", "hosts.backup.json" })
         {
-            // What version 1 does with a first line that it does not know: the whole file is JSON to it, which fails, and
-            // with that for both files it says "cannot be read" and writes nothing.
+            // The rules of version 1 (Store.cs of a1a199c). It calls a file its own when the first line is "FastRemote 1 " and
+            // a signature over all that follows, and a window that has not read that file then refuses to write over it.
             var bytes = File.ReadAllBytes(At(name));
-            Assert.False(bytes.AsSpan().StartsWith("FastRemote 1 "u8));
-            Assert.ThrowsAny<JsonException>(() => JsonDocument.Parse(bytes));
+            var key = new FakeProtection().Open(File.ReadAllBytes(At("file.key")), "FastRemote file key");
+            Assert.Equal("FastRemote 1 " + Convert.ToHexString(HMACSHA256.HashData(key, bytes.AsSpan(78))) + "\n", Encoding.ASCII.GetString(bytes, 0, 78));
+            // It reads the list from there as JSON, which fails; with that for both files it says "cannot be read" and
+            // writes nothing.
+            Assert.ThrowsAny<JsonException>(() => JsonDocument.Parse(bytes.AsMemory(78)));
         }
     }
 
@@ -261,7 +266,57 @@ public sealed class UpgradeTests : IDisposable
         File.WriteAllText(At("hosts.json"), "FastRemote 1 AB");
         Store().Save(Store().Load().Inventory);
         TheCopyIsAListOfVersionOne("a");
-        Assert.Equal("FastRemote 2 ", Head("hosts.backup.json"));
+        Assert.Equal("FastRemote 2", SecondLine("hosts.backup.json"));
+    }
+
+    // The second line says the format. A newer one there is refused like one in the first line.
+    [Theory]
+    [InlineData("hosts.json")]
+    [InlineData("hosts.backup.json")]
+    public void RefusesANewerFormatInTheSecondLine(string name)
+    {
+        Store().Save(Sample.Inventory());
+        Store().Save(Sample.Inventory());
+        Newer(name);
+        var before = Snapshot();
+        Assert.Throws<NewerVersionException>(() => Store().Load());
+        Assert.Throws<NewerVersionException>(() => Store().Save(new Inventory()));
+        Assert.Equal(before, Snapshot());
+    }
+
+    private void Newer(string name) =>
+        File.WriteAllText(At(name), File.ReadAllText(At(name)).Replace("\nFastRemote 2\n", "\nFastRemote 3\n"));
+
+    private (string, string)[] Snapshot() =>
+        [.. Directory.GetFiles(_folder).Order().Select(f => (f, Convert.ToBase64String(File.ReadAllBytes(f))))];
+
+    // Cleaning after a save must not write over, or delete, what a newer version has put there since.
+    [Theory]
+    [InlineData("hosts.backup.json")]
+    [InlineData("hosts.json")]
+    [InlineData("hosts.v1.json")]
+    [InlineData("hosts.broken-20260102-000000000-000.json")]
+    public void CleaningTouchesNothingWhenAFileIsNewer(string name)
+    {
+        var store = Store();
+        var list = Sample.Inventory();
+        store.Save(list);
+        store.Save(list);
+        // Each has a password that the list to clean for does not have, so without the refusal it would go.
+        if (name != "hosts.backup.json" && name != "hosts.json") File.Copy(At("hosts.backup.json"), At(name));
+        Newer(name);
+        var before = Snapshot();
+        // As the program calls it: with the file that it knows, or, for a newer main file, without having read one.
+        var cleaner = name == "hosts.json" ? Store() : store;
+        Assert.Equal(Cleaning.NotLooked, cleaner.Clean(list with { Accounts = [] }));
+        Assert.Equal(before, Snapshot());
+    }
+
+    [Fact]
+    public void TheReasonForANewerListIsToldAsItIs()
+    {
+        Assert.Equal("這份清單是較新版本的 FastRemote 建立的，請改用較新的版本開啟。清單沒有被更改。", FastRemote.Core.Store.WhyNotRead(new NewerVersionException(), "x"));
+        Assert.StartsWith("主機清單無法讀取", FastRemote.Core.Store.WhyNotRead(new IOException(), "x"));
     }
 
     [Theory]

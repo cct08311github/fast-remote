@@ -109,7 +109,7 @@ public sealed class StoreSafetyTests : IDisposable
             Two();
             // A kept file from before, so that forgetting has something to delete.
             File.WriteAllText(At("hosts.broken-20000101-000000000-000.json"), "old");
-            if (file == "broken") File.WriteAllText(At("hosts.json"), "FastRemote 2 AB");
+            if (file == "broken") File.WriteAllText(At("hosts.json"), "FastRemote 1 AB");
             if (file == "changed") ChangeOutside();
             var next = New().Load().Inventory;
             next = next with { Accounts = List("x", !forget).Accounts, Hosts = [next.Hosts.Single() with { Name = "third" }] };
@@ -156,7 +156,7 @@ public sealed class StoreSafetyTests : IDisposable
         Assert.True(New().Save(inventory));
         NowhereIn("AQID");
         // The backup is still the list from before the change, signed, with the address the person had.
-        File.WriteAllText(At("hosts.json"), "FastRemote 2 AB");
+        File.WriteAllText(At("hosts.json"), "FastRemote 1 AB");
         var (backup, again) = New().Load();
         Assert.Equal((Trust.Intact, "first", "192.0.2.1"), (again, backup.Hosts.Single().Name, backup.Hosts.Single().Address));
     }
@@ -329,7 +329,7 @@ public sealed class StoreSafetyTests : IDisposable
         Two();
         var store = New();
         store.Load();
-        if (how == "broken") File.WriteAllText(At("hosts.json"), "FastRemote 2 AB");
+        if (how == "broken") File.WriteAllText(At("hosts.json"), "FastRemote 1 AB");
         if (how == "changed") ChangeOutside();
         if (how == "gone") File.Delete(At("hosts.json"));
         store.Save(List("third"));
@@ -342,7 +342,7 @@ public sealed class StoreSafetyTests : IDisposable
     public void AStartFromTheBackupGoesOn()
     {
         Two();
-        File.WriteAllText(At("hosts.json"), "FastRemote 2 AB");
+        File.WriteAllText(At("hosts.json"), "FastRemote 1 AB");
         var store = New();
         var (inventory, _) = store.Load();
         Assert.Equal("first", inventory.Hosts.Single().Name);
@@ -411,7 +411,7 @@ public sealed class StoreSafetyTests : IDisposable
     public void AWriteThatTheSystemRefusesLeavesAGoodList(bool broken, string inTheWay)
     {
         Two();
-        if (broken) File.WriteAllText(At("hosts.json"), "FastRemote 2 AB");
+        if (broken) File.WriteAllText(At("hosts.json"), "FastRemote 1 AB");
         var store = New();
         store.BeforeStep = step => { if (step == $"write {inTheWay}") throw new UnauthorizedAccessException(); };
         Assert.ThrowsAny<Exception>(() => store.Save(List("third")));
@@ -660,7 +660,7 @@ public sealed class StoreSafetyTests : IDisposable
     {
         Two();
         // A load only reads the backup when the file is broken.
-        if (name == "hosts.backup.json") File.WriteAllText(At("hosts.json"), "FastRemote 2 AB");
+        if (name == "hosts.backup.json") File.WriteAllText(At("hosts.json"), "FastRemote 1 AB");
         var holder = Hold(name);
         var waits = new List<int>();
         var store = New();
@@ -816,11 +816,11 @@ public sealed class StoreSafetyTests : IDisposable
                 Expect(broken ? "first" : "second", "third");
                 // Never a new file beside a backup from version 1: the older program would take that one and write over the file.
                 var main = File.ReadAllText(At("hosts.json"));
-                if (main.StartsWith("FastRemote 2 ", StringComparison.Ordinal) && main.Length > 100) Assert.StartsWith("FastRemote 2 ", File.ReadAllText(At("hosts.backup.json")));
+                if (main.Contains("\nFastRemote 2\n", StringComparison.Ordinal) && main.Length > 100) Assert.Contains("\nFastRemote 2\n", File.ReadAllText(At("hosts.backup.json")));
                 continue;
             }
             Expect("third");
-            Assert.StartsWith("FastRemote 2 ", File.ReadAllText(At("hosts.backup.json")));
+            Assert.Contains("\nFastRemote 2\n", File.ReadAllText(At("hosts.backup.json")));
             break;
         }
         Assert.True(failed.Count >= 4, string.Join(", ", failed));

@@ -36,13 +36,15 @@ public enum Cleaning
 }
 
 /// <summary>A newer FastRemote wrote the file. Nothing is read from it and nothing is written over it.</summary>
-public sealed class NewerVersionException() : IOException("The list of hosts was written by a newer version of FastRemote. Update the program to use it.");
+public sealed class NewerVersionException() : IOException("這份清單是較新版本的 FastRemote 建立的，請改用較新的版本開啟。清單沒有被更改。");
 
 /// <summary>
 /// The file with the hosts. Its first line is a signature, made with a key that only the same Windows user can open. It is
-/// written next to the old one and then put in its place, and the old one stays as a backup. Version 1 files are read; the
-/// first change after that keeps the old list as hosts.v1.json, without its approvals, for as long as every password in it
-/// is still in use.
+/// written next to the old one and then put in its place, and the old one stays as a backup. The second line says which
+/// format follows. The first line stays as version 1 wrote it, so that a window of that version which is still open sees a
+/// file of its own that it has not read, and does not write over it. One that is started now cannot read the second line,
+/// and writes nothing. Version 1 files are read; the first change after that keeps the old list as hosts.v1.json, without
+/// its approvals and without passwords that are not in use any more.
 /// </summary>
 public sealed partial class Store(string folder, IProtection protection)
 {
@@ -56,8 +58,9 @@ public sealed partial class Store(string folder, IProtection protection)
     private const int LockTries = 80, LockWait = 25;
     private const int LargestFile = 32 * 1024 * 1024;
     private const int SignatureLength = 64, MostBroken = 3;
-    private static ReadOnlySpan<byte> Start => "FastRemote 2 "u8;
-    private static ReadOnlySpan<byte> OldStart => "FastRemote 1 "u8;
+    private static ReadOnlySpan<byte> Start => "FastRemote 1 "u8;
+    // The second line, which the signature covers. A file of version 1 has none.
+    private static ReadOnlySpan<byte> Format => "FastRemote 2\n"u8;
     private static int HeadLength => Start.Length + SignatureLength + 1;
     private string FilePath => Path.Combine(folder, "hosts.json");
     private string BackupPath => Path.Combine(folder, "hosts.backup.json");
@@ -101,6 +104,10 @@ public sealed partial class Store(string folder, IProtection protection)
         return (list, trust == Trust.Changed && File.Exists(KeyPath) && OpenKey(ReadAll(KeyPath)) is null ? Trust.Locked : trust);
     }
 
+    /// <summary>What the person is told when <see cref="Load"/> fails.</summary>
+    public static string WhyNotRead(Exception problem, string folder) =>
+        problem is NewerVersionException ? problem.Message : "主機清單無法讀取，這次的變更不會儲存。清單檔在：" + folder;
+
     /// <summary>Null for a file that is not there or cannot be used.</summary>
     private (Inventory, Trust)? Read(byte[]? bytes)
     {
@@ -111,15 +118,16 @@ public sealed partial class Store(string folder, IProtection protection)
 
     private bool IsOurs(byte[] bytes) => IsHeaded(bytes) && IsSigned(bytes.AsSpan(Start.Length, SignatureLength), bytes.AsSpan(HeadLength));
 
-    private static bool IsHeaded(byte[] bytes) =>
-        (bytes.AsSpan().StartsWith(Start) || bytes.AsSpan().StartsWith(OldStart)) && bytes.Length > HeadLength && bytes[HeadLength - 1] == '\n';
+    private static bool IsHeaded(ReadOnlySpan<byte> bytes) => bytes.StartsWith(Start) && bytes.Length > HeadLength && bytes[HeadLength - 1] == '\n';
 
     /// <summary>The list in the file, whoever signed it, or null when there is no whole one in it.</summary>
     private static Inventory? Parse(byte[] bytes)
     {
         try
         {
-            var inventory = JsonSerializer.Deserialize(bytes.AsSpan(IsHeaded(bytes) ? HeadLength : 0), InventoryJson.Default.Inventory);
+            var json = bytes.AsSpan(IsHeaded(bytes) ? HeadLength : 0);
+            if (IsCurrent(bytes)) json = json[Format.Length..];
+            var inventory = JsonSerializer.Deserialize(json, InventoryJson.Default.Inventory);
             return inventory is not null && IsWhole(inventory) ? inventory : null;
         }
         catch (JsonException) { return null; }
@@ -175,7 +183,7 @@ public sealed partial class Store(string folder, IProtection protection)
     {
         var json = JsonSerializer.SerializeToUtf8Bytes(inventory, InventoryJson.Default.Inventory);
         // A larger file would never be read again.
-        if (HeadLength + json.Length > LargestFile) throw new IOException("The list of hosts is too large to be saved.");
+        if (HeadLength + Format.Length + json.Length > LargestFile) throw new IOException("The list of hosts is too large to be saved.");
         Directory.CreateDirectory(folder);
         using var alone = Lock();
         RefuseNewer();
@@ -198,7 +206,7 @@ public sealed partial class Store(string folder, IProtection protection)
             seen = _last = Print(list);
         }
         var backup = BytesOf(BackupPath);
-        var bytes = Signed(json, Start);
+        var bytes = Signed(json, isOld: false);
 
         var held = Held(inventory);
         var main = before is null ? null : Parse(before);
@@ -247,7 +255,7 @@ public sealed partial class Store(string folder, IProtection protection)
         {
             // The file is written first, so that a cut at any step leaves one whole list. The backup of a file that somebody
             // else changed is the last list this program wrote itself: it stays that list, only without the old passwords.
-            var stays = source is null && main is not null && spareIsOurs && IsCurrent(backup!) ? Signed(Parse(backup!)!, held, Start) : bytes;
+            var stays = source is null && main is not null && spareIsOurs && IsCurrent(backup!) ? Signed(Parse(backup!)!, held, isOld: false) : bytes;
             Put(bytes);
             all &= Possible(() => Replace(BackupPath, stays));
         }
@@ -283,18 +291,22 @@ public sealed partial class Store(string folder, IProtection protection)
                 var held = Held(inventory);
                 var spare = backup is null ? null : Parse(backup);
                 var broken = Kept();
+                // A newer version wrote one of them: what is in it cannot be told, so it is neither written over nor deleted.
+                RefuseNewer();
+                if (broken.Select(b => b.Bytes).Append(TryBytes(OldPath)).Any(b => b is not null && IsNewer(b))) return Cleaning.NotLooked;
                 // One that cannot be read now may have such a password.
                 var isRead = broken.All(b => b.Bytes is not null);
                 var inBackup = HasForgotten(backup, spare, held);
                 if (inBackup || broken.Any(b => HasForgotten(b.Bytes, b.List, held)))
                 {
                     // Our own backup stays the list that it is, only without the old passwords.
-                    var keep = !inBackup ? null : spare is not null && IsOurs(backup!) ? Signed(spare, held, IsCurrent(backup!) ? Start : OldStart) : main;
+                    var keep = !inBackup ? null : spare is not null && IsOurs(backup!) ? Signed(spare, held, !IsCurrent(backup!)) : main;
                     clean &= Forget(keep, broken, held);
                 }
                 clean &= CleanCopy(held);
                 return clean && isRead ? Cleaning.Done : Cleaning.Left;
             }
+            catch (NewerVersionException) { return Cleaning.NotLooked; }
             catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { return Cleaning.Left; }
         }
     }
@@ -325,8 +337,8 @@ public sealed partial class Store(string folder, IProtection protection)
         return all;
     }
 
-    private byte[] Signed(Inventory old, HashSet<string> held, ReadOnlySpan<byte> start) =>
-        Signed(JsonSerializer.SerializeToUtf8Bytes(Without(old, held), InventoryJson.Default.Inventory), start);
+    private byte[] Signed(Inventory old, HashSet<string> held, bool isOld) =>
+        Signed(JsonSerializer.SerializeToUtf8Bytes(Without(old, held), InventoryJson.Default.Inventory), isOld);
 
     /// <summary>
     /// The copy from version 1 stays, so that the older program has a list to go back to, but without removed passwords. One
@@ -341,7 +353,7 @@ public sealed partial class Store(string folder, IProtection protection)
         if (list is not null && !HasForgotten(bytes, list, held)) return true;
         return Possible(() =>
         {
-            if (list is not null && IsOurs(bytes)) Replace(OldPath, Signed(list, held, OldStart));
+            if (list is not null && IsOurs(bytes)) Replace(OldPath, Signed(list, held, isOld: true));
             else Delete(OldPath);
         });
     }
@@ -393,13 +405,13 @@ public sealed partial class Store(string folder, IProtection protection)
     }
 
 
-    private static bool IsCurrent(byte[] bytes) => bytes.AsSpan().StartsWith(Start);
+    private static bool IsCurrent(byte[] bytes) => IsHeaded(bytes) && bytes.AsSpan(HeadLength).StartsWith(Format);
 
     /// <summary>The list as version 1 reads it, written when it is upgraded. Without the approvals: they could come back with it.</summary>
     private void KeepOld(Inventory old)
     {
         var plain = old with { Hosts = [.. old.Hosts.Select(h => h with { Allowed = null })] };
-        Replace(OldPath, Signed(JsonSerializer.SerializeToUtf8Bytes(plain, InventoryJson.Default.Inventory), OldStart));
+        Replace(OldPath, Signed(JsonSerializer.SerializeToUtf8Bytes(plain, InventoryJson.Default.Inventory), isOld: true));
     }
 
     private static Inventory Without(Inventory old, HashSet<string> held) => old with
@@ -450,10 +462,11 @@ public sealed partial class Store(string folder, IProtection protection)
     }, MayBeHeld);
 
 
-    private byte[] Signed(byte[] json, ReadOnlySpan<byte> start)
+    private byte[] Signed(byte[] json, bool isOld)
     {
+        byte[] body = isOld ? json : [.. Format, .. json];
         var key = Key();
-        try { return [.. start, .. Encoding.ASCII.GetBytes(Convert.ToHexString(HMACSHA256.HashData(key, json))), (byte)'\n', .. json]; }
+        try { return [.. Start, .. Encoding.ASCII.GetBytes(Convert.ToHexString(HMACSHA256.HashData(key, body))), (byte)'\n', .. body]; }
         finally { CryptographicOperations.ZeroMemory(key); }
     }
 
@@ -476,18 +489,26 @@ public sealed partial class Store(string folder, IProtection protection)
             // A held backup does not stop the use of a good file. An error of the file goes on from here, so that the
             // waiting is not done twice.
             catch (Exception problem) when (path == BackupPath && problem is IOException or UnauthorizedAccessException) { continue; }
-            var head = start.AsSpan();
-            if (!head.StartsWith("FastRemote "u8)) continue;
-            head = head["FastRemote ".Length..];
-            // Any whole word here that is not one of the two known ones is from a newer version. A cut one is damage.
-            var end = head.IndexOfAny((byte)' ', (byte)'\n', (byte)'\r');
-            if (end > 0 && !head[..end].SequenceEqual("1"u8) && !head[..end].SequenceEqual("2"u8)) throw new NewerVersionException();
+            if (IsNewer(start)) throw new NewerVersionException();
         }
+    }
+
+    /// <summary>Whether a newer version wrote what starts like this: by its first line, or by the second one.</summary>
+    private static bool IsNewer(ReadOnlySpan<byte> start) =>
+        IsOtherVersion(start, "1"u8) || IsHeaded(start) && IsOtherVersion(start[HeadLength..], "2"u8);
+
+    // Any whole word here that is not the known one is from a newer version. A cut one is damage.
+    private static bool IsOtherVersion(ReadOnlySpan<byte> line, ReadOnlySpan<byte> known)
+    {
+        if (!line.StartsWith("FastRemote "u8)) return false;
+        line = line["FastRemote ".Length..];
+        var end = line.IndexOfAny((byte)' ', (byte)'\n', (byte)'\r');
+        return end > 0 && !line[..end].SequenceEqual(known);
     }
 
     private byte[] StartOf(string path)
     {
-        var head = new byte[32];
+        var head = new byte[128];
         var length = 0;
         Patiently(() =>
         {

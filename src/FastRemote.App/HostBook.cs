@@ -63,7 +63,7 @@ internal sealed class HostBook
         catch (IOException problem) when (problem.Message == Store.BusyAtStart) { return new HostBook(new Inventory()) { Problem = problem.Message }; }
         catch (Exception problem) when (problem is InvalidDataException or IOException or UnauthorizedAccessException)
         {
-            return new HostBook(new Inventory()) { Problem = "主機清單無法讀取，這次的變更不會儲存。清單檔在：" + Folder };
+            return new HostBook(new Inventory()) { Problem = Store.WhyNotRead(problem, Folder) };
         }
     }
 
