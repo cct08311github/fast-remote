@@ -76,6 +76,7 @@ internal static class LowSignInTest
             var told = (await Task.Run(Console.ReadLine))!.Split('|');
             (user, address, port, password) = (told[0], told[1], int.Parse(told[2]), told[3]);
         }
+        RdpProcess.ShowsErrors = true;
         Account Make(string name, string secret)
         {
             var id = Guid.NewGuid();
@@ -100,14 +101,20 @@ internal static class LowSignInTest
         window.Open(desk);
         var remote = (RdpTab)window.Current!;
         var reports = new List<string>();
-        if (isShort) remote.Reported = report => { reports.Add(report.Kind); Console.WriteLine($"fact report {report.Kind} {report.Code}"); };
+        remote.Reported = report =>
+        {
+            reports.Add(report.Kind);
+            if (report.Kind is "disconnected" or "problem" or "fatal" or "ended" or RdpProcess.Misbehaved)
+                Console.WriteLine($"fact report {report.Kind} {report.Code}/{report.Extended} {report.Text}".ReplaceLineEndings(" "));
+        };
         if (!await Answer("question")) return 1;
         if (isShort) return await Short();
         await Until(90, () => remote.State != TabState.Connecting);
         if (remote.State != TabState.Connected)
         {
-            Result("signin", false, $"the tab ended with \"{remote.Detail}\": {remote.CardText}");
-            return 3;
+            Result("signin", false, $"the tab is {remote.State}, \"{remote.Detail}\": {remote.CardText}");
+            // 3 only for a sign-in that was tried and refused. A process that ended or went wrong is a failure of the product.
+            return remote.State == TabState.Ended && reports.Contains("disconnected") ? 3 : 1;
         }
         await Stage("activated signin");
         await Stage($"integrity integrity {remote.ProcessId}");
@@ -121,6 +128,8 @@ internal static class LowSignInTest
         // A question goes out every 250 ms, so a process that answers never has many of them open.
         Result("up", remote.State == TabState.Connected && process is not null && mostOpen <= 4,
             $"15 s after the sign-in the tab is {remote.State}; in 4 s at most {mostOpen} questions were without an answer");
+        // Nothing of what follows can be measured without the connection.
+        if (remote.State == TabState.Ended) return 1;
         await Stage($"picture {(long)remote.Holder}");
 
         // Real keys: to the server from the remote desktop, and not from the main window, the search or a text box.

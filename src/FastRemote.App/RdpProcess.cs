@@ -41,6 +41,12 @@ internal sealed partial class RdpProcess : IDisposable
 
     /// <summary>How many questions in a row had no answer. Written by the watchdog and the reader.</summary>
     public int Unanswered;
+    /// <summary>
+    /// For a self-test that runs a connection as the person gets it, without <see cref="ForTests"/>: what the process writes
+    /// to its standard error, as when it crashes, is written out here.
+    /// </summary>
+    public static bool ShowsErrors { get; set; }
+
     public int Id { get; }
 
     /// <param name="open">Where the window goes.</param>
@@ -49,13 +55,13 @@ internal sealed partial class RdpProcess : IDisposable
     {
         (_happened, _open) = (happened, open);
         _process = ConnectionProcess.Start(Environment.ProcessPath!, ForTests ? ["--rdp-session", "--for-tests"] : ["--rdp-session"],
-            errors: ForTests, level: SignsInHere ? ConnectionLevel.Medium : ConnectionLevel.Low);
+            errors: ForTests || ShowsErrors, level: SignsInHere ? ConnectionLevel.Medium : ConnectionLevel.Low);
         Id = _process.Id;
         Send(open);
         if (ForTests && AlsoSend is { } also) Send(also);
         _ = Task.Run(WriteCommands);
         new Thread(ReadReports) { IsBackground = true, Name = "Reports of a connection" }.Start();
-        if (ForTests) new Thread(PassErrorsOn) { IsBackground = true, Name = "Errors of a connection" }.Start();
+        if (ForTests || ShowsErrors) new Thread(PassErrorsOn) { IsBackground = true, Name = "Errors of a connection" }.Start();
         Watchdog.Watch(this);
     }
 

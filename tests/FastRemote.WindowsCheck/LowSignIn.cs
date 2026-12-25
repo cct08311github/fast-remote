@@ -3,7 +3,6 @@ using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
-using FastRemote.Core;
 
 namespace FastRemote.WindowsCheck;
 
@@ -12,12 +11,12 @@ namespace FastRemote.WindowsCheck;
 /// person who is no administrator, against the server that tools/prepare-nla-server.ps1 sets up, which does not share the
 /// accounts of this computer. To be run before every release, by the workflow low-sign-in. The program drives its main
 /// window (src/FastRemote.App/LowSignInTest.cs); from here come the mouse and the keys, and what can be seen from outside:
-/// the server's log and its keys, the integrity and the label of the connection process, and the screen.
+/// the server's log and its keys, the integrity, label and privileges of the connection process, and the screen.
 ///
 /// First the unchanged product, with a relay that does the X.224 negotiation. Exit 3, only for the one limit of the server
 /// that LowSignInVerdict recognises: the product has to be published again with tests/FastRemote.WindowsCheck/
-/// LowSignIn.targets and given here with --changed. Exit 4: it did not sign in and the reason is not known; the server's
-/// lines of the attempt are then in server-attempt.txt. Every other failure is 1.
+/// LowSignIn.targets and given here with --changed. Exit 4: the server refused the sign-in and the reason is not known;
+/// the server's lines of the attempt are then in server-attempt.txt. Every other failure is 1, a crash among them.
 /// </summary>
 internal static unsafe partial class LowSignIn
 {
@@ -64,7 +63,8 @@ internal static unsafe partial class LowSignIn
         }
 
         const string activation = "shadow_client_post_connect]: Client from", refusal = "client authentication failure";
-        var activations = 0;
+        // The server writes one log for every run of this job.
+        var activations = Count(serverLog, activation);
         var sawNote = false;
         var (connectionsBefore, refusalsBefore) = (0, 0);
         (int Width, int Height) screenBefore = default;
@@ -107,7 +107,8 @@ internal static unsafe partial class LowSignIn
                 case ["stage", "integrity", var item, var id]:
                     var connection = int.Parse(id);
                     var (integrity, label, privileges) = Look(connection);
-                    Set(item, integrity == 0x1000 && LabelRule.Protects(label, false, true) && Isolation.OnlyEveryonesPrivilege(privileges),
+                    // A connection process gets no label of its own now, so what it has is only told.
+                    Set(item, integrity == 0x1000 && Isolation.OnlyEveryonesPrivilege(privileges),
                         $"the connection process {connection} has integrity 0x{integrity:X}, the label \"{label}\" and the privileges {string.Join(" ", privileges)}");
                     break;
                 case ["stage", "picture", var handle]:

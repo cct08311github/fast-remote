@@ -4,7 +4,6 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
-using FastRemote.Core;
 using Microsoft.Win32.SafeHandles;
 
 namespace FastRemote.WindowsCheck;
@@ -118,7 +117,7 @@ internal static unsafe partial class LowSignIn
                                 connection = OpenProcess(synchronize | queryLimited, 0, made);
                                 return connection != 0 ? TokenOf(connection).User : throw new InvalidOperationException($"OpenProcess, error {Marshal.GetLastPInvokeError()}");
                             });
-                            set("connection", level == 0x1000 && whose == user && LabelRule.Protects(label, false, true) && has is ["SeChangeNotifyPrivilege"],
+                            set("connection", level == 0x1000 && whose == user && has is ["SeChangeNotifyPrivilege"],
                                 $"the connection process {made} has integrity 0x{level:X}, user {(whose == user ? "the made one" : whose.Value)}, the label \"{label}\" and the privileges {string.Join(" ", has)}");
                             break;
                         case ["stage", "activated", _]:
@@ -160,14 +159,15 @@ internal static unsafe partial class LowSignIn
         try
         {
             var data = stackalloc byte[256];
-            byte* Read(int kind)
+            // The classes of a fixed size take only that size; TokenElevation (20) is one of 4 bytes.
+            byte* Read(int kind, uint size = 256)
             {
                 uint needed;
-                return GetTokenInformation(token, kind, data, 256, &needed) != 0 ? data : throw new InvalidOperationException($"GetTokenInformation {kind}, error {Marshal.GetLastPInvokeError()}");
+                return GetTokenInformation(token, kind, data, size, &needed) != 0 ? data : throw new InvalidOperationException($"GetTokenInformation {kind}, error {Marshal.GetLastPInvokeError()}");
             }
             var sid = *(byte**)Read(25);
             var integrity = *(int*)(sid + 8 + 4 * (sid[1] - 1));
-            var elevated = *(uint*)Read(20) != 0;
+            var elevated = *(uint*)Read(20, sizeof(uint)) != 0;
             var user = new SecurityIdentifier(*(nint*)Read(1));
             var owner = new SecurityIdentifier(*(nint*)Read(4));
             return (integrity, elevated, user, owner, Isolation.Privileges(token));
