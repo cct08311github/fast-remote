@@ -62,6 +62,8 @@ internal sealed partial class RdpTab
                     $"{Host.Name}\n位址 {address}，連接埠 {port}\n憑證指紋（SHA-256）：\n{Grouped(found.Fingerprint)}\nWindows 無法自行確認這張憑證。請向管理員核對指紋。還沒有送出任何帳號或密碼。",
                     "取消", "連線並記住");
             if (turn != _turn || !IsStillAt(address, port)) return false;
+            // The answer was about the record as it was then. Another tab can have written one since.
+            if (yes && Book.Now.CertificateAt(address, port) != recorded) return await CheckCertificate(turn);
             // Not saved, not connected: the next time would ask again, or compare with what is out of date.
             if (yes) yes = await Window.Change(() => Book.Change(i => i.WithCertificate(address, port, found.Fingerprint))) && Book.Now.CertificateAt(address, port) == found.Fingerprint;
             if (turn != _turn) return false;
