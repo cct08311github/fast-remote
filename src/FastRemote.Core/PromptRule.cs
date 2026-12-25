@@ -41,7 +41,9 @@ public static class PromptRule
         if ((look.ExtendedStyle & ownPicture) != 0) return "without a picture that Windows keeps";
         // Without these attributes it is not shown yet, or each of its pixels has a transparency of its own.
         if ((look.ExtendedStyle & layered) != 0 && look.Layer is not { } layer) return "layered";
-        if ((look.ExtendedStyle & layered) != 0 && look.Layer is { } its && ((its.Flags & colorKey) != 0 || (its.Flags & alpha) != 0 && its.Alpha < 255)) return "see-through";
+        if ((look.ExtendedStyle & layered) != 0 && look.Layer is { } its && ((its.Flags & (colorKey | alpha)) != alpha || its.Alpha < 255)) return "see-through";
+        // One that was dragged partly over the edge can still be seen and answered.
+        if (look.OnScreenWidth < LeastWidth || look.OnScreenHeight < LeastHeight) return "off the screen";
         return look.Region is none || look.Region is simple && look.IsRegionWhole ? null : "cut out";
     }
 }
@@ -50,7 +52,9 @@ public static class PromptRule
 /// <param name="Layer">Of a layered window: its alpha, and which of alpha and colour key are used. Null when it has none.</param>
 /// <param name="Region">What GetWindowRgn returns: 0 for no region, 1 for an empty one, 2 for a rectangle and 3 for more.</param>
 /// <param name="IsRegionWhole">The rectangle leaves nothing of the window out.</param>
-public readonly record struct WindowLook(int Width, int Height, nint ExtendedStyle, (byte Alpha, uint Flags)? Layer, int Region, bool IsRegionWhole, bool IsCloaked);
+/// <param name="OnScreenWidth">Of the part on the one monitor that shows most of it. 0 when none does.</param>
+/// <param name="OnScreenHeight">Of the same part.</param>
+public readonly record struct WindowLook(int Width, int Height, nint ExtendedStyle, (byte Alpha, uint Flags)? Layer, int Region, bool IsRegionWhole, bool IsCloaked, int OnScreenWidth, int OnScreenHeight);
 
 /// <summary>What a report of a connection process may lead to. It is only believed where it fits what the program knows.</summary>
 public static class ReportRule
@@ -76,10 +80,17 @@ public sealed class PromptClicks
     /// <summary>So long a prompt has to be in one place before a press chooses it, in milliseconds. Time to see it.</summary>
     public const int Stands = 500;
 
+    /// <summary>
+    /// So long the clicked prompt can be wholly behind windows of the program, in milliseconds. While the program moves the
+    /// keyboard the order of the windows changes for a moment.
+    /// </summary>
+    public const int Behind = 200;
+
     // The keyboard can arrive a moment after the press. An older press is about something else.
     private const long Fresh = 1000, Arrival = 500;
-    // Where each prompt is, and since when. At this look and at the one before.
+    // Where each prompt is, and since when it could be clicked there. At this look and at the one before.
     private Dictionary<nint, (SeenPrompt Prompt, long Since)> _seen = [], _before = [];
+    private long? _coveredAt;
     private bool _isDown, _isMainDown, _arrived;
     private nint _on, _under, _early;
     private long _pressedAt, _clickedAt, _lookedAt, _lookedBefore;
@@ -116,16 +127,19 @@ public sealed class PromptClicks
 
     /// <summary>
     /// The prompts that can be seen at this look. The time of one starts again when it moves, changes its size, was gone,
-    /// or comes up over a window of the program that was above it.
+    /// or comes up over a window of the program that was above it. The clicked one that is behind the program for longer than
+    /// a moment is not chosen any more: the person sees something else.
     /// </summary>
     public void Saw(IReadOnlyList<SeenPrompt> visible, long now)
     {
-        var seen = new Dictionary<nint, (SeenPrompt, long)>();
+        var seen = new Dictionary<nint, (SeenPrompt Prompt, long)>();
         foreach (var prompt in visible)
         {
-            var isSame = _seen.TryGetValue(prompt.Window, out var was) && was.Prompt.IsWhere(prompt) && prompt.Under >= was.Prompt.Under;
-            seen[prompt.Window] = (prompt, isSame ? was.Since : now);
+            var isThere = _seen.TryGetValue(prompt.Window, out var was) && was.Prompt.IsWhere(prompt);
+            seen[prompt.Window] = (prompt, isThere && prompt.Under >= was.Prompt.Under ? was.Since : now);
         }
+        if (Answering == 0 || !seen.TryGetValue(Answering, out var chosen) || !chosen.Prompt.IsCovered) _coveredAt = null;
+        else if (now - (_coveredAt ??= now) >= Behind) (Answering, _coveredAt) = (0, null);
         (_before, _seen) = (_seen, seen);
         (_lookedBefore, _lookedAt) = (_lookedAt, now);
     }
@@ -177,14 +191,15 @@ public sealed class PromptClicks
     public void Forget()
     {
         Discard();
-        (_isDown, _isMainDown, _under, _early) = (false, false, 0, 0);
+        (_isDown, _isMainDown, _under, _early, _coveredAt) = (false, false, 0, 0, null);
         _seen.Clear();
         _before.Clear();
     }
 }
 
 /// <summary>A prompt that can be seen, where it is, and under how many windows of the program itself that overlap it.</summary>
-public readonly record struct SeenPrompt(nint Window, int Left, int Top, int Right, int Bottom, int Under)
+/// <param name="IsCovered">Those windows leave nothing of it to be seen.</param>
+public readonly record struct SeenPrompt(nint Window, int Left, int Top, int Right, int Bottom, int Under, bool IsCovered = false)
 {
     public bool IsWhere(SeenPrompt other) => (Left, Top, Right, Bottom) == (other.Left, other.Top, other.Right, other.Bottom);
 }

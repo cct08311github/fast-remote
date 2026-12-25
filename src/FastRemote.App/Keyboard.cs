@@ -851,22 +851,33 @@ internal static unsafe partial class Keyboard
                 else
                 {
                     Visible.Add(window);
-                    Places.Add(new(window, area[0], area[1], area[2], area[3], Under(window, area)));
+                    var (under, isCovered) = Under(window, area);
+                    Places.Add(new(window, area[0], area[1], area[2], area[3], under, isCovered));
                 }
             }
         }
         return 1;
     }
 
-    /// <summary>How many windows of this program lie over a part of this one.</summary>
-    private static int Under(nint window, int* area)
+    /// <summary>How many windows of this program lie over a part of this one, and whether they leave nothing of it.</summary>
+    private static (int Count, bool IsCovered) Under(nint window, int* area)
     {
         var its = stackalloc int[4];
         var count = 0;
+        const int without = 4, nothing = 1;
+        var isCovered = false;
+        nint left = 0, one = 0;
         for (var above = GetWindow(window, Above); above != 0; above = GetWindow(above, Above))
             if (IsWindowVisible(above) != 0 && ProcessOf(above) == Environment.ProcessId && IsIconic(above) == 0 && GetWindowRect(above, its) != 0
-                && its[0] < area[2] && its[2] > area[0] && its[1] < area[3] && its[3] > area[1]) count++;
-        return count;
+                && its[0] < area[2] && its[2] > area[0] && its[1] < area[3] && its[3] > area[1])
+            {
+                if (count++ == 0) (left, one) = (CreateRectRgn(area[0], area[1], area[2], area[3]), CreateRectRgn(0, 0, 0, 0));
+                SetRectRgn(one, its[0], its[1], its[2], its[3]);
+                isCovered = CombineRgn(left, left, one, without) == nothing;
+            }
+        if (left != 0) DeleteObject(left);
+        if (one != 0) DeleteObject(one);
+        return (count, isCovered);
     }
 
     /// <summary>Why the person may not see this window as a prompt, or null, see <see cref="PromptRule.Hidden"/>.</summary>
@@ -885,10 +896,13 @@ internal static unsafe partial class Keyboard
         var isWhole = region != 0 && GetRgnBox(_region, box) != 0 && box[0] <= 0 && box[1] <= 0 && box[2] >= width && box[3] >= height;
         var why = 0;
         var isCloaked = DwmGetWindowAttribute(window, cloaked, &why, sizeof(int)) == 0 && why != 0;
-        return PromptRule.Hidden(new(width, height, GetWindowLongPtrW(window, ExtendedStyle), layer, region, isWhole, isCloaked));
+        var monitor = new MonitorInfo { Size = (uint)sizeof(MonitorInfo) };
+        var (across, down) = MonitorFromRect(area, 0) is not 0 and var most && GetMonitorInfoW(most, &monitor) != 0
+            ? (Math.Min(area[2], monitor.Right) - Math.Max(area[0], monitor.Left), Math.Min(area[3], monitor.Bottom) - Math.Max(area[1], monitor.Top)) : (0, 0);
+        return PromptRule.Hidden(new(width, height, GetWindowLongPtrW(window, ExtendedStyle), layer, region, isWhole, isCloaked, across, down));
     }
 
-    // Used again each time, for a copy of the region of a window.
+    // Used again each time, for a copy of the region of a window. Like all of this class only on the thread of the main window.
     private static nint _region;
 
     /// <summary>The tab in front, when the pointer is over the picture of its connection.</summary>
@@ -925,6 +939,13 @@ internal static unsafe partial class Keyboard
         public int X, Y;
     }
 
+    private struct MonitorInfo
+    {
+        public uint Size;
+        public int Left, Top, Right, Bottom, WorkLeft, WorkTop, WorkRight, WorkBottom;
+        public uint Flags;
+    }
+
     private struct GuiInfo
     {
         public uint Size, Flags;
@@ -958,6 +979,11 @@ internal static unsafe partial class Keyboard
     [LibraryImport("user32")] private static partial int GetLayeredWindowAttributes(nint window, uint* key, byte* alpha, uint* flags);
     [LibraryImport("user32")] private static partial int GetWindowRgn(nint window, nint region);
     [LibraryImport("gdi32")] private static partial nint CreateRectRgn(int left, int top, int right, int bottom);
+    [LibraryImport("gdi32")] private static partial int SetRectRgn(nint region, int left, int top, int right, int bottom);
+    [LibraryImport("gdi32")] private static partial int CombineRgn(nint to, nint one, nint other, int how);
+    [LibraryImport("gdi32")] private static partial int DeleteObject(nint item);
+    [LibraryImport("user32")] private static partial nint MonitorFromRect(int* area, uint otherwise);
+    [LibraryImport("user32")] private static partial int GetMonitorInfoW(nint monitor, MonitorInfo* info);
     [LibraryImport("gdi32")] private static partial int GetRgnBox(nint region, int* box);
     [LibraryImport("dwmapi")] private static partial int DwmGetWindowAttribute(nint window, uint which, int* value, uint size);
     [LibraryImport("user32")] private static partial int GetCursorPos(Point* point);

@@ -217,6 +217,30 @@ public sealed class PromptTests
     [Fact]
     public void OneThatMovesAtThePressIsNotClicked() => Assert.Equal((0, Prompt), PressedAt(3000, now => At(Prompt, left: now < 3000 ? 200 : 201)));
 
+    [Theory]
+    [InlineData(150, true)]
+    [InlineData(210, false)]
+    public void AClickedOneBehindTheProgramIsNotAnsweredForLong(int behind, bool stays)
+    {
+        var clicks = Seeing(Prompt);
+        Assert.Equal(Prompt, Look(clicks, true, true, Prompt, 30, Prompt));
+        // Partly covered is nothing.
+        for (var now = 60; now < 1000; now += 30) Look(clicks, false, false, Other, now, [At(Prompt, under: 2)]);
+        Assert.Equal(Prompt, clicks.Answering);
+        for (var now = 1000; now <= 1000 + behind; now += 30) Look(clicks, false, false, Other, now, [At(Prompt, under: 2) with { IsCovered = true }]);
+        Look(clicks, false, false, Other, 1250, Prompt);
+        Assert.Equal(stays ? Prompt : 0, clicks.Answering);
+    }
+
+    [Fact]
+    public void AClickedOneThatIsMovedStaysChosen()
+    {
+        var clicks = Seeing(Prompt);
+        Look(clicks, true, true, Prompt, 30, Prompt);
+        for (var now = 60; now < 1000; now += 30) Look(clicks, true, false, Prompt, now, [At(Prompt, left: 200 - now)]);
+        Assert.Equal(Prompt, clicks.Answering);
+    }
+
     [Fact]
     public void OnlyTheMainButtonChooses() => Assert.Equal((0, Prompt), PressedAt(3000, _ => At(Prompt), isMain: false));
 
@@ -234,7 +258,7 @@ public sealed class PromptTests
     }
 
     // The dialogs of the control: a frame, a title and no more. WS_EX_DLGMODALFRAME, WS_EX_WINDOWEDGE, WS_EX_CONTROLPARENT.
-    private static readonly WindowLook Plain = new(366, 170, 0x10101, null, 0, false, false);
+    private static readonly WindowLook Plain = new(366, 170, 0x10101, null, 0, false, false, 366, 170);
 
     [Fact]
     public void WhatThePersonCannotSeeIsNoPrompt()
@@ -244,10 +268,14 @@ public sealed class PromptTests
         Assert.Null(PromptRule.Hidden(Plain));
         Assert.Null(PromptRule.Hidden(Plain with { ExtendedStyle = layered, Layer = (255, alpha) }));
         Assert.Null(PromptRule.Hidden(Plain with { Region = 2, IsRegionWhole = true }));
+        // Dragged over the edge of the screen until only this is left.
+        Assert.Null(PromptRule.Hidden(Plain with { OnScreenWidth = 100, OnScreenHeight = 50 }));
         foreach (var hidden in new[]
         {
             Plain with { ExtendedStyle = layered, Layer = (1, alpha) }, Plain with { ExtendedStyle = layered, Layer = (254, alpha) },
             Plain with { ExtendedStyle = layered, Layer = (255, alpha | key) }, Plain with { ExtendedStyle = layered },
+            Plain with { ExtendedStyle = layered, Layer = (255, 0) }, Plain with { ExtendedStyle = layered, Layer = (0, 0) },
+            Plain with { OnScreenWidth = 99 }, Plain with { OnScreenHeight = 49 }, Plain with { OnScreenWidth = 0, OnScreenHeight = 0 },
             Plain with { ExtendedStyle = 0x20 }, Plain with { ExtendedStyle = 0x200000 }, Plain with { IsCloaked = true },
             Plain with { Region = 1 }, Plain with { Region = 2 }, Plain with { Region = 3, IsRegionWhole = true },
             Plain with { Width = 20 }, Plain with { Height = 5 },
