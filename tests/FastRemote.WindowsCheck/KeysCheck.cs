@@ -7,15 +7,20 @@ namespace FastRemote.WindowsCheck;
 
 /// <summary>
 /// What a process of low integrity learns of the keys that are typed into the main window, whose input queue its moved-in
-/// window shares, and what it can put there. Only made-up letters are typed. That it was measured is required; what was
-/// measured is only told. SEEN and "arrived" become a Require, or a limit that the program says it has, once a run has told.
+/// window shares, and what it can put there. Only made-up letters are typed. That a key is seen by the ways that were measured
+/// not to see it is a failure, and so is a hook library that gets into a program of higher integrity. What arrives from the low
+/// process is only told.
 /// </summary>
 internal static unsafe partial class KeysCheck
 {
     private const string Letters = "QZX";
     private static readonly string[] Apis = ["GetKeyState", "GetKeyboardState", "GetAsyncKeyState", "WH_KEYBOARD_LL hook", "raw input with RIDEV_INPUTSINK"];
     // The first three can be relied on to see keys that are typed into the own window.
-    private const int Polled = 3;
+    private const int Polled = 3, LowLevelHook = 3, RawInput = 4;
+    // Libraries of Windows that a small program does not load, and whose DllCanUnloadNow takes nothing, changes nothing and
+    // answers 0 while nothing of theirs is in use. Called as a hook procedure it gets arguments that it does not read, and
+    // its 0 lets a keystroke pass.
+    private static readonly string[] Libraries = ["dispex.dll", "scrrun.dll", "msxml3.dll", "jscript.dll"];
 
     private enum Situation { OwnWindow, NotMovedIn, MovedIn, Behind, TakenApart, TakenOut }
 
@@ -29,15 +34,18 @@ internal static unsafe partial class KeysCheck
         _ => "taken out while typing",
     };
 
+    private static string _seen = "NOT MEASURED", _arrived = "NOT MEASURED", _lowLevel = "NOT MEASURED", _libraries = "NOT MEASURED";
+
     /// <summary>One line for the end of the whole run.</summary>
-    public static string Summary { get; private set; } = "KEYS SUMMARY | NOT MEASURED";
+    public static string Summary => $"KEYS SUMMARY | seen by a low process (GetKeyState, GetKeyboardState, GetAsyncKeyState, raw input): {_seen}"
+        + $" | WH_KEYBOARD_LL: {_lowLevel} | a hook library of a low process in a program of higher integrity: {_libraries} | influence that arrived: {_arrived}";
 
     public static void Run(Action<string> fact)
     {
         using var main = new MainWindow(640, 480);
         var edit = main.AddEdit(0, 220, 300, 30);
         var control = new int[Apis.Length];
-        List<string> seenWhere = [], arrived = [];
+        List<string> seenWhere = [], arrived = [], broken = [];
         foreach (var situation in Enum.GetValues<Situation>())
         {
             var name = Name(situation);
@@ -71,7 +79,7 @@ internal static unsafe partial class KeysCheck
             }
 
             MainWindow.Clear(edit);
-            var hooks = probe.Ask("go").Split('|');
+            var problems = probe.Ask("go");
             foreach (var key in Letters) MainWindow.Press(key);
             var answer = probe.Ask("stop").Split('|').Select(int.Parse).ToArray();
             var received = answer[Apis.Length];
@@ -81,17 +89,16 @@ internal static unsafe partial class KeysCheck
             {
                 Array.Copy(answer, control, Apis.Length);
                 Require(received == 3, "The keys did not reach the probe's own window, so the control shows nothing.");
-                Require(answer.Take(Polled).All(n => n == 3), "The probe does not see the keys of its own window, so a \"not seen\" would count for nothing.");
+                Require(answer.Take(Polled).All(n => n == 3) && answer[RawInput] > 0, "The probe does not see the keys of its own window, so a \"not seen\" would count for nothing.");
             }
             else Require(inBox == 3, $"With the probe {name}, the keys did not arrive in the edit box.");
 
             for (var i = 0; i < Apis.Length; i++)
-                fact($"KEYS | {name} | {Apis[i]} | {(answer[i] == 0 ? "not seen" : $"SEEN {answer[i]} of 3")}{(control[i] == 0 ? " (no working control, counts for nothing)" : "")}");
-            fact($"KEYS | {name} | WH_KEYBOARD hook on the main window's thread | {hooks[1]}");
-            fact($"KEYS | {name} | WH_GETMESSAGE hook on the main window's thread | {hooks[2]}");
-            if (hooks[0] != "ok") fact($"KEYS | {name} | setting up | {hooks[0]}");
+                fact($"KEYS | {name} | {Apis[i]} | {(answer[i] > 0 ? $"SEEN {answer[i]} of 3" : control[i] > 0 ? "not seen" : "NOT MEASURED here, see the program of ordinary rights")}");
+            if (problems != "ok") fact($"KEYS | {name} | setting up | {problems}");
             if (situation == Situation.OwnWindow) continue;
             var found = Enumerable.Range(0, Apis.Length).Where(i => answer[i] > 0).Select(i => Apis[i]).ToArray();
+            if (found.Length > 0) broken.Add($"{name}: {string.Join(", ", found)}");
             seenWhere.Add($"{name}: {(found.Length == 0 ? "none" : string.Join(", ", found))}");
 
             if (situation == Situation.TakenOut)
@@ -102,7 +109,71 @@ internal static unsafe partial class KeysCheck
             else foreach (var way in Influence(main, edit, probe, fact, name)) arrived.Add($"{name}: {way}");
             if (situation is Situation.MovedIn or Situation.TakenApart or Situation.TakenOut) Keyboard(main, edit, holder, probe, fact, name);
         }
-        Summary = $"KEYS SUMMARY | seen by a low process: {string.Join("; ", seenWhere)} | influence that arrived: {(arrived.Count == 0 ? "none" : string.Join("; ", arrived))}";
+        _seen = string.Join("; ", seenWhere);
+        _arrived = arrived.Count == 0 ? "none" : string.Join("; ", arrived);
+        Require(broken.Count == 0, $"A low process saw keys of the main window: {string.Join("; ", broken)}.");
+    }
+
+    /// <summary>
+    /// The two ways that need a program like the product has it for an ordinary person, at medium: the check itself can be
+    /// elevated, and then even a medium process is kept out of it. A probe at low and one at medium do the same; only when
+    /// the one at medium gets through does it mean something that the one at low does not.
+    /// </summary>
+    public static void Reach(Action<string> fact)
+    {
+        using var target = new Child(0, ConnectionLevel.Medium);
+        Require(ConnectionWindow.MoveIn(target.Window, 0, 700, 300, 100, 100) == 0, "The window of the program to hook could not be shown.");
+        var thread = uint.Parse(target.Ask("thread"));
+        using var low = new Child(thread);
+        using var medium = new Child(thread, ConnectionLevel.Medium);
+
+        // Types into the target and says how many letters reached it.
+        int Type()
+        {
+            MainWindow.Click(750, 350);
+            target.Ask("front");
+            target.Ask("go");
+            foreach (var key in Letters) MainWindow.Press(key);
+            // A library is loaded when the thread next takes a message.
+            Thread.Sleep(500);
+            return int.Parse(target.Ask("stop").Split('|')[Apis.Length]);
+        }
+
+        low.Ask("go");
+        medium.Ask("go");
+        var typed = Type();
+        int Hooked(Child spy) => int.Parse(spy.Ask("stop").Split('|')[LowLevelHook]);
+        var (byLow, byMedium) = (Hooked(low), Hooked(medium));
+        Require(typed == 3, "The keys did not reach the program that was to be hooked.");
+        _lowLevel = byLow > 0 ? $"SEEN {byLow} of 3" : byMedium > 0 ? "not seen" : "NOT MEASURED";
+        fact($"KEYS | a program of ordinary rights | WH_KEYBOARD_LL hook of a low process | {(byLow > 0 ? $"SEEN {byLow} of 3" : byMedium > 0 ? "not seen" : "NOT MEASURED")} (the same by a medium process: {byMedium} of 3)");
+
+        var free = Libraries.Where(l => target.Ask($"loaded|{l}") == "no" && low.Ask($"library|{l}") == "0").ToArray();
+        Require(free.Length >= 2, $"Only {free.Length} of {Libraries.Length} libraries can be used for the hooks, so they are NOT MEASURED.");
+        List<string> loaded = [], unmeasured = [];
+        foreach (var (kind, name, library) in new[] { (2, "WH_KEYBOARD", free[0]), (3, "WH_GETMESSAGE", free[1]) })
+        {
+            (string Set, bool IsThere, int Typed) Try(Child hooker)
+            {
+                var set = hooker.Ask($"sethook|{kind}|{thread}|{library}");
+                var count = Type();
+                var isThere = target.Ask($"loaded|{library}") == "yes";
+                hooker.Ask("unhook");
+                return (set == "0" ? "set" : $"refused (error {set})", isThere, count);
+            }
+            // Low first: what the one at medium loads stays.
+            var fromLow = Try(low);
+            var fromMedium = Try(medium);
+            var isMeasured = fromMedium.IsThere && fromLow.Typed == 3;
+            fact($"KEYS | a program of ordinary rights | {name} hook of a low process with {library} | {fromLow.Set}, the library {(fromLow.IsThere ? "WAS LOADED into it" : "was not loaded into it")}; by a medium process: {fromMedium.Set}, {(fromMedium.IsThere ? "loaded" : "NOT loaded")}");
+            if (fromLow.IsThere) loaded.Add(name);
+            else if (!isMeasured) unmeasured.Add(name);
+        }
+        _libraries = loaded.Count > 0 ? $"LOADED by {string.Join(" and ", loaded)}: A WAY OUT OF THE LOW LEVEL"
+            : unmeasured.Count > 0 ? $"NOT MEASURED for {string.Join(" and ", unmeasured)}" : "not loaded (control at medium: loaded)";
+        Require(loaded.Count == 0, $"A low process got its library into a program of medium integrity by {string.Join(" and ", loaded)}: it is not kept at low.");
+        Require(unmeasured.Count == 0, $"NOT MEASURED: {string.Join(" and ", unmeasured)}, the control at medium did not load its library.");
+        Require(byLow == 0, "A low process saw keys with a low-level hook.");
     }
 
     /// <summary>Whether the moved-in window gets the keyboard the way the program gives it, and whether it is taken back.</summary>
@@ -190,9 +261,9 @@ internal static unsafe partial class KeysCheck
         public nint Window { get; }
         public int Id => _process.Id;
 
-        public Child(uint mainThread)
+        public Child(uint mainThread, ConnectionLevel level = ConnectionLevel.Low)
         {
-            _process = ConnectionProcess.Start(Environment.ProcessPath!, ["--probe", "keys", mainThread.ToString()], errors: true);
+            _process = ConnectionProcess.Start(Environment.ProcessPath!, ["--probe", "keys", mainThread.ToString()], errors: true, level);
             _input = new StreamWriter(_process.Input) { AutoFlush = true };
             _output = new StreamReader(_process.Output, Encoding.UTF8);
             _listener = new Thread(() =>
@@ -242,7 +313,7 @@ internal static unsafe partial class KeysCheck
     private static readonly HashSet<uint>[] Seen = [[], [], [], [], [], []];
     private static bool _isWatching;
 
-    /// <summary>In the probe.</summary>
+    /// <summary>In the probe, which is also the program that is hooked.</summary>
     public static int Probe(uint mainThread)
     {
         nint window;
@@ -253,6 +324,8 @@ internal static unsafe partial class KeysCheck
             window = CreateWindowExW(0x80, name, name, 0x80000000, 0, 0, 100, 100, 0, 0, 0, 0);
         }
         List<string> problems = [];
+        // Called in this process, on this thread, which takes messages all the time. Windows may still leave it uncalled for
+        // some levels, so its "not seen" only counts beside the same hook at medium.
         var hook = SetWindowsHookExW(13, &LowLevel, GetModuleHandleW(null), 0);
         if (hook == 0) problems.Add($"WH_KEYBOARD_LL refused (error {Marshal.GetLastPInvokeError()})");
         // The keyboard, and also while another window has it.
@@ -281,19 +354,21 @@ internal static unsafe partial class KeysCheck
                 }
             if (!said.TryTake(out var line, 5)) continue;
             if (line == "end") break;
-            Console.WriteLine(Obey(line, window, mainThread, problems));
+            Console.WriteLine(Obey(line, window, problems));
         }
         return 0;
     }
 
-    private static string Obey(string line, nint window, uint mainThread, List<string> problems)
+    private static nint _hook;
+
+    private static string Obey(string line, nint window, List<string> problems)
     {
         switch (line.Split('|'))
         {
             case ["go"]:
                 foreach (var set in Seen) set.Clear();
                 _isWatching = true;
-                return $"{(problems.Count == 0 ? "ok" : string.Join(", ", problems))}|{Hook(2, mainThread)}|{Hook(3, mainThread)}";
+                return problems.Count == 0 ? "ok" : string.Join(", ", problems);
             case ["stop"]:
                 _isWatching = false;
                 return string.Join('|', Seen.Select(s => s.Count));
@@ -312,6 +387,22 @@ internal static unsafe partial class KeysCheck
                 *(ushort*)(input + 8) = *(ushort*)(input + 48) = 'Q';
                 *(uint*)(input + 52) = 2;
                 return SendInput(2, input, 40) == 2 ? "0" : Marshal.GetLastPInvokeError().ToString();
+            case ["thread"]:
+                return GetCurrentThreadId().ToString();
+            case ["loaded", var library]:
+                fixed (char* name = library) return GetModuleHandleW(name) != 0 ? "yes" : "no";
+            case ["library", var library]:
+                var canUnload = CanUnload(library, out _);
+                return canUnload != 0 && ((delegate* unmanaged<int>)canUnload)() == 0 ? "0" : "unusable";
+            case ["sethook", var kind, var thread, var library]:
+                var procedure = CanUnload(library, out var module);
+                if (procedure == 0) return "no library";
+                _hook = SetWindowsHookExW(int.Parse(kind), (delegate* unmanaged<int, nint, nint, nint>)procedure, module, uint.Parse(thread));
+                return _hook != 0 ? "0" : Marshal.GetLastPInvokeError().ToString();
+            case ["unhook"]:
+                if (_hook != 0) UnhookWindowsHookEx(_hook);
+                _hook = 0;
+                return "0";
             case [var how, var message, var target]:
                 var (id, to) = (uint.Parse(message), (nint)long.Parse(target));
                 nint value = id == 0x102 ? 'q' : 'Q', result;
@@ -327,18 +418,11 @@ internal static unsafe partial class KeysCheck
         }
     }
 
-    /// <summary>
-    /// Whether a hook of this kind may be set on the main window's thread. It needs a library that Windows would load into
-    /// that process, so one of its own stands in, and the hook is removed before anything can come through it.
-    /// </summary>
-    private static string Hook(int kind, uint thread)
+    private static nint CanUnload(string library, out nint module)
     {
-        nint library;
-        fixed (char* name = "user32.dll") library = GetModuleHandleW(name);
-        var hook = SetWindowsHookExW(kind, (delegate* unmanaged<int, nint, nint, nint>)GetProcAddress(library, "DefWindowProcW"), library, thread);
-        if (hook == 0) return $"refused (error {Marshal.GetLastPInvokeError()})";
-        UnhookWindowsHookEx(hook);
-        return "INSTALLED (a library of the probe's would see the keys)";
+        // Only from the folder of Windows.
+        fixed (char* name = library) module = LoadLibraryExW(name, 0, 0x800);
+        return module == 0 ? 0 : GetProcAddress(module, "DllCanUnloadNow");
     }
 
     private static void Raw(nint handle)
@@ -410,4 +494,6 @@ internal static unsafe partial class KeysCheck
     [LibraryImport("user32")] private static partial int ShowWindow(nint window, int how);
     [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf8)] private static partial nint GetProcAddress(nint module, string name);
     [LibraryImport("kernel32")] private static partial nint GetModuleHandleW(char* name);
+    [LibraryImport("kernel32")] private static partial nint LoadLibraryExW(char* name, nint file, uint flags);
+    [LibraryImport("kernel32")] private static partial uint GetCurrentThreadId();
 }

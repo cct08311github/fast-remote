@@ -113,7 +113,9 @@ Check("A connection process is refused the list, the key, the program's memory a
 
 Check("What a connection process can open of another is told", () => Probe.Siblings(program, Fact));
 
-Check("What a low process learns of the keys of the main window is measured", () => KeysCheck.Run(Fact));
+Check("A low process does not see the keys of the main window", () => KeysCheck.Run(Fact));
+
+Check("A low process gets no hook into a program of ordinary rights", () => KeysCheck.Reach(Fact));
 
 Check("A disk without labels is told apart and nothing is lost", () => Probe.NoLabels(results, Fact));
 
