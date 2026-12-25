@@ -50,6 +50,9 @@ internal static unsafe partial class Keyboard
     private static readonly List<nint> Visible = [];
     private static readonly List<SeenPrompt> Places = [];
     private static bool _hasHidden;
+    private static readonly Typing Keys = new();
+    // At the last look a connection had the keyboard that should not have it.
+    private static bool _isWrong;
     private static long _raiseUntil, _pushedAt;
     private static readonly KeyboardRule Rule = new();
     // Whether the person clicked into the picture of the connection, which then has the keyboard without being given it.
@@ -116,6 +119,9 @@ internal static unsafe partial class Keyboard
     /// <summary>The highest count of grabs that any connection has reached, see <see cref="GrabRule{T}"/>. For the self-test.</summary>
     public static int MostGrabs => Grabs.Highest;
 
+    /// <summary>What is counted for this process now. For the self-test.</summary>
+    public static int GrabsOf(int process) => Watchdog.Find(process) is { } connection ? Grabs.CountOf(connection) : 0;
+
     /// <summary>The person chose the tab of this process, or clicked on its picture or its prompt.</summary>
     public static void PersonChose(int process)
     {
@@ -176,9 +182,12 @@ internal static unsafe partial class Keyboard
         IsWindowEnabled(window) != 0 && IsWindowEnabled(RootOf(window)) != 0 && IsWindowVisible(window) != 0 && IsIconic(RootOf(window)) == 0;
 
     // A connection has the keyboard that should not have it.
-    private static void Grabbed(int process, long now)
+    private static void Grabbed(int process, long now, nint root)
     {
-        if (Watchdog.Find(process) is { } connection && Grabs.Took(connection, now)) End(connection);
+        // So that the time in which it holds on is seen.
+        _isWrong = true;
+        LookEvery(Often);
+        if (Watchdog.Find(process) is { } connection && Grabs.Took(connection, now, Clicks.IsRead(root, now) && !Keys.IsRecent(now))) End(connection);
     }
 
     // At the start of a look, before anything in it moves the keyboard: one that it was taken from has it again.
@@ -510,6 +519,9 @@ internal static unsafe partial class Keyboard
         const int isSwapped = 23;
         var mainButton = GetSystemMetrics(isSwapped) != 0 ? right : left;
         var pressedOn = Clicks.Buttons(down, pressed, mainButton < 0, (mainButton & 1) != 0, down || pressed || Visible.Count > 0 ? UnderPointer() : 0, now);
+        var input = new InputInfo { Size = (uint)sizeof(InputInfo) };
+        Point at;
+        if (GetLastInputInfo(&input) != 0 && GetCursorPos(&at) != 0) Keys.Look(input.Time, (at.X, at.Y), down || pressed, now);
         if (Clicks.TakeEarly() is not 0 and var early && Watchdog.Find(ProcessOf(early)) is { } its) Grabs.Pressed(its, now);
         var main = (Application.Current as FastRemoteApp)?.Window;
         var shell = main?.TryGetPlatformHandle()?.Handle ?? 0;
@@ -540,8 +552,9 @@ internal static unsafe partial class Keyboard
         }
         // Prompts of Windows appear while a connection signs in, and one that was not clicked must not have the keyboard long.
         // Often while the search is open or the keyboard is held, so that the pointer is read close to where a press was.
-        var isBusy = control || Shortcuts.IsWaitingForRelease || isFresh || _isStuck || hasPrompt || _hasHidden || _refused != 0 || box is not null || Rule.IsHeld || _hadPrompt && _connection is null || _prompt != 0 && Clicks.Answering != _prompt || main?.Tabs.Any(t => t is RdpTab { ProcessId: not 0 } tab && (tab.State == TabState.Connecting || tab.IsAsking)) == true;
+        var isBusy = control || Shortcuts.IsWaitingForRelease || isFresh || _isStuck || hasPrompt || _hasHidden || _refused != 0 || _isWrong || box is not null || Rule.IsHeld || _hadPrompt && _connection is null || _prompt != 0 && Clicks.Answering != _prompt || main?.Tabs.Any(t => t is RdpTab { ProcessId: not 0 } tab && (tab.State == TabState.Connecting || tab.IsAsking)) == true;
         LookEvery(isBusy ? Often : Rarely);
+        _isWrong = false;
 
         var wasSearching = box is not null;
         if (box?.TryGetPlatformHandle()?.Handle is { } search && LookAtSearch(box, search, inFront, shell, pressedOn, hasPrompt)) box = null;
@@ -612,7 +625,7 @@ internal static unsafe partial class Keyboard
         {
             Note("back to the prompt that is answered");
             TakenBack++;
-            Grabbed(owner, now);
+            Grabbed(owner, now, root);
             Put(IsChild(answered, _inPrompt) != 0 ? _inPrompt : answered, inFront: true);
             // Read back. A prompt that nobody clicked must not be left with the keyboard: Enter would answer it.
             if (IsInOtherPrompt(answered, shell))
@@ -639,7 +652,7 @@ internal static unsafe partial class Keyboard
             }
             TakenBack++;
             // That a prompt gave the keyboard up is only believed at a later look: one that holds on can still be clicked.
-            Grabbed(owner, now);
+            Grabbed(owner, now, root);
             Note(step == PromptStep.TakeBack ? "taking back from a prompt" : "escalating against a prompt");
             if (step == PromptStep.TakeBack)
             {
@@ -693,7 +706,7 @@ internal static unsafe partial class Keyboard
         TakenBack++;
         // By the program itself and at once, also when a connection is then asked to take it: only so is it known that one
         // which has it after this took it again, and was not just waiting for another to take it.
-        Grabbed(owner, now);
+        Grabbed(owner, now, root);
         PutOrNowhere(Usable(shell), owner);
         GiveBack(shell);
         // Nothing here can be clicked, so it is read back at once: one that grabs again right away counts again.
@@ -939,6 +952,11 @@ internal static unsafe partial class Keyboard
         public int X, Y;
     }
 
+    private struct InputInfo
+    {
+        public uint Size, Time;
+    }
+
     private struct MonitorInfo
     {
         public uint Size;
@@ -984,6 +1002,7 @@ internal static unsafe partial class Keyboard
     [LibraryImport("gdi32")] private static partial int DeleteObject(nint item);
     [LibraryImport("user32")] private static partial nint MonitorFromRect(int* area, uint otherwise);
     [LibraryImport("user32")] private static partial int GetMonitorInfoW(nint monitor, MonitorInfo* info);
+    [LibraryImport("user32")] private static partial int GetLastInputInfo(InputInfo* info);
     [LibraryImport("gdi32")] private static partial int GetRgnBox(nint region, int* box);
     [LibraryImport("dwmapi")] private static partial int DwmGetWindowAttribute(nint window, uint which, int* value, uint size);
     [LibraryImport("user32")] private static partial int GetCursorPos(Point* point);

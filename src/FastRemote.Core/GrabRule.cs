@@ -9,8 +9,11 @@ namespace FastRemote.Core;
 /// right to it and was found without it before. One that is only seen to have it still counts once in
 /// <see cref="ApartOfAPrompt"/>, whatever came of taking it back: also one that the program cannot take it from must not
 /// have it for good. That is time in which the program looked. From one look to the next at most <see cref="MostOfALook"/>
-/// of it counts, so a computer that stood still, or was asleep, ends nobody. Not answering is no excuse: a process could
-/// just do that.
+/// of it counts, so a computer that stood still, or was asleep, ends nobody. So with looks more than about 270 ms apart
+/// holding on ends nobody either: the program looks often while one holds on. Not answering is no excuse: a process could
+/// just do that. A prompt that the person is reading is an excuse, as long as nobody types: where Windows does not let the
+/// program take the keyboard from it, a question that is left open would else end its connection. What is typed then is
+/// what it could take, so that time counts.
 /// </para>
 /// <para>
 /// It also counts when the program has taken the keyboard from it and it has it again, at once or at a later look. Every
@@ -71,14 +74,18 @@ public sealed class GrabRule<T> where T : class
     /// <summary>The highest count that any connection has reached. For the self-test.</summary>
     public int Highest { get; private set; }
 
+    /// <summary>What is counted for this one now. For the self-test.</summary>
+    public int CountOf(T who) => _all.TryGetValue(who, out var its) ? its.Times.Count : 0;
+
     /// <summary>One that should not have the keyboard has it at this look. True when it is to be ended.</summary>
     /// <param name="who">The connection.</param>
     /// <param name="now">In milliseconds.</param>
-    public bool Took(T who, long now)
+    /// <param name="isRead">It has it with a prompt that the person sees, and nobody types.</param>
+    public bool Took(T who, long now, bool isRead = false)
     {
         var its = Of(who);
         if (!its.IsHolding) return Count(its, now);
-        its.Held += Math.Min(now - its.SeenAt, MostOfALook);
+        if (!isRead) its.Held += Math.Min(now - its.SeenAt, MostOfALook);
         its.SeenAt = now;
         return its.Held >= ApartOfAPrompt && Count(its, now);
     }

@@ -242,6 +242,38 @@ public sealed class PromptTests
     }
 
     [Fact]
+    public void OneThatStandsThereCanBeRead()
+    {
+        var clicks = new PromptClicks();
+        clicks.Saw([At(Prompt, under: 1)], 0);
+        Assert.False(clicks.IsRead(Prompt, 0));
+        // Put above the main window meanwhile.
+        clicks.Saw([At(Prompt)], 500);
+        Assert.True(clicks.IsRead(Prompt, 500));
+        Assert.False(clicks.IsRead(Other, 500));
+        clicks.Saw([At(Prompt) with { IsCovered = true }], 530);
+        Assert.False(clicks.IsRead(Prompt, 530));
+        clicks.Saw([At(Prompt, left: 201)], 560);
+        Assert.False(clicks.IsRead(Prompt, 560));
+    }
+
+    [Fact]
+    public void OnlyInputThatIsNotTheMouseIsAKey()
+    {
+        var keys = new Typing();
+        keys.Look(10, (1, 1), false, 0);
+        // The pointer moved, then a button went down and up.
+        keys.Look(20, (2, 1), false, 30);
+        keys.Look(30, (2, 1), true, 60);
+        keys.Look(40, (2, 1), false, 90);
+        keys.Look(40, (2, 1), false, 120);
+        Assert.False(keys.IsRecent(120));
+        keys.Look(50, (2, 1), false, 150);
+        Assert.True(keys.IsRecent(1150));
+        Assert.False(keys.IsRecent(1151));
+    }
+
+    [Fact]
     public void OnlyTheMainButtonChooses() => Assert.Equal((0, Prompt), PressedAt(3000, _ => At(Prompt), isMain: false));
 
     [Fact]

@@ -49,6 +49,33 @@ public sealed class GrabRuleTests
     }
 
     [Fact]
+    public void ItIsEndedAlsoWhenTheProgramCannotLookOften() => Assert.InRange(HoldsOn(250, Span)!.Value, 1, Span);
+
+    [Fact]
+    public void APromptThatIsLeftOpenIsNoGrabUntilSomebodyTypes()
+    {
+        var now = 0;
+        for (; now < 10 * 60_000; now += 30) Assert.False(_rule.Took("a", now, isRead: true));
+        Assert.Equal(1, _rule.Highest);
+        var from = now;
+        for (; !_rule.Took("a", now); now += 30) Assert.True(now - from < Span);
+        Assert.InRange(now - from, Most * GrabRule<string>.ApartOfAPrompt, Span);
+    }
+
+    [Fact]
+    public void APromptThatTakesItAgainIsCountedAlsoWhenItCanBeRead()
+    {
+        // The program takes it each time, and it is back at once.
+        var now = 0;
+        for (; !_rule.Took("a", now, isRead: true); now += 30)
+        {
+            if (_rule.Move("a", () => true, () => "a", now, GrabRule<string>.ApartOfAPrompt)) break;
+            Assert.True(now < Span);
+        }
+        Assert.Equal(Most + 1, _rule.Highest);
+    }
+
+    [Fact]
     public void AComputerThatStoodStillEndsNobody()
     {
         // Two looks with a minute in between, a few times.

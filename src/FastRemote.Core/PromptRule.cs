@@ -88,8 +88,9 @@ public sealed class PromptClicks
 
     // The keyboard can arrive a moment after the press. An older press is about something else.
     private const long Fresh = 1000, Arrival = 500;
-    // Where each prompt is, and since when it could be clicked there. At this look and at the one before.
-    private Dictionary<nint, (SeenPrompt Prompt, long Since)> _seen = [], _before = [];
+    // Where each prompt is, and since when it could be clicked there, and since when it is there at all. At this look and at
+    // the one before.
+    private Dictionary<nint, (SeenPrompt Prompt, long Since, long Placed)> _seen = [], _before = [];
     private long? _coveredAt;
     private bool _isDown, _isMainDown, _arrived;
     private nint _on, _under, _early;
@@ -132,17 +133,23 @@ public sealed class PromptClicks
     /// </summary>
     public void Saw(IReadOnlyList<SeenPrompt> visible, long now)
     {
-        var seen = new Dictionary<nint, (SeenPrompt Prompt, long)>();
+        var seen = new Dictionary<nint, (SeenPrompt Prompt, long, long)>();
         foreach (var prompt in visible)
         {
             var isThere = _seen.TryGetValue(prompt.Window, out var was) && was.Prompt.IsWhere(prompt);
-            seen[prompt.Window] = (prompt, isThere && prompt.Under >= was.Prompt.Under ? was.Since : now);
+            seen[prompt.Window] = (prompt, isThere && prompt.Under >= was.Prompt.Under ? was.Since : now, isThere ? was.Placed : now);
         }
         if (Answering == 0 || !seen.TryGetValue(Answering, out var chosen) || !chosen.Prompt.IsCovered) _coveredAt = null;
         else if (now - (_coveredAt ??= now) >= Behind) (Answering, _coveredAt) = (0, null);
         (_before, _seen) = (_seen, seen);
         (_lookedBefore, _lookedAt) = (_lookedAt, now);
     }
+
+    /// <summary>
+    /// Whether this is a prompt that the person sees and can be reading: plainly visible, not behind the program, and in
+    /// one place for a while. That the program put it above its own window does not start this again.
+    /// </summary>
+    public bool IsRead(nint window, long now) => _seen.TryGetValue(window, out var its) && !its.Prompt.IsCovered && now - its.Placed >= Stands;
 
     /// <summary>
     /// The prompt that was just pressed on and not chosen by it, or 0: too soon, or with the other button. Each press says
@@ -195,6 +202,32 @@ public sealed class PromptClicks
         _seen.Clear();
         _before.Clear();
     }
+}
+
+/// <summary>
+/// When a key was last pressed, whichever window got it. Windows says when the last input came, and what moved the pointer
+/// or a button was no key. Which key it was is not asked.
+/// </summary>
+public sealed class Typing
+{
+    private const long Lasts = 1000;
+    private uint? _input;
+    private (int, int) _pointer;
+    private bool _wasDown;
+    private long? _at;
+
+    /// <param name="input">When the last input came, as Windows says it.</param>
+    /// <param name="pointer">Where the pointer is.</param>
+    /// <param name="isButton">A button of the mouse is down, or was pressed since the look before.</param>
+    /// <param name="now">In milliseconds.</param>
+    public void Look(uint input, (int, int) pointer, bool isButton, long now)
+    {
+        if (_input is { } before && input != before && pointer == _pointer && !isButton && !_wasDown) _at = now;
+        (_input, _pointer, _wasDown) = (input, pointer, isButton);
+    }
+
+    /// <summary>Whether a key was pressed in the last second.</summary>
+    public bool IsRecent(long now) => now - _at <= Lasts;
 }
 
 /// <summary>A prompt that can be seen, where it is, and under how many windows of the program itself that overlap it.</summary>
