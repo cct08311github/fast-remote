@@ -308,6 +308,12 @@ internal sealed partial class RdpTab : Tab
         }
     }
 
+    /// <summary>Only on the person's click, and only into the connection that is in front.</summary>
+    public void SendCtrlAltDel()
+    {
+        if (Window.Current == this && State == TabState.Connected) _process?.Send(new SessionCommand("ctrl-alt-del"));
+    }
+
     public override void TakeKeyboard()
     {
         if (_process is { } process) Keyboard.There(process);

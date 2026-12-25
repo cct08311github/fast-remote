@@ -19,7 +19,7 @@ internal sealed unsafe partial class RdpControl : IDisposable
     internal static readonly Guid NonScriptable = new("4f6996d5-d7b1-412c-b0ff-063718566907");
     // IMsRdpExtendedSettings takes settings by their names.
     internal static readonly Guid Extended = new("302d8188-0052-4807-806a-362b628f9ac5");
-    internal const int PutProperty = 3;
+    internal const int PutProperty = 3, SendKeys = 14;
     internal const int PutPassword = 3, PutParentWindow = 15, PutPromptForCredentials = 19, PutNegotiateSecurity = 21, PutAllowPrompting = 63;
     private static readonly Guid ConnectionPoints = new("b196b284-bab4-101a-b69c-00aa00341d07");
     private static readonly Guid Events = new("336d5562-efa8-482e-8cb3-c5c0fc7a7db6");
@@ -135,6 +135,22 @@ internal sealed unsafe partial class RdpControl : IDisposable
         }
         finally { Marshal.Release(target); }
         _client.Call("Connect");
+    }
+
+    /// <summary>
+    /// Ctrl+Alt+Del for the remote computer: Ctrl+Alt+End, which Remote Desktop takes for it, through the control's own
+    /// SendKeys, so into this session and no other. Once; nothing sends it again.
+    /// </summary>
+    public void SendCtrlAltDel()
+    {
+        // Ctrl, Alt and End down, then up in the other order, each as the second number of its WM_KEYDOWN: the repeat
+        // count, the scan code, the flag of an extended key, and for a key that goes up the two top bits.
+        const int ctrl = 0x001D0001, alt = 0x00380001, end = 0x014F0001, up = unchecked((int)0xC0000000);
+        var keys = stackalloc int[] { ctrl, alt, end, end | up, alt | up, ctrl | up };
+        var released = stackalloc short[] { 0, 0, 0, -1, -1, -1 };
+        var target = Dispatch.Query(_client.Pointer, NonScriptable);
+        try { Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, int, short*, int*, int>)(*(nint**)target)[SendKeys])(target, 6, released, keys)); }
+        finally { Marshal.Release(target); }
     }
 
     /// <summary>So the text is as large as on this computer. A control that does not know the setting keeps its own.</summary>

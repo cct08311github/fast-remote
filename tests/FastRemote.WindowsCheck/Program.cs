@@ -82,7 +82,7 @@ Check("The members of the control are where this program expects them", () =>
 {
     var slots = TypeLibrary.Slots("mstscax.dll", RdpControl.NonScriptable);
     Require(slots["put_ClearTextPassword"] == RdpControl.PutPassword && slots["put_UIParentWindowHandle"] == RdpControl.PutParentWindow && slots["put_PromptForCredentials"] == RdpControl.PutPromptForCredentials
-        && slots["put_NegotiateSecurityLayer"] == RdpControl.PutNegotiateSecurity && slots["put_AllowPromptingForCredentials"] == RdpControl.PutAllowPrompting
+        && slots["SendKeys"] == RdpControl.SendKeys && slots["put_NegotiateSecurityLayer"] == RdpControl.PutNegotiateSecurity && slots["put_AllowPromptingForCredentials"] == RdpControl.PutAllowPrompting
         && TypeLibrary.Slots("mstscax.dll", RdpControl.Extended)["put_Property"] == RdpControl.PutProperty, "A member is somewhere else.");
 });
 

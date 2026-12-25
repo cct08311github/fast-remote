@@ -267,6 +267,12 @@ internal sealed class MainWindow : Window
         // A question waits until the person comes here.
         if (tab.IsWaitingForAnswer) ((StackPanel)head.Child).Children.Insert(2, Look.Text("需要回答", Look.Danger, 11, FontWeight.SemiBold));
         ToolTip.SetTip(head, $"{Book.Now.PathOf(tab.Host)}\n{tab.Host.Address}　{tab.Detail}".Trim());
+        if (OperatingSystem.IsWindows() && tab is RdpTab { State: TabState.Connected } remote)
+        {
+            var send = new MenuItem { Header = "送出 Ctrl+Alt+Del（鍵盤可按 Ctrl+Alt+End）", IsEnabled = current };
+            send.Click += (_, _) => { if (OperatingSystem.IsWindows()) remote.SendCtrlAltDel(); };
+            head.ContextFlyout = new MenuFlyout { Items = { send } };
+        }
         head.PointerPressed += (_, e) =>
         {
             var button = e.GetCurrentPoint(head).Properties;
