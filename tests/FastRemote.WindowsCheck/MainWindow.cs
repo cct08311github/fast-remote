@@ -271,6 +271,17 @@ internal sealed unsafe partial class MainWindow : IDisposable
         return (info.Focus, process);
     }
 
+    /// <summary>The window that gets what is typed, also when it is only active and has no focus, and its process. As the program sees it.</summary>
+    public static (nint Window, uint Process) Keyboard()
+    {
+        var info = new GuiInfo { Size = (uint)sizeof(GuiInfo) };
+        if (GetGUIThreadInfo(0, &info) == 0) info = default;
+        var window = KeysGo.To(info.Focus, info.Active, info.Focus == 0 && info.Active == 0 ? GetForegroundWindow() : 0);
+        uint process = 0;
+        if (window != 0) GetWindowThreadProcessId(window, &process);
+        return (window, process);
+    }
+
     public static (int X, int Y) Corner(nint window)
     {
         var point = stackalloc int[2];

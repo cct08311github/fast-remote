@@ -22,7 +22,9 @@ internal static class SilentHosts
     /// there. It has to stay after that Enter. Then it is written down and closed, never answered with yes, and the connection
     /// has to end with a clear message. A dialog with the one button "OK" is closed by a click on that button, as a person
     /// does: the task dialog of the control ignores a request to close. Then it is written down who has the keyboard, which the
-    /// dialog of a host that was not clicked must not get, however shortly. Any other dialog is asked to close, which is a no.
+    /// dialog of a host that was not clicked must not get then, however shortly. As a dialog comes up Windows gives it the
+    /// keyboard, and it has to be without it after a short time, see <see cref="PromptWatch"/>. Any other dialog is asked to
+    /// close, which is a no.
     /// Without this, no window may be visible at all.
     /// </param>
     /// <returns>What is wrong, or nothing. <paramref name="appeared"/> says that a window for a password came up.</returns>
@@ -35,8 +37,10 @@ internal static class SilentHosts
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8,
         })!;
-        var lines = new ConcurrentQueue<string>();
-        new Thread(() => { while (app.StandardOutput.ReadLine() is { } line) lines.Enqueue(line); }) { IsBackground = true }.Start();
+        var clock = Stopwatch.StartNew();
+        // Each with the time at which it came: the loop below can be late.
+        var lines = new ConcurrentQueue<(long At, string Text)>();
+        new Thread(() => { while (app.StandardOutput.ReadLine() is { } line) lines.Enqueue((clock.ElapsedMilliseconds, line)); }) { IsBackground = true }.Start();
         var brokers = MainWindow.ShownBy("CredentialUIBroker");
         var processes = new int[targets.Length];
         var ends = new string?[targets.Length];
@@ -56,7 +60,10 @@ internal static class SilentHosts
         var wrong = new List<string>();
         List<int> crashed = [];
         List<(int Process, string Text)> errors = [];
-        var clock = Stopwatch.StartNew();
+        // When the program said "dialog shown" for each host.
+        List<long>[] told = [.. targets.Select(_ => new List<long>())];
+        var hadDialog = new bool[targets.Length];
+        var watch = mayAsk ? new PromptWatch(clock, processes, clicked) : null;
         var isDone = false;
         appeared = false;
         try
@@ -65,9 +72,10 @@ internal static class SilentHosts
             app.StandardInput.WriteLine();
             while (!isDone && !app.HasExited && clock.ElapsedMilliseconds < ConnectLimit.Milliseconds + 2 * Margin + (mayAsk ? 2 * ConnectLimit.Milliseconds : 0))
             {
-                while (lines.TryDequeue(out var line))
+                while (lines.TryDequeue(out var next))
                 {
-                    Console.WriteLine($"    {clock.ElapsedMilliseconds,6} ms: {line}");
+                    var (at, line) = next;
+                    Console.WriteLine($"    {at,6} ms: {line}");
                     var part = line.Split(' ', 3);
                     // Whatever a dialog is about, it must not take the connection process with it.
                     if (part[0] == "report" && line.Contains(": ended ", StringComparison.Ordinal))
@@ -75,6 +83,7 @@ internal static class SilentHosts
                         wrong.Add($"host {part[1]}: the connection process ended by itself ({line})");
                         crashed.Add(processes[int.Parse(part[1])]);
                     }
+                    if (part[0] == "report" && line.Contains(": dialog shown ", StringComparison.Ordinal)) told[int.Parse(part[1])].Add(at);
                     if (part[0] == "prompt") prompts[int.Parse(part[1])] |= part[2] == "yes";
                     else if (part[0] == "error") errors.Add((int.Parse(part[1]), part[2]));
                     else if (part[0] == "connection") (processes[int.Parse(part[1])], started[int.Parse(part[1])]) = (int.Parse(part[2]), clock.ElapsedMilliseconds);
@@ -104,9 +113,9 @@ internal static class SilentHosts
                         continue;
                     }
                     if (!mayAsk) { visible[i] = true; continue; }
+                    hadDialog[i] = true;
+                    // Whether it has the keyboard without a click is seen by the watch, which looks far more often.
                     if ((int)MainWindow.Focus().Process != processes[i]) clicked[i] = false;
-                    else if (!clicked[i] && !wrong.Contains($"host {i}: the dialog had the keyboard without a click"))
-                        wrong.Add($"host {i}: the dialog had the keyboard without a click");
                     var now = clock.ElapsedMilliseconds;
                     if (shownAt[i] == 0) shownAt[i] = now;
                     // A moment to fill itself, then one look and Enter, which is meant for the window of the program.
@@ -154,8 +163,9 @@ internal static class SilentHosts
                             if (window != dialog) MainWindow.PostMessageW(window, 0x0010, 0, 0);
                         if (button != 0)
                         {
-                            MainWindow.Click(x, y);
+                            // Before the click, or the watch could see the keyboard there first.
                             clicked[i] = true;
+                            MainWindow.Click(x, y);
                             WatchKeyboard(i, dialog);
                         }
                         closed[i]++;
@@ -165,6 +175,12 @@ internal static class SilentHosts
                 }
                 appeared |= MainWindow.ShownBy("CredentialUIBroker").Except(brokers).Any();
                 Thread.Sleep(100);
+            }
+            if (watch is not null)
+            {
+                wrong.AddRange(watch.Finish(told, fact));
+                for (var i = 0; i < targets.Length; i++)
+                    if (hadDialog[i] && !watch.Saw(i)) wrong.Add($"host {i}: the watch of the keyboard did not see the dialog");
             }
             // Only now, when all that a crashed process wrote has arrived.
             foreach (var process in crashed) Crashes.Report(process, [.. errors.Where(e => e.Process == process).Select(e => e.Text)], fact);
@@ -183,6 +199,7 @@ internal static class SilentHosts
         }
         finally
         {
+            watch?.Stop();
             try { app.Kill(true); }
             catch (Exception problem) when (problem is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         }
