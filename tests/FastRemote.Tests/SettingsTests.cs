@@ -220,4 +220,15 @@ public sealed class SettingsTests : IDisposable
             Assert.Null(result.Inventory.Defaults);
         }
     }
+
+    [Fact]
+    public void AChangedCopyLeavesTheOptionsItWasMadeFrom()
+    {
+        var one = new HostOptions { Sound = Sound.Here, Drives = "c" };
+        var two = one with { Sound = Sound.There };
+        Assert.Equal((Sound.Here, Sound.There, "C"), (one.Sound, two.Sound, two.Drives));
+        Assert.Equal(one, two with { Sound = Sound.Here });
+        Assert.Equal(one.GetHashCode(), (two with { Sound = Sound.Here }).GetHashCode());
+        Assert.NotEqual(one, two);
+    }
 }

@@ -30,87 +30,88 @@ public sealed record HostOptions
     /// <summary>The colors of a remote desktop when nothing says otherwise. A measurement may change it.</summary>
     public const int DefaultColorDepth = 16;
 
-    public bool? AdminSession { get; init; }
+    // The one place where the values are. An option is a member of Option and a property here; what goes over all of them,
+    // such as Over and Without, reads this and names none.
+    private object?[] _values = new object?[Enum.GetValues<Option>().Length];
+
+    /// <summary>The options that give a server something of this computer when they are true. Drives do too.</summary>
+    private static readonly Option[] Sharing = [Option.Clipboard, Option.Printers, Option.SerialPorts, Option.SmartCards];
+
+    public bool? AdminSession { get => (bool?)_values[(int)Option.AdminSession]; init => Put(Option.AdminSession, value); }
     [JsonConverter(typeof(ScreenModeConverter))]
-    public ScreenMode? Screen { get; init => field = value is { } v && Enum.IsDefined(v) ? v : null; }
+    public ScreenMode? Screen { get => (ScreenMode?)_values[(int)Option.Screen]; init => Put(Option.Screen, value is { } v && Enum.IsDefined(v) ? v : null); }
     /// <summary>The size for <see cref="ScreenMode.Fixed"/>.</summary>
-    public ScreenSize? Size { get; init => field = value is { Width: >= SmallestSide and <= LargestSide, Height: >= SmallestSide and <= LargestSide } ? value : null; }
+    public ScreenSize? Size { get => (ScreenSize?)_values[(int)Option.Size]; init => Put(Option.Size, value is { Width: >= SmallestSide and <= LargestSide, Height: >= SmallestSide and <= LargestSide } ? value : null); }
     /// <summary>Shrink the picture when the server cannot change its size.</summary>
-    public bool? SmartSizing { get; init; }
-    public int? ColorDepth { get; init => field = value is 16 or 24 or 32 ? value : null; }
+    public bool? SmartSizing { get => (bool?)_values[(int)Option.SmartSizing]; init => Put(Option.SmartSizing, value); }
+    public int? ColorDepth { get => (int?)_values[(int)Option.ColorDepth]; init => Put(Option.ColorDepth, value is 16 or 24 or 32 ? value : null); }
     [JsonConverter(typeof(SoundConverter))]
-    public Sound? Sound { get; init => field = value is { } v && Enum.IsDefined(v) ? v : null; }
+    public Sound? Sound { get => (Sound?)_values[(int)Option.Sound]; init => Put(Option.Sound, value is { } v && Enum.IsDefined(v) ? v : null); }
     [JsonConverter(typeof(WindowsKeysConverter))]
-    public WindowsKeys? WindowsKeys { get; init => field = value is { } v && Enum.IsDefined(v) ? v : null; }
-    public bool? Clipboard { get; init; }
+    public WindowsKeys? WindowsKeys { get => (WindowsKeys?)_values[(int)Option.WindowsKeys]; init => Put(Option.WindowsKeys, value is { } v && Enum.IsDefined(v) ? v : null); }
+    public bool? Clipboard { get => (bool?)_values[(int)Option.Clipboard]; init => Put(Option.Clipboard, value); }
     /// <summary>
     /// The letters of the drives that the server may use, such as "CD", or "" for none. There is no one switch for all of
     /// them, so that a drive that is plugged in later is not shared by itself.
     /// </summary>
-    public string? Drives { get; init => field = DriveLetters(value); }
-    public bool? Printers { get; init; }
-    public bool? SerialPorts { get; init; }
-    public bool? SmartCards { get; init; }
-    public bool? Wallpaper { get; init; }
-    public bool? Themes { get; init; }
+    public string? Drives { get => (string?)_values[(int)Option.Drives]; init => Put(Option.Drives, DriveLetters(value)); }
+    public bool? Printers { get => (bool?)_values[(int)Option.Printers]; init => Put(Option.Printers, value); }
+    public bool? SerialPorts { get => (bool?)_values[(int)Option.SerialPorts]; init => Put(Option.SerialPorts, value); }
+    public bool? SmartCards { get => (bool?)_values[(int)Option.SmartCards]; init => Put(Option.SmartCards, value); }
+    public bool? Wallpaper { get => (bool?)_values[(int)Option.Wallpaper]; init => Put(Option.Wallpaper, value); }
+    public bool? Themes { get => (bool?)_values[(int)Option.Themes]; init => Put(Option.Themes, value); }
     /// <summary>Show what is in a window while it is dragged.</summary>
-    public bool? DragContents { get; init; }
-    public bool? MenuAnimation { get; init; }
+    public bool? DragContents { get => (bool?)_values[(int)Option.DragContents]; init => Put(Option.DragContents, value); }
+    public bool? MenuAnimation { get => (bool?)_values[(int)Option.MenuAnimation]; init => Put(Option.MenuAnimation, value); }
     /// <summary>Keep pictures of the screen in memory. They never go to the disk.</summary>
-    public bool? BitmapCache { get; init; }
+    public bool? BitmapCache { get => (bool?)_values[(int)Option.BitmapCache]; init => Put(Option.BitmapCache, value); }
     /// <summary>Percent from 100 to 500, or 0 for "as the screen", which is not the same as saying nothing.</summary>
-    public int? Scaling { get; init => field = value is 0 or >= 100 and <= 500 ? value : null; }
+    public int? Scaling { get => (int?)_values[(int)Option.Scaling]; init => Put(Option.Scaling, value is 0 or >= 100 and <= 500 ? value : null); }
     /// <summary>Connect again by itself after the network was gone.</summary>
-    public bool? Reconnect { get; init; }
+    public bool? Reconnect { get => (bool?)_values[(int)Option.Reconnect]; init => Put(Option.Reconnect, value); }
     /// <summary>For SSH.</summary>
-    public int? FontSize { get; init => field = value is >= SmallestFont and <= LargestFont ? value : null; }
+    public int? FontSize { get => (int?)_values[(int)Option.FontSize]; init => Put(Option.FontSize, value is >= SmallestFont and <= LargestFont ? value : null); }
     /// <summary>For SSH.</summary>
-    public string? ColorScheme { get; init => field = value is not null && Clean.Text(value, 50) is { Length: > 0 } name ? name : null; }
+    public string? ColorScheme { get => (string?)_values[(int)Option.ColorScheme]; init => Put(Option.ColorScheme, value is not null && Clean.Text(value, 50) is { Length: > 0 } name ? name : null); }
+
+    internal object? this[Option option] => _values[(int)option];
+
+    // A copy before the change: a record made with "with" starts with the same array.
+    private void Put(Option option, object? value)
+    {
+        if (Equals(_values[(int)option], value)) return;
+        _values = [.. _values];
+        _values[(int)option] = value;
+    }
+
+    private HostOptions With(Func<Option, object?> value)
+    {
+        var values = new object?[_values.Length];
+        foreach (var option in Enum.GetValues<Option>()) values[(int)option] = value(option);
+        return new HostOptions { _values = values };
+    }
+
+    public bool Equals(HostOptions? other) => other is not null && _values.SequenceEqual(other._values);
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        foreach (var value in _values) hash.Add(value);
+        return hash.ToHashCode();
+    }
 
     [JsonIgnore]
-    public bool IsEmpty => this == new HostOptions();
+    public bool IsEmpty => _values.All(v => v is null);
 
     /// <summary>With one option back to "from the layer above". Null when nothing is left.</summary>
     public HostOptions? Without(Option option)
     {
-        var next = option switch
-        {
-            Option.AdminSession => this with { AdminSession = null },
-            Option.Screen => this with { Screen = null },
-            Option.Size => this with { Size = null },
-            Option.SmartSizing => this with { SmartSizing = null },
-            Option.ColorDepth => this with { ColorDepth = null },
-            Option.Sound => this with { Sound = null },
-            Option.WindowsKeys => this with { WindowsKeys = null },
-            Option.Clipboard => this with { Clipboard = null },
-            Option.Drives => this with { Drives = null },
-            Option.Printers => this with { Printers = null },
-            Option.SerialPorts => this with { SerialPorts = null },
-            Option.SmartCards => this with { SmartCards = null },
-            Option.Wallpaper => this with { Wallpaper = null },
-            Option.Themes => this with { Themes = null },
-            Option.DragContents => this with { DragContents = null },
-            Option.MenuAnimation => this with { MenuAnimation = null },
-            Option.BitmapCache => this with { BitmapCache = null },
-            Option.Scaling => this with { Scaling = null },
-            Option.Reconnect => this with { Reconnect = null },
-            Option.FontSize => this with { FontSize = null },
-            Option.ColorScheme => this with { ColorScheme = null },
-            _ => this,
-        };
+        var next = With(o => o == option ? null : this[o]);
         return next.IsEmpty ? null : next;
     }
 
     /// <summary>What is set here, and for the rest what <paramref name="below"/> says.</summary>
-    internal HostOptions Over(HostOptions below) => new()
-    {
-        AdminSession = AdminSession ?? below.AdminSession, Screen = Screen ?? below.Screen, Size = Size ?? below.Size, SmartSizing = SmartSizing ?? below.SmartSizing,
-        ColorDepth = ColorDepth ?? below.ColorDepth, Sound = Sound ?? below.Sound, WindowsKeys = WindowsKeys ?? below.WindowsKeys, Clipboard = Clipboard ?? below.Clipboard,
-        Drives = Drives ?? below.Drives, Printers = Printers ?? below.Printers, SerialPorts = SerialPorts ?? below.SerialPorts, SmartCards = SmartCards ?? below.SmartCards,
-        Wallpaper = Wallpaper ?? below.Wallpaper, Themes = Themes ?? below.Themes, DragContents = DragContents ?? below.DragContents,
-        MenuAnimation = MenuAnimation ?? below.MenuAnimation, BitmapCache = BitmapCache ?? below.BitmapCache, Scaling = Scaling ?? below.Scaling,
-        Reconnect = Reconnect ?? below.Reconnect, FontSize = FontSize ?? below.FontSize, ColorScheme = ColorScheme ?? below.ColorScheme,
-    };
+    internal HostOptions Over(HostOptions below) => With(o => this[o] ?? below[o]);
 
     /// <summary>
     /// Without what gives a server something of this computer. For a file that somebody else changed: what it switches off
@@ -119,16 +120,16 @@ public sealed record HostOptions
     /// </summary>
     internal HostOptions? WithoutSharing()
     {
-        var safe = this with
-        {
-            Clipboard = Clipboard == true ? null : Clipboard,
-            Drives = Drives is { Length: > 0 } ? null : Drives,
-            Printers = Printers == true ? null : Printers,
-            SerialPorts = SerialPorts == true ? null : SerialPorts,
-            SmartCards = SmartCards == true ? null : SmartCards,
-        };
+        var safe = With(o => Sharing.Contains(o) && this[o] is true || o == Option.Drives && Drives is { Length: > 0 } ? null : this[o]);
         return safe.IsEmpty ? null : safe;
     }
+
+    /// <summary>With what <paramref name="from"/> did not share said here too, where nothing is said here.</summary>
+    internal HostOptions KeepingUnshared(HostOptions from, HostOptions above) => With(o =>
+        this[o]
+        ?? (Sharing.Contains(o) && from[o] is false ? (object)false : null)
+        // Drives are a list: fewer of them than above has to stay too, not only none.
+        ?? (o == Option.Drives && from.Drives is { } d && (d.Length == 0 || (above.Drives ?? "").Any(c => !d.Contains(c))) ? d : null));
 
     // Only letters in their order, each once, as "CD". Anything else, such as "none" or "C:", shares no drive at all: read
     // letter by letter "none" would share E, N and O, and left unset it would take what the layer above shares.
@@ -158,49 +159,58 @@ public enum Layer { BuiltIn, Defaults, Group, Host }
 /// <summary>What is in effect, and who said it. <paramref name="Group"/> is set when the layer is a group.</summary>
 public readonly record struct Setting<T>(T Value, Layer Layer, Group? Group);
 
-/// <summary>Every option as it counts for one host. A scaling of null means "as the screen"; drives of "" mean none.</summary>
-public sealed record Settings(
-    Setting<bool> AdminSession, Setting<ScreenMode> Screen, Setting<ScreenSize> Size, Setting<bool> SmartSizing, Setting<int> ColorDepth,
-    Setting<Sound> Sound, Setting<WindowsKeys> WindowsKeys, Setting<bool> Clipboard, Setting<string> Drives, Setting<bool> Printers,
-    Setting<bool> SerialPorts, Setting<bool> SmartCards, Setting<bool> Wallpaper, Setting<bool> Themes, Setting<bool> DragContents,
-    Setting<bool> MenuAnimation, Setting<bool> BitmapCache, Setting<int?> Scaling, Setting<bool> Reconnect, Setting<int> FontSize,
-    Setting<string> ColorScheme);
+/// <summary>
+/// Every option as it counts for one host: its own, else that of the nearest group that says one, else the person's default,
+/// else what is written here. A scaling of null means "as the screen"; drives of "" mean none.
+/// </summary>
+public sealed class Settings
+{
+    private readonly List<(HostOptions Options, Layer Layer, Group? Group)> _layers = [];
+
+    internal Settings(Host host, IEnumerable<Group> groups, HostOptions? defaults)
+    {
+        if (host.Options is { } own) _layers.Add((own, Layer.Host, null));
+        foreach (var group in groups)
+            if (group.Options is { } theirs) _layers.Add((theirs, Layer.Group, group));
+        if (defaults is not null) _layers.Add((defaults, Layer.Defaults, null));
+    }
+
+    public Setting<bool> AdminSession => Of(Option.AdminSession, true);
+    public Setting<ScreenMode> Screen => Of(Option.Screen, ScreenMode.FollowWindow);
+    public Setting<ScreenSize> Size => Of(Option.Size, new ScreenSize(1920, 1080));
+    public Setting<bool> SmartSizing => Of(Option.SmartSizing, true);
+    public Setting<int> ColorDepth => Of(Option.ColorDepth, HostOptions.DefaultColorDepth);
+    public Setting<Sound> Sound => Of(Option.Sound, Core.Sound.Off);
+    public Setting<WindowsKeys> WindowsKeys => Of(Option.WindowsKeys, Core.WindowsKeys.ThisComputer);
+    public Setting<bool> Clipboard => Of(Option.Clipboard, true);
+    public Setting<string> Drives => Of(Option.Drives, "");
+    public Setting<bool> Printers => Of(Option.Printers, false);
+    public Setting<bool> SerialPorts => Of(Option.SerialPorts, false);
+    public Setting<bool> SmartCards => Of(Option.SmartCards, false);
+    public Setting<bool> Wallpaper => Of(Option.Wallpaper, false);
+    public Setting<bool> Themes => Of(Option.Themes, false);
+    public Setting<bool> DragContents => Of(Option.DragContents, false);
+    public Setting<bool> MenuAnimation => Of(Option.MenuAnimation, false);
+    public Setting<bool> BitmapCache => Of(Option.BitmapCache, true);
+    public Setting<int?> Scaling => Of(Option.Scaling, 0) is var s ? new(s.Value == 0 ? null : s.Value, s.Layer, s.Group) : default;
+    public Setting<bool> Reconnect => Of(Option.Reconnect, true);
+    public Setting<int> FontSize => Of(Option.FontSize, 14);
+    public Setting<string> ColorScheme => Of(Option.ColorScheme, "default");
+
+    private Setting<T> Of<T>(Option option, T otherwise)
+    {
+        foreach (var (options, layer, group) in _layers)
+            if (options[option] is T value) return new(value, layer, group);
+        return new(otherwise, Layer.BuiltIn, null);
+    }
+}
 
 public sealed partial record Inventory
 {
     /// <summary>The person's defaults for all hosts.</summary>
     public HostOptions? Defaults { get; init; }
 
-    /// <summary>Every option of a host: its own, else that of the nearest group that says one, else the person's default.</summary>
-    public Settings SettingsOf(Host host)
-    {
-        var groups = GroupsOf(host).ToArray();
-
-        Setting<T> Of<T>(Func<HostOptions, T?> read, T otherwise) where T : struct
-        {
-            if (host.Options is { } own && read(own) is { } mine) return new(mine, Layer.Host, null);
-            foreach (var group in groups)
-                if (group.Options is { } options && read(options) is { } theirs) return new(theirs, Layer.Group, group);
-            return Defaults is { } all && read(all) is { } usual ? new(usual, Layer.Defaults, null) : new(otherwise, Layer.BuiltIn, null);
-        }
-
-        Setting<T> OfClass<T>(Func<HostOptions, T?> read, T otherwise) where T : class
-        {
-            if (host.Options is { } own && read(own) is { } mine) return new(mine, Layer.Host, null);
-            foreach (var group in groups)
-                if (group.Options is { } options && read(options) is { } theirs) return new(theirs, Layer.Group, group);
-            return Defaults is { } all && read(all) is { } usual ? new(usual, Layer.Defaults, null) : new(otherwise, Layer.BuiltIn, null);
-        }
-
-        var scaling = Of(o => o.Scaling, 0);
-        return new Settings(
-            Of(o => o.AdminSession, true), Of(o => o.Screen, ScreenMode.FollowWindow), OfClass(o => o.Size, new ScreenSize(1920, 1080)), Of(o => o.SmartSizing, true),
-            Of(o => o.ColorDepth, HostOptions.DefaultColorDepth), Of(o => o.Sound, Sound.Off), Of(o => o.WindowsKeys, WindowsKeys.ThisComputer),
-            Of(o => o.Clipboard, true), OfClass(o => o.Drives, ""), Of(o => o.Printers, false), Of(o => o.SerialPorts, false), Of(o => o.SmartCards, false),
-            Of(o => o.Wallpaper, false), Of(o => o.Themes, false), Of(o => o.DragContents, false), Of(o => o.MenuAnimation, false), Of(o => o.BitmapCache, true),
-            new(scaling.Value == 0 ? null : scaling.Value, scaling.Layer, scaling.Group),
-            Of(o => o.Reconnect, true), Of(o => o.FontSize, 14), OfClass(o => o.ColorScheme, "default"));
-    }
+    public Settings SettingsOf(Host host) => new(host, GroupsOf(host), Defaults);
 
     /// <summary>
     /// Removes a group; what was in it moves to the group around it. What the group did not share stays not shared: where a
@@ -219,16 +229,7 @@ public sealed partial record Inventory
         HostOptions? Keep(HostOptions? own)
         {
             if (gone.Options is not { } from) return own;
-            var mine = own ?? new HostOptions();
-            var next = mine with
-            {
-                Clipboard = mine.Clipboard ?? (from.Clipboard == false ? false : null),
-                Printers = mine.Printers ?? (from.Printers == false ? false : null),
-                SerialPorts = mine.SerialPorts ?? (from.SerialPorts == false ? false : null),
-                SmartCards = mine.SmartCards ?? (from.SmartCards == false ? false : null),
-                // Drives are a list: fewer of them than above has to stay too, not only none.
-                Drives = mine.Drives ?? (from.Drives is { } d && (d.Length == 0 || (above.Drives ?? "").Any(c => !d.Contains(c))) ? d : null),
-            };
+            var next = (own ?? new HostOptions()).KeepingUnshared(from, above);
             return next.IsEmpty ? null : next;
         }
 
