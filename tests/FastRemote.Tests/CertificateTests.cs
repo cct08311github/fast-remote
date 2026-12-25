@@ -46,6 +46,7 @@ public sealed class CertificateTests : IDisposable
     public void OtherAnswers()
     {
         Assert.Equal(Negotiation.NoTls, CertificateRule.Read([3, 0, 0, 11, 6, 0xD0, 0, 0, 0, 0, 0]));
+        Assert.Equal(Negotiation.NotRdp, CertificateRule.Read([3, 0, 0, 11, 6, 0xD0, 0, 0, 0, 0, 0, 0]));
         Assert.Equal(Negotiation.NotRdp, CertificateRule.Read("HTTP/1.1 400"u8));
         Assert.Equal(Negotiation.NotRdp, CertificateRule.Read([22, 3, 3]));
         // Too long, too short, and a length that no confirm has, decided from the header alone.
