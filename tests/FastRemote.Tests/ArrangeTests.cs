@@ -1,4 +1,4 @@
-using FastRemote.Core;
+﻿using FastRemote.Core;
 using Xunit;
 
 namespace FastRemote.Tests;
@@ -301,13 +301,16 @@ public sealed class ArrangeTests
         };
         Guid? GroupIn(Inventory list) => random.Next(4) == 0 || list.Groups.Count == 0 ? null : Any(list.Groups).Id;
         var account = new Account { Id = Guid.NewGuid(), Name = "a", User = "u" };
-        Host NewHost(Inventory list) => new() { Id = Guid.NewGuid(), Name = "h", Address = "192.0.2.1", Group = GroupIn(list), Options = Options(), Account = random.Next(2) == 0 ? account.Id : null };
+        // The group that the step moved, or moved into: later edits add there more often than elsewhere.
+        Guid? moved = null;
+        Guid? Where(Inventory list) => moved is { } m && random.Next(2) == 0 && list.Groups.Any(g => g.Id == m) ? m : GroupIn(list);
+        Host NewHost(Inventory list) => new() { Id = Guid.NewGuid(), Name = "h", Address = "192.0.2.1", Group = Where(list), Options = Options(), Account = random.Next(2) == 0 ? account.Id : null };
 
         Inventory Edit(Inventory list)
         {
             var kind = random.Next(9);
             if (kind == 0) return list with { Hosts = [.. list.Hosts, NewHost(list)] };
-            if (kind == 1) return list with { Groups = [.. list.Groups, new Group { Id = Guid.NewGuid(), Name = "g", Parent = GroupIn(list), Options = Options() }] };
+            if (kind == 1) return list with { Groups = [.. list.Groups, new Group { Id = Guid.NewGuid(), Name = "g", Parent = Where(list), Options = Options() }] };
             if (kind == 2) return list with { Defaults = Options() };
             if (kind == 3 && list.Groups.Count > 0) return ChangeGroup(list, Any(list.Groups).Id, g => g with { Options = Options() });
             if (kind == 4 && list.Groups.Count > 0) return list.WithoutGroup(Any(list.Groups).Id).WithoutNewSharing(list);
@@ -315,13 +318,17 @@ public sealed class ArrangeTests
             {
                 var moving = Any(list.Groups).Id;
                 var into = GroupIn(list);
-                return list.MayMoveGroup(moving, into) ? list.Moved([], [moving], into).WithoutNewSharing(list) : list;
+                if (!list.MayMoveGroup(moving, into)) return list;
+                moved = moving;
+                return list.Moved([], [moving], into).WithoutNewSharing(list);
             }
             if (list.Hosts.Count == 0) return list;
             var id = Any(list.Hosts).Id;
             if (kind == 6) return list.WithoutHosts([id]);
             if (kind == 7) return Change(list, id, h => h with { Options = Options() });
-            return list.Moved([id], [], GroupIn(list)).WithoutNewSharing(list);
+            var to = GroupIn(list);
+            moved = to;
+            return list.Moved([id], [], to).WithoutNewSharing(list);
         }
 
         static bool[] Flags(Settings s) => [s.Clipboard.Value, s.Printers.Value, s.SerialPorts.Value, s.SmartCards.Value];
@@ -329,6 +336,7 @@ public sealed class ArrangeTests
 
         for (var round = 0; round < 3000; round++)
         {
+            moved = null;
             var before = new Inventory { Accounts = [account], Defaults = Options() };
             for (var i = random.Next(2, 9); i > 0; i--) before = before with { Groups = before.Groups.Count < 3 ? [.. before.Groups, new Group { Id = Guid.NewGuid(), Name = "g", Parent = GroupIn(before), Options = Options() }] : before.Groups, Hosts = [.. before.Hosts, NewHost(before)] };
             before = Allow(before);
@@ -342,14 +350,35 @@ public sealed class ArrangeTests
             var back = undo.Peek(now).TakenBack(before, after, now, out _);
             foreach (var host in back.Hosts)
             {
-                var allowed = new List<Settings>();
-                if (before.Hosts.FirstOrDefault(h => h.Id == host.Id) is { } old) allowed.Add(before.SettingsOf(old));
+                var old = before.Hosts.FirstOrDefault(h => h.Id == host.Id);
                 var present = now.Hosts.FirstOrDefault(h => h.Id == host.Id);
-                if (present is not null) allowed.Add(now.SettingsOf(present));
-                var result = back.SettingsOf(host);
+                NoMore(back.SettingsOf(host), old is null ? null : before.SettingsOf(old), present is null ? null : now.SettingsOf(present));
+                if (present is not null) StaysOff(host.Options, after.Hosts.FirstOrDefault(h => h.Id == host.Id)?.Options, present.Options);
+                Assert.True(host.Allowed is null || host.Allowed == present?.Allowed, $"Round {round} allows more.");
+            }
+            static Settings Inside(Inventory list, Group g) => list.SettingsInside(g.Parent, g.Options);
+            foreach (var group in back.Groups)
+            {
+                var old = before.Groups.FirstOrDefault(g => g.Id == group.Id);
+                var present = now.Groups.FirstOrDefault(g => g.Id == group.Id);
+                NoMore(Inside(back, group), old is null ? null : Inside(before, old), present is null ? null : Inside(now, present));
+                if (present is not null) StaysOff(group.Options, after.Groups.FirstOrDefault(g => g.Id == group.Id)?.Options, present.Options);
+            }
+
+            void NoMore(Settings result, Settings? was, Settings? present)
+            {
+                var allowed = new[] { was, present }.OfType<Settings>().ToArray();
                 for (var i = 0; i < 4; i++) Assert.True(!Flags(result)[i] || allowed.Any(s => Flags(s)[i]), $"Round {round} shares more.");
                 Assert.All(result.Drives.Value, d => Assert.True(allowed.Any(s => s.Drives.Value.Contains(d)), $"Round {round} shares drive {d}."));
-                Assert.True(host.Allowed is null || host.Allowed == present?.Allowed, $"Round {round} allows more.");
+            }
+
+            // Set to off by the person since the step.
+            void StaysOff(HostOptions? result, HostOptions? then, HostOptions? present)
+            {
+                bool Off(Func<HostOptions, bool?> of) => (present is null ? null : of(present)) == false && (then is null ? null : of(then)) != false;
+                foreach (var of in new Func<HostOptions, bool?>[] { o => o.Clipboard, o => o.Printers, o => o.SerialPorts, o => o.SmartCards })
+                    if (Off(of)) Assert.True(result is not null && of(result) == false, $"Round {round} does not stay off.");
+                if (present?.Drives == "" && then?.Drives != "") Assert.Equal("", result?.Drives);
             }
         }
     }
