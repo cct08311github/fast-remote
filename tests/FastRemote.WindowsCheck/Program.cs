@@ -15,6 +15,7 @@ if (args is [_, _, "--no-nla", var setting, var demand]) return NoNla.Run(progra
 // Typing with an input method is a check of its own, see Ime.cs.
 if (args is [_, _, "--ime"]) return Ime.Run(program, results);
 if (args is [_, _, "--low-sign-in", ..]) return LowSignIn.Run(program, results, isChanged: args is [.., "--changed"]);
+if (args is [_, _, "--standard-user", ..]) return LowSignIn.RunAsStandardUser(program, results, isChanged: args is [.., "--changed"]);
 var host = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_HOST") ?? "127.0.0.2";
 var user = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_USER") ?? "";
 var password = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? "";

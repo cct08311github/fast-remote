@@ -27,7 +27,7 @@ jobs:
   check:
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'run-low-sign-in'
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -37,12 +37,15 @@ jobs:
           global-json-file: global.json
       - run: dotnet restore FastRemote.slnx --locked-mode
       - name: Build the program and the check
+        id: build
         shell: pwsh
         run: |
           dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet build tests/FastRemote.WindowsCheck -c Release -o artifacts/check
+          exit $LASTEXITCODE
       - name: Set up the server
+        id: server
         shell: pwsh
         timeout-minutes: 10
         run: ./tools/prepare-nla-server.ps1
@@ -70,6 +73,9 @@ jobs:
             artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote-changed/FastRemote.exe artifacts/results/changed --low-sign-in --changed
             $changed = $LASTEXITCODE
           }
+          # The step for an ordinary user starts the same program as this one.
+          if ($unchanged -eq 3 -and -not (Test-Path artifacts/FastRemote-changed/FastRemote.exe)) { Say 'NOT PASSED: the product with one value changed did not build.'; exit 1 }
+          if ($unchanged -eq 3) { "LOW_SIGN_IN_BINARY=changed" >> $env:GITHUB_ENV }
           if ($unchanged -eq 4) {
             Say "NOT PASSED: the unchanged product did not sign in, reason not known; the changed one $($changed ? 'failed' : 'passed')."
             exit 1
@@ -77,6 +83,55 @@ jobs:
           $why = 'because this server refuses a client that did not negotiate the protocol, so the unchanged product cannot sign in to it'
           if ($changed) { Say "NOT PASSED: the product with one value changed (PutNegotiateSecurity true) failed; it was built and run $why."; exit 1 }
           Say "PASSED: not the unchanged product, but the product with one value changed (PutNegotiateSecurity true), $why."
+      # The product as an ordinary user gets it: started by a user who is made here and removed again, with the token that
+      # Windows makes for such a user. Runs also when the step above failed.
+      - name: An ordinary user starts the product
+        if: always() && steps.build.outcome == 'success' && steps.server.outcome == 'success'
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Say($sentence) { "STANDARD_USER_RESULT=$sentence" >> $env:GITHUB_ENV }
+          Say 'NOT PASSED: started by an ordinary user, the check did not get as far as a result.'
+          $changed = $env:LOW_SIGN_IN_BINARY -eq 'changed'
+          $which = $changed ? 'the product with one value changed' : 'the unchanged product'
+          $folder = (Resolve-Path ($changed ? 'artifacts/FastRemote-changed' : 'artifacts/FastRemote')).Path
+          "the program for the ordinary user: $which"
+          $results = (New-Item artifacts/results/standard-user/app -ItemType Directory -Force).Parent.FullName
+          $name = 'frstandard'
+          $bytes = [byte[]]::new(16)
+          [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+          $password = 'Aa1!' + [Convert]::ToHexString($bytes)
+          "::add-mask::$password"
+          Start-Service seclogon
+          New-LocalUser -Name $name -Password (ConvertTo-SecureString $password -AsPlainText -Force) -AccountNeverExpires | Out-Null
+          try {
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $name
+            # Reading the program, and writing its own folder of results, and nothing else that is given here.
+            icacls $folder /grant "${name}:(OI)(CI)RX" /Q
+            if ($LASTEXITCODE) { throw "icacls on the program: $LASTEXITCODE" }
+            icacls "$results\app" /grant "${name}:(OI)(CI)M" /Q
+            if ($LASTEXITCODE) { throw "icacls on the results: $LASTEXITCODE" }
+            $env:FASTREMOTE_STD_USER = $name
+            $env:FASTREMOTE_STD_PASSWORD = $password
+            $arguments = @("$folder\FastRemote.exe", $results, '--standard-user')
+            if ($changed) { $arguments += '--changed' }
+            & artifacts/check/FastRemote.WindowsCheck.exe @arguments
+            $code = $LASTEXITCODE
+          }
+          finally {
+            Get-Process -IncludeUserName | Where-Object { $_.UserName -like "*\$name" } | Stop-Process -Force -ErrorAction Ignore
+            Remove-LocalUser -Name $name
+          }
+          if ($code) { Say "NOT PASSED: started by an ordinary user, $which failed."; exit 1 }
+          Say "PASSED: started by an ordinary user, $which."
+      - name: Remove the ordinary user
+        if: always()
+        shell: pwsh
+        run: |
+          # Again, for a step that was ended by its time limit.
+          Get-LocalUser -Name frstandard -ErrorAction Ignore | Remove-LocalUser
+          exit 0
       - name: The end of the server's log
         if: failure()
         shell: pwsh
@@ -92,5 +147,7 @@ jobs:
         shell: pwsh
         run: |
           $sentence = $env:LOW_SIGN_IN_RESULT ? $env:LOW_SIGN_IN_RESULT : 'NOT PASSED: the check did not get as far as a result.'
-          $sentence >> $env:GITHUB_STEP_SUMMARY
+          $user = $env:STANDARD_USER_RESULT ? $env:STANDARD_USER_RESULT : 'NOT PASSED: started by an ordinary user, not run.'
+          $sentence, $user >> $env:GITHUB_STEP_SUMMARY
           $sentence
+          $user

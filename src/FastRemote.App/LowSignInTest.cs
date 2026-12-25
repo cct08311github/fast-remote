@@ -69,6 +69,13 @@ internal static class LowSignInTest
         var port = int.Parse(Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PORT") ?? "0");
         // A connection process gets the environment of this one, and a person's has no password in it.
         Environment.SetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD", null);
+        // Started as another user, which gets that user's environment: the settings come over the input, and the check is short.
+        var isShort = Environment.GetCommandLineArgs().Contains("--standard-user");
+        if (isShort)
+        {
+            var told = (await Task.Run(Console.ReadLine))!.Split('|');
+            (user, address, port, password) = (told[0], told[1], int.Parse(told[2]), told[3]);
+        }
         Account Make(string name, string secret)
         {
             var id = Guid.NewGuid();
@@ -92,7 +99,10 @@ internal static class LowSignInTest
         // The question, answered with the mouse.
         window.Open(desk);
         var remote = (RdpTab)window.Current!;
+        var reports = new List<string>();
+        if (isShort) remote.Reported = report => { reports.Add(report.Kind); Console.WriteLine($"fact report {report.Kind} {report.Code}"); };
         if (!await Answer("question")) return 1;
+        if (isShort) return await Short();
         await Until(90, () => remote.State != TabState.Connecting);
         if (remote.State != TabState.Connected)
         {
@@ -250,6 +260,23 @@ internal static class LowSignInTest
         Result("low-as-the-person", !RdpProcess.SignsInHere && !RdpProcess.ForTests,
             $"RdpProcess.SignsInHere is {RdpProcess.SignsInHere}, ForTests {RdpProcess.ForTests}");
         return 0;
+
+        // For another user: the connection process, how far the control gets, the sign-in and closing the tab.
+        async Task<int> Short()
+        {
+            await Until(20, () => remote.ProcessId != 0 || remote.State == TabState.Ended);
+            var id = remote.ProcessId;
+            if (id != 0) await Stage($"connection {id}");
+            await Until(60, () => remote.State != TabState.Connecting);
+            Result("control", reports.Contains("ready"), $"the connection reported: {string.Join(", ", reports.Distinct())}");
+            var isIn = remote.State == TabState.Connected;
+            Result("signin", isIn, $"the tab is {remote.State}: \"{remote.Detail}\" {(isIn ? "" : remote.CardText)}");
+            if (isIn) await Stage("activated signin");
+            window.Close(remote);
+            await Stage("gone");
+            Result("close", window.IsVisible && window.Tabs.Count == 0, $"the main window is {(window.IsVisible ? "there" : "gone")}, with {window.Tabs.Count} tabs");
+            return isIn ? 0 : 1;
+        }
 
         // The question about a saved password: it is there, nothing has happened without it, and a real click says yes.
         async Task<bool> Answer(string item)
