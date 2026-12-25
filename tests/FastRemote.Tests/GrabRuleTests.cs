@@ -28,13 +28,45 @@ public sealed class GrabRuleTests
         Assert.Equal(Most + 1, _rule.Highest);
     }
 
-    [Fact]
-    public void HoldingOnCountsOnceAtHoweverManyLooks()
+    // It has the keyboard at every look, and nothing that the program does changes that.
+    private int? HoldsOn(int between, int until)
     {
-        for (var i = 0; i < 1000; i++)
+        for (var now = 0; now < until; now += between)
         {
-            Assert.False(_rule.Took("a", i * 30));
+            if (_rule.Took("a", now)) return now;
             _rule.NowWith("a");
+        }
+        return null;
+    }
+
+    [Theory]
+    [InlineData(30)]
+    [InlineData(100)]
+    public void HoldingOnCountsOnceInASecond(int between)
+    {
+        Assert.InRange(HoldsOn(between, Span)!.Value, Most * GrabRule<string>.ApartOfAPrompt, Most * (GrabRule<string>.ApartOfAPrompt + between));
+        Assert.Equal(Most + 1, _rule.Highest);
+    }
+
+    [Fact]
+    public void AComputerThatStoodStillEndsNobody()
+    {
+        // Two looks with a minute in between, a few times.
+        for (var i = 0; i < 9; i++)
+        {
+            Assert.False(_rule.Took("a", i * 60_000));
+            _rule.NowWith("a");
+        }
+        Assert.Equal(1, _rule.Highest);
+    }
+
+    [Fact]
+    public void TimeInWhichItHadItRightlyIsNotHeldAgainstIt()
+    {
+        for (var now = 0; now < 20_000; now += 30)
+        {
+            Assert.False(_rule.Took("a", now));
+            if (now % 900 == 0) _rule.Given("a");
         }
         Assert.Equal(1, _rule.Highest);
     }
@@ -106,11 +138,8 @@ public sealed class GrabRuleTests
     }
 
     [Fact]
-    public void WhenTheProgramCannotMoveItOneThatHasItCountsOnce()
-    {
-        Assert.Null(Looks(GrabRule<string>.ApartOfAWindow, window => window, works: false).Who);
-        Assert.Equal(1, _rule.Highest);
-    }
+    public void OneThatTheProgramCannotTakeItFromIsEndedToo() =>
+        IsEndedInTime(Looks(GrabRule<string>.ApartOfAWindow, window => window, works: false), GrabRule<string>.ApartOfAPrompt);
 
     [Fact]
     public void ASlowConnectionThatGetsItLaterEndsNobody()

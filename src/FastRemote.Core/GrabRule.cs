@@ -6,9 +6,11 @@ namespace FastRemote.Core;
 /// <para>
 /// Counted is a process, whichever of its windows it takes the keyboard with. One whose window is active while no window has
 /// the focus has the keyboard as well, see <see cref="KeysGo"/>. It counts when it has the keyboard without a
-/// right to it and was found without it before. One that is only seen to have it still, at however many looks, counts once:
-/// nobody may have been able to take it from it yet, on a slow computer or while a connection that was asked to take it has
-/// not answered.
+/// right to it and was found without it before. One that is only seen to have it still counts once in
+/// <see cref="ApartOfAPrompt"/>, whatever came of taking it back: also one that the program cannot take it from must not
+/// have it for good. That is time in which the program looked. From one look to the next at most <see cref="MostOfALook"/>
+/// of it counts, so a computer that stood still, or was asleep, ends nobody. Not answering is no excuse: a process could
+/// just do that.
 /// </para>
 /// <para>
 /// It also counts when the program has taken the keyboard from it and it has it again, at once or at a later look. Every
@@ -24,8 +26,6 @@ namespace FastRemote.Core;
 /// one that takes it no more often than <see cref="Most"/> times in <see cref="Span"/>;
 /// one that takes it after a look and gives it back before the next, which no look sees;
 /// of two connections that hand it to each other, one that never has it at a look: only the other is counted, and ended;
-/// one that holds on while the program cannot move the keyboard at all, neither to its window nor away from every window,
-/// as when Windows refuses to bring the program to the front;
 /// one that gets keys without having the keyboard: those it has registered with Windows as hot keys, which then reach
 /// nobody else, and those that a menu it has opened may get while the focus is elsewhere, which has not been tried;
 /// the connection that the keyboard is meant for, when its own prompt takes it a moment after it was asked to take it: that
@@ -45,6 +45,9 @@ public sealed class GrabRule<T> where T : class
     /// <summary>The least time between two counts of one that will not give the keyboard up, in milliseconds.</summary>
     public const int ApartOfAWindow = 250, ApartOfAPrompt = 1000;
 
+    /// <summary>The most that the time between two looks counts for holding on, in milliseconds.</summary>
+    public const int MostOfALook = 100;
+
     private sealed class Grabs
     {
         public readonly Queue<long> Times = [];
@@ -52,6 +55,8 @@ public sealed class GrabRule<T> where T : class
         // last count, and has not given it back.
         public bool IsHolding, IsMoved;
         public long CountedAt;
+        // How long it was seen to hold on since the last count, and when it was last seen.
+        public long Held, SeenAt;
     }
 
     private readonly Dictionary<T, Grabs> _all = [];
@@ -65,7 +70,10 @@ public sealed class GrabRule<T> where T : class
     public bool Took(T who, long now)
     {
         var its = Of(who);
-        return !its.IsHolding && Count(its, now);
+        if (!its.IsHolding) return Count(its, now);
+        its.Held += Math.Min(now - its.SeenAt, MostOfALook);
+        its.SeenAt = now;
+        return its.Held >= ApartOfAPrompt && Count(its, now);
     }
 
     /// <summary>
@@ -102,7 +110,7 @@ public sealed class GrabRule<T> where T : class
     /// <summary>It was asked to take the keyboard, or has it rightly: that it has it is no answer to an earlier move.</summary>
     public void Given(T who)
     {
-        if (_all.TryGetValue(who, out var its)) its.IsMoved = false;
+        if (_all.TryGetValue(who, out var its)) (its.IsMoved, its.Held) = (false, 0);
     }
 
     private Grabs Of(T who)
@@ -113,7 +121,7 @@ public sealed class GrabRule<T> where T : class
 
     private bool Count(Grabs its, long now)
     {
-        (its.IsHolding, its.IsMoved, its.CountedAt) = (true, false, now);
+        (its.IsHolding, its.IsMoved, its.CountedAt, its.Held, its.SeenAt) = (true, false, now, 0, now);
         while (its.Times.TryPeek(out var old) && now - old >= Span) its.Times.Dequeue();
         its.Times.Enqueue(now);
         Highest = Math.Max(Highest, its.Times.Count);
@@ -132,7 +140,7 @@ public sealed class GrabRule<T> where T : class
     {
         if (!_all.TryGetValue(who, out var its)) return;
         its.Times.Clear();
-        its.IsMoved = false;
+        (its.IsMoved, its.Held) = (false, 0);
     }
 
     /// <summary>It has ended.</summary>
