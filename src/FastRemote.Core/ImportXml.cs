@@ -51,7 +51,7 @@ public static partial class Import
     /// <summary>The next element inside the root, at whatever depth; false at the end of the file.</summary>
     private static bool Step(XmlReader reader, CancellationToken cancel)
     {
-        cancel.ThrowIfCancellationRequested();
+        Check(cancel);
         if (!reader.Read()) return false;
         return reader.Depth <= DeepestElement ? true : throw new Refused(ImportProblem.TooDeep);
     }
@@ -126,7 +126,7 @@ public static partial class Import
         var found = new List<Found>(servers.Count);
         foreach (var server in servers)
         {
-            cancel.ThrowIfCancellationRequested();
+            Check(cancel);
             var groups = new List<string>();
             for (var group = server.Parent; group is not null; group = group.Parent) groups.Add(group.Cleaned ??= Short(group.Name));
             groups.Reverse();

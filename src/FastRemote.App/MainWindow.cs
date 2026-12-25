@@ -483,6 +483,8 @@ internal sealed class MainWindow : Window
             }, cancel);
         }
         catch (OperationCanceledException) { return; }
+        // Also when it was ended after the last look: nothing is saved then.
+        if (cancel.IsCancellationRequested) return;
         // Not tried again by itself: a list that keeps changing would keep it running.
         if (!ReferenceEquals(start, Book.Now)) { await Ask.Tell(this, "沒有匯入任何主機", "匯入期間主機清單有變更。請再匯入一次。"); return; }
         var saved = await Change(() => { if (!ReferenceEquals(next, start)) Book.Change(_ => next); });

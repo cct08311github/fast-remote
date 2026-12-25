@@ -34,7 +34,7 @@ public static partial class Import
     /// <exception cref="OperationCanceledException">When <paramref name="cancel"/> is set. Nothing is taken then.</exception>
     public static Result Add(Inventory to, string fileName, byte[] file, DateOnly? day = null, CancellationToken cancel = default)
     {
-        cancel.ThrowIfCancellationRequested();
+        Check(cancel);
         var unreadable = 0;
         var problem = ImportProblem.None;
         var extension = Path.GetExtension(fileName).ToLowerInvariant();
@@ -59,7 +59,7 @@ public static partial class Import
         foreach (var a in accounts.Where(a => a.Secret is null)) secretless.TryAdd((a.Protocol, a.Domain.ToUpperInvariant(), a.User.ToUpperInvariant()), a.Id);
         foreach (var one in found)
         {
-            cancel.ThrowIfCancellationRequested();
+            Check(cancel);
             var host = new Host { Id = Guid.NewGuid(), Name = one.Name, Address = one.Address, Port = one.Port, Protocol = one.Protocol, Note = one.Note, Tags = one.Tags };
             var key = Key(host.Protocol, host.Address, host.RealPort);
             if (!seen.Add(key)) { known++; continue; }
@@ -112,6 +112,15 @@ public static partial class Import
             }
             return id;
         }
+    }
+
+    /// <summary>For the tests: called at each place where a running import can be ended, on its thread.</summary>
+    [ThreadStatic] internal static Action? BeforeCheck;
+
+    private static void Check(CancellationToken cancel)
+    {
+        BeforeCheck?.Invoke();
+        cancel.ThrowIfCancellationRequested();
     }
 
     private static HostOptions SharesNothing => new() { Clipboard = false, Drives = "", Printers = false, SerialPorts = false, SmartCards = false };
@@ -193,7 +202,7 @@ public static partial class Import
         if (!at.ContainsKey("address")) return found;
         foreach (var row in rows.Skip(1).Where(r => r.Any(c => c.Trim().Length > 0)))
         {
-            cancel.ThrowIfCancellationRequested();
+            Check(cancel);
             string Field(string name) => at.TryGetValue(name, out var i) && i < row.Count ? Export.Unmarked(row[i].Trim()).Trim() : "";
             Protocol? protocol = Field("protocol").ToLowerInvariant() switch { "" or "rdp" => Protocol.Rdp, "ssh" => Protocol.Ssh, "vnc" => Protocol.Vnc, _ => null };
             var port = 0;

@@ -62,7 +62,7 @@ public sealed class SecondReviewTests : IDisposable
     {
         Store().Save(new Inventory());
         var (now, then) = ("00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b");
-        var body = Encoding.UTF8.GetBytes($$"""{"hosts":[{"id":"00000000-0000-0000-0000-000000000001","name":"a","address":"192.0.2.1","note":"","account":"{{now}}","allowed":"Rdp 192.0.2.1 3389 {{then}}"}],"groups":[],"accounts":[{"id":"{{now}}","name":"n","user":"n","domain":""},{"id":"{{then}}","name":"t","user":"t","domain":""}],"servers":[]}""");
+        var body = Encoding.UTF8.GetBytes($$"""{"hosts":[{"id":"00000000-0000-0000-0000-000000000001","name":"a","address":"192.0.2.1","note":"","account":"{{now}}","allowed":"Rdp 9:192.0.2.1 3389 1:t 0: {{then}}"}],"groups":[],"accounts":[{"id":"{{now}}","name":"n","user":"n","domain":""},{"id":"{{then}}","name":"t","user":"t","domain":""}],"servers":[]}""");
         var key = new FakeProtection().Open(File.ReadAllBytes(At("file.key")), "FastRemote file key");
         File.WriteAllBytes(At("hosts.json"), [.. "FastRemote 1 "u8, .. Encoding.ASCII.GetBytes(Convert.ToHexString(HMACSHA256.HashData(key, body))), (byte)'\n', .. body]);
         var (list, trust) = Store().Load();
@@ -117,6 +117,92 @@ public sealed class SecondReviewTests : IDisposable
         Assert.Equal(1, Import.Add(new Inventory(), name, Encoding.UTF8.GetBytes(text), cancel: CancellationToken.None).Added);
     }
 
+    // N1. An import that is under way ends at its next step, whatever it is reading then.
+    [Theory]
+    [InlineData("a.rdg", "<RDCMan><file><server><properties><name>a.test</name></properties></server><server><properties><name>b.test</name></properties></server></file></RDCMan>")]
+    [InlineData("a.xml", "<Connections><Node Type=\"Connection\" Hostname=\"a.test\" Protocol=\"RDP\"/><Node Type=\"Connection\" Hostname=\"b.test\" Protocol=\"RDP\"/></Connections>")]
+    [InlineData("a.csv", "address\na.test\nb.test\n")]
+    public void AnImportThatIsUnderWayEndsAtItsNextStep(string name, string text)
+    {
+        var file = Encoding.UTF8.GetBytes(text);
+        var steps = 0;
+        try
+        {
+            Import.BeforeCheck = () => steps++;
+            Assert.Equal(2, Import.Add(new Inventory(), name, file).Added);
+            // Cancelled in turn before each step, the first one through the last.
+            for (var at = 1; at <= steps; at++)
+            {
+                using var cancel = new CancellationTokenSource();
+                var (stop, seen) = (at, 0);
+                Import.BeforeCheck = () => { if (++seen == stop) cancel.Cancel(); };
+                Assert.Throws<OperationCanceledException>(() => Import.Add(new Inventory(), name, file, cancel: cancel.Token));
+                Assert.Equal(stop, seen);
+            }
+        }
+        finally { Import.BeforeCheck = null; }
+        // At least the start, each entry while it is read and each one while it is added.
+        Assert.True(steps >= 5, $"{steps} steps");
+    }
+
+    // N1. A folder can hand a very long value to every entry in it. It is cut once, so the time does not grow with it.
+    [Fact]
+    public void ALongValueHandedToEveryEntryTakesNoLongTime()
+    {
+        var file = new StringBuilder("<Connections><Node Type=\"Container\" Name=\"f\" Protocol=\"RDP\" Username=\"").Append('u', 4_000_000).Append("\">");
+        for (var i = 0; i < 5000; i++) file.Append($"<Node Type=\"Connection\" Name=\"h{i}\" Hostname=\"h{i}.test\" InheritProtocol=\"true\" InheritUsername=\"true\" Domain=\"d\"/>");
+        var bytes = Encoding.UTF8.GetBytes(file.Append("</Node></Connections>").ToString());
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Equal(5000, Import.Add(new Inventory(), "a.xml", bytes).Added);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"{watch.Elapsed}");
+    }
+
+    // N3. Neither an import of the same host nor of one that was deleted brings an approval.
+    [Fact]
+    public void AnImportBringsNoApproval()
+    {
+        var account = new Account { Id = Guid.NewGuid(), Name = "a", User = "a", Secret = [1], Protocol = Protocol.Rdp };
+        var kept = Sample.Host("kept", "kept.test") with { Account = account.Id, Protocol = Protocol.Rdp };
+        var deleted = Sample.Host("gone", "gone.test") with { Account = account.Id, Protocol = Protocol.Rdp };
+        var all = new Inventory { Accounts = [account], Hosts = [kept, deleted] };
+        all = all with { Hosts = [.. all.Hosts.Select(h => h with { Allowed = all.AllowanceFor(h) })] };
+        var without = all with { Hosts = [all.Hosts[0]] };
+        var after = Import.Add(without, "a.csv", "address,user\nkept.test,a\ngone.test,a\n"u8.ToArray()).Inventory;
+        Assert.Equal(without.Hosts[0], after.Hosts[0]);
+        var imported = after.Hosts.Single(h => h.Address == "gone.test");
+        Assert.Null(imported.Allowed);
+        Assert.False(after.MaySendPassword(imported));
+    }
+
+    // N3. A host that comes back by undo comes without its approval, although it would still fit.
+    [Fact]
+    public void ADeletedHostComesBackByUndoWithoutItsApproval()
+    {
+        var account = new Account { Id = Guid.NewGuid(), Name = "a", User = "a", Secret = [1], Protocol = Protocol.Rdp };
+        var all = new Inventory { Accounts = [account], Hosts = [Sample.Host("a", "a.test") with { Account = account.Id, Protocol = Protocol.Rdp }] };
+        all = all with { Hosts = [all.Hosts[0] with { Allowed = all.AllowanceFor(all.Hosts[0]) }] };
+        var undo = new Undo();
+        var gone = all with { Hosts = [] };
+        undo.Remember(all, gone);
+        var back = undo.Back(gone);
+        Assert.Null(Assert.Single(back.Hosts).Allowed);
+    }
+
+    // N3. Taking back a change of a group leaves no approval for where the group led in between.
+    [Fact]
+    public void AnUndoLeavesNoApprovalThatDoesNotFit()
+    {
+        Account Of(string user) => new() { Id = Guid.NewGuid(), Name = user, User = user, Secret = [1], Protocol = Protocol.Rdp };
+        var (first, second) = (Of("a"), Of("b"));
+        var group = new Group { Id = Guid.NewGuid(), Name = "g", Account = first.Id };
+        var before = new Inventory { Accounts = [first, second], Groups = [group], Hosts = [Sample.Host("h", "h.test", group.Id) with { Account = null, Protocol = Protocol.Rdp }] };
+        var after = before with { Groups = [group with { Account = second.Id }] };
+        var undo = new Undo();
+        undo.Remember(before, after);
+        var approved = after with { Hosts = [after.Hosts[0] with { Allowed = after.AllowanceFor(after.Hosts[0]) }] };
+        Assert.Null(undo.Back(approved).Hosts[0].Allowed);
+    }
+
     // N2
     private static Import.Result Result(int added = 0, int known = 0, int unreadable = 0, ImportProblem problem = ImportProblem.None, int over = 0) =>
         new(new Inventory(), added, known, unreadable, problem, over);
@@ -143,6 +229,19 @@ public sealed class SecondReviewTests : IDisposable
         var full = Import.Report([("a.csv", Result(1, over: 7))], true).Text;
         Assert.Contains("另外 7 台沒有匯入", full);
         Assert.DoesNotContain("讀不出", full);
+    }
+
+    // N4. The question about a saved password names the protocol, the address and the port.
+    [Theory]
+    [InlineData(Protocol.Rdp, "a.test", 0, "RDP", "3389")]
+    [InlineData(Protocol.Ssh, "a.test", 2222, "SSH", "2222")]
+    [InlineData(Protocol.Vnc, "2001:db8::1", 0, "VNC", "5900")]
+    public void TheQuestionNamesProtocolAddressAndPort(Protocol protocol, string address, int port, string named, string shown)
+    {
+        var account = new Account { Id = Guid.NewGuid(), Name = "n", User = "u", Secret = [1], Protocol = protocol };
+        var all = new Inventory { Accounts = [account], Hosts = [Sample.Host("a", address) with { Account = account.Id, Protocol = protocol, Port = port }] };
+        var text = all.PasswordQuestion(all.Hosts[0]);
+        Assert.Contains($"連線方式：{named}\n位址：{address}\n連接埠：{shown}\n", text);
     }
 
     // N5
