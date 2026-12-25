@@ -25,6 +25,9 @@ public static class PromptRule
     // Smaller than any prompt, which has a title, a text and a button.
     private const int LeastWidth = 100, LeastHeight = 50;
 
+    /// <summary>A window of another program that lies over less of a prompt than this, in either direction, hides nothing. In pixels.</summary>
+    public const int LeastOverlap = 20;
+
     /// <summary>
     /// Why the person may not see this window as a prompt, or null when it is plainly there. A click can only choose one
     /// that is: over one that cannot be seen the person means what is under it, and would go on typing into that one.
@@ -53,14 +56,22 @@ public static class PromptRule
     /// its picture, is no prompt but hides one. Not one that is too small to hide a prompt, like a tooltip, nor one that
     /// lets the clicks through or that can be looked through, like the overlays that some programs lay over the whole
     /// screen. In doubt it hides nothing.
+    /// <para>
+    /// One that only touches the edge does not count either, or a small one that comes and goes there would keep the prompt
+    /// from ever being chosen. What such a window hides is a strip along an edge of the prompt, less than
+    /// <see cref="LeastOverlap"/> wide: a press meant for that strip as the window goes away can choose the prompt.
+    /// </para>
     /// </summary>
-    public static bool Covers(WindowLook look)
+    /// <param name="look">The other window.</param>
+    /// <param name="width">Of the part of the prompt that it lies over.</param>
+    /// <param name="height">Of the same part.</param>
+    public static bool Covers(WindowLook look, int width, int height)
     {
         const nint transparent = 0x20, layered = 0x00080000;
         const uint colorKey = 1, alpha = 2;
         const int empty = 1;
         const byte half = 128;
-        return look.Width >= LeastWidth && look.Height >= LeastHeight && !look.IsCloaked && look.Region != empty && (look.ExtendedStyle & transparent) == 0
+        return width >= LeastOverlap && height >= LeastOverlap && look.Width >= LeastWidth && look.Height >= LeastHeight && !look.IsCloaked && look.Region != empty && (look.ExtendedStyle & transparent) == 0
             && ((look.ExtendedStyle & layered) == 0 || look.Layer is { } its && (its.Flags & (colorKey | alpha)) == alpha && its.Alpha >= half);
     }
 }
@@ -145,7 +156,7 @@ public sealed class PromptClicks
 
     /// <summary>
     /// The prompts that can be seen at this look. The time of one starts again when it moves, changes its size, was gone,
-    /// or comes up from under a window that was above it, also one of another program that closes or goes behind. One that
+    /// or comes up from under a window that was above it, also one of another program that closes or goes behind, and also when another came in its place. One that
     /// always stays on top starts nothing again. The clicked one that is behind the program for longer than a moment is not chosen any more: the person sees something else.
     /// </summary>
     public void Saw(IReadOnlyList<SeenPrompt> visible, long now)
@@ -154,7 +165,7 @@ public sealed class PromptClicks
         foreach (var prompt in visible)
         {
             var isThere = _seen.TryGetValue(prompt.Window, out var was) && was.Prompt.IsWhere(prompt);
-            seen[prompt.Window] = (prompt, isThere && prompt.Under >= was.Prompt.Under ? was.Since : now, isThere ? was.Placed : now);
+            seen[prompt.Window] = (prompt, isThere && was.Prompt.Over.All(prompt.Over.Contains) ? was.Since : now, isThere ? was.Placed : now);
         }
         if (Answering == 0 || !seen.TryGetValue(Answering, out var chosen) || !chosen.Prompt.IsCovered) _coveredAt = null;
         else if (now - (_coveredAt ??= now) >= Behind) (Answering, _coveredAt) = (0, null);
@@ -247,10 +258,10 @@ public sealed class Typing
     public bool IsRecent(long now) => now - _at <= Lasts;
 }
 
-/// <summary>A prompt that can be seen, where it is, and under how many windows that overlap it.</summary>
-/// <param name="Under">The windows of the program itself, and those of others that hide it, see <see cref="PromptRule.Covers"/>.</param>
+/// <summary>A prompt that can be seen, where it is, and which windows lie over a part of it.</summary>
+/// <param name="Over">In any order. The windows of the program itself, and those of others that hide it, see <see cref="PromptRule.Covers"/>.</param>
 /// <param name="IsCovered">Those of the program itself leave nothing of it to be seen.</param>
-public readonly record struct SeenPrompt(nint Window, int Left, int Top, int Right, int Bottom, int Under, bool IsCovered = false)
+public readonly record struct SeenPrompt(nint Window, int Left, int Top, int Right, int Bottom, IReadOnlyList<nint> Over, bool IsCovered = false)
 {
     public bool IsWhere(SeenPrompt other) => (Left, Top, Right, Bottom) == (other.Left, other.Top, other.Right, other.Bottom);
 }

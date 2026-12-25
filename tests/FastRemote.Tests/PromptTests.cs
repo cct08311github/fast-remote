@@ -7,7 +7,8 @@ public sealed class PromptTests
 {
     private const nint Prompt = 7, Second = 9, Other = 8;
 
-    private static SeenPrompt At(nint window, int left = 200, int width = 400, int under = 0) => new(window, left, 100, left + width, 300, under);
+    private static SeenPrompt At(nint window, int left = 200, int width = 400, int under = 0) =>
+        new(window, left, 100, left + width, 300, [.. Enumerable.Range(100, under)]);
 
     /// <summary>One look, as the program does it: where the prompts are, and then the buttons.</summary>
     private static nint Look(PromptClicks clicks, bool isDown, bool wasPressed, nint under, long now, params nint[] visible) =>
@@ -324,14 +325,27 @@ public sealed class PromptTests
             Plain, Plain with { ExtendedStyle = topmost }, Plain with { ExtendedStyle = layered, Layer = (255, alpha) }, Plain with { ExtendedStyle = layered, Layer = (128, alpha) },
             // Round corners, and a program that draws by itself.
             Plain with { Region = 3 }, Plain with { ExtendedStyle = 0x200000 },
-        }) Assert.True(PromptRule.Covers(hiding));
+        }) Assert.True(PromptRule.Covers(hiding, 20, 20));
         foreach (var other in new[]
         {
             Plain with { IsCloaked = true }, Plain with { ExtendedStyle = 0x20 }, Plain with { ExtendedStyle = 0x20 | layered, Layer = (255, alpha) },
             Plain with { ExtendedStyle = layered }, Plain with { ExtendedStyle = layered, Layer = (127, alpha) }, Plain with { ExtendedStyle = layered, Layer = (255, alpha | key) },
             Plain with { Region = 1 }, Plain with { Width = 99 }, Plain with { Height = 49 },
-        }) Assert.False(PromptRule.Covers(other));
+        }) Assert.False(PromptRule.Covers(other, 300, 150));
+        // Only at the edge of the prompt.
+        Assert.False(PromptRule.Covers(Plain, 19, 150));
+        Assert.False(PromptRule.Covers(Plain, 300, 19));
     }
+
+    // As many windows as before, but not the same ones. Their order means nothing, nor does one that only came.
+    [Theory]
+    [InlineData(new[] { 1 }, new[] { 2 }, false)]
+    [InlineData(new[] { 1, 2 }, new[] { 3, 1 }, false)]
+    [InlineData(new[] { 1 }, new[] { 2, 3 }, false)]
+    [InlineData(new[] { 1, 2 }, new[] { 2, 1 }, true)]
+    [InlineData(new[] { 1, 2 }, new[] { 3, 2, 1 }, true)]
+    public void OneCoverInThePlaceOfAnotherStartsAgain(int[] before, int[] after, bool counts) =>
+        Assert.Equal(counts ? (Prompt, 0) : (0, Prompt), PressedAt(3000, now => At(Prompt) with { Over = [.. (now < 2700 ? before : after).Select(w => (nint)w)] }));
 
     // A window of another program goes away and the prompt comes up: it has to stand there anew. A tool that is always on top
     // of a part of it, or one that comes over it, takes nothing from it.

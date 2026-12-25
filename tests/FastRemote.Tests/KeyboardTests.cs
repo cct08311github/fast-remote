@@ -341,7 +341,7 @@ public sealed class KeyboardTests
     {
         var clicks = new PromptClicks();
         // It stands there for long enough, and the pointer is on it already.
-        foreach (var now in new[] { -PromptClicks.Stands, 0, 0 }) clicks.Saw([new(Prompt, 0, 0, 400, 200, 0)], now);
+        foreach (var now in new[] { -PromptClicks.Stands, 0, 0 }) clicks.Saw([new(Prompt, 0, 0, 400, 200, [])], now);
         clicks.Buttons(false, false, false, false, Prompt, 0);
         clicks.Buttons(true, true, true, true, Prompt, 0);
         Assert.Equal(Prompt, clicks.TakeClick(0));

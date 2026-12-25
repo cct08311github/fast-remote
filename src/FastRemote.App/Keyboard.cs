@@ -872,8 +872,8 @@ internal static unsafe partial class Keyboard
                 else
                 {
                     Visible.Add(window);
-                    var (under, isCovered) = Under(window, area);
-                    Places.Add(new(window, area[0], area[1], area[2], area[3], under, isCovered));
+                    var (over, isCovered) = Over(window, area);
+                    Places.Add(new(window, area[0], area[1], area[2], area[3], over, isCovered));
                 }
             }
         }
@@ -884,18 +884,18 @@ internal static unsafe partial class Keyboard
     public static int WindowsOver(nint window)
     {
         var area = stackalloc int[4];
-        return GetWindowRect(window, area) == 0 ? -1 : Under(window, area).Count;
+        return GetWindowRect(window, area) == 0 ? -1 : Over(window, area).Windows.Count;
     }
 
     /// <summary>
-    /// How many windows lie over a part of this one, and whether those of this program leave nothing of it. A window of
+    /// Which windows lie over a part of this one, and whether those of this program leave nothing of it. A window of
     /// another program counts when it hides something, see <see cref="PromptRule.Covers"/>. That is asked last, and only
     /// about the few that overlap a prompt.
     /// </summary>
-    private static (int Count, bool IsCovered) Under(nint window, int* area)
+    private static (List<nint> Windows, bool IsCovered) Over(nint window, int* area)
     {
         var its = stackalloc int[4];
-        var count = 0;
+        var windows = new List<nint>();
         const int without = 4, nothing = 1;
         var isCovered = false;
         nint left = 0, one = 0;
@@ -905,17 +905,19 @@ internal static unsafe partial class Keyboard
             {
                 if (ProcessOf(above) != Environment.ProcessId)
                 {
-                    if (LookOf(above) is { } look && PromptRule.Covers(look)) count++;
+                    var (width, height) = (Math.Min(its[2], area[2]) - Math.Max(its[0], area[0]), Math.Min(its[3], area[3]) - Math.Max(its[1], area[1]));
+                    // Asked before anything else: most that touch only the edge are ruled out by this alone.
+                    if (Math.Min(width, height) >= PromptRule.LeastOverlap && LookOf(above) is { } look && PromptRule.Covers(look, width, height)) windows.Add(above);
                     continue;
                 }
-                count++;
+                windows.Add(above);
                 if (left == 0) (left, one) = (CreateRectRgn(area[0], area[1], area[2], area[3]), CreateRectRgn(0, 0, 0, 0));
                 SetRectRgn(one, its[0], its[1], its[2], its[3]);
                 isCovered = CombineRgn(left, left, one, without) == nothing;
             }
         if (left != 0) DeleteObject(left);
         if (one != 0) DeleteObject(one);
-        return (count, isCovered);
+        return (windows, isCovered);
     }
 
     /// <summary>Why the person may not see this window as a prompt, or null, see <see cref="PromptRule.Hidden"/>.</summary>
