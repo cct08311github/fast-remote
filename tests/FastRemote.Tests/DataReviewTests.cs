@@ -198,22 +198,6 @@ public sealed class DataReviewTests : IDisposable
     }
 
     [Fact]
-    public void UndoOpensACircleWhereItMovedAGroup()
-    {
-        Group Make(string name, Guid? parent = null) => new() { Id = Guid.NewGuid(), Name = name, Parent = parent };
-        var a = Make("a");
-        var b = Make("b", a.Id);
-        var c = Make("c");
-        var before = new Inventory { Groups = [a, b, c] };
-        // The change takes b out of a. Later a is moved into b, by hand. Taking the change back would close a circle.
-        var after = before with { Groups = [a, b with { Parent = null }, c] };
-        var undo = new Undo();
-        undo.Remember(before, after);
-        var back = undo.Back(after with { Groups = [a with { Parent = b.Id }, b with { Parent = null }, c] });
-        Assert.Equal([b.Id, null, null], back.Groups.Select(g => g.Parent));
-    }
-
-    [Fact]
     public void BulkSaysWhatItLeftOut()
     {
         var all = Sample.Inventory();

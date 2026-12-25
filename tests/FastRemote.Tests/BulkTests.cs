@@ -116,29 +116,34 @@ public sealed class BulkTests
     }
 
     [Fact]
-    public void TakesBackAChangeAndKeepsWhatCameAfter()
+    public void TakingBackPutsTheWholeListBack()
     {
         var all = Two();
         var changed = all.ChangeMany(FirstTwo(all), new() { Group = new(Lab), AddTags = ["moved"] });
         var undo = new Undo();
         undo.Remember(all, changed);
-        // After it: an approval, a new host and an edit of one of the two.
-        var later = changed with
-        {
-            Hosts =
-            [
-                changed.Hosts[0] with { Allowed = changed.AllowanceFor(changed.Hosts[0]) },
-                changed.Hosts[1] with { Note = "edited since" }, changed.Hosts[2], Sample.Host("newer", "n.test"),
-            ],
-        };
+        // After it: a new host and an edit of one of the two, which go back with the change.
+        var later = changed with { Hosts = [changed.Hosts[0], changed.Hosts[1] with { Note = "edited since" }, changed.Hosts[2], Sample.Host("newer", "n.test")] };
         var back = undo.Back(later);
-        Assert.Equal(["DB-01", "shell", "untouched", "newer"], back.Hosts.Select(h => h.Name));
-        Assert.Equal(Sample.Databases, back.Hosts[0].Group);
-        Assert.Empty(back.Hosts[0].Tags);
-        // The yes was for the other account, and does not count for the old one.
-        Assert.Null(back.Hosts[0].Allowed);
-        Assert.False(back.MaySendPassword(back.Hosts[0]));
-        Assert.Equal((Lab, "edited since"), (back.Hosts[1].Group, back.Hosts[1].Note));
+        Assert.Equal(all.Hosts.Select(h => h with { Allowed = null }), back.Hosts.Select(h => h with { Allowed = null }));
+        Assert.Equal(all.Groups, back.Groups);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("192.0.2.99", false)]
+    public void AnApprovalGivenSinceStaysWhileTheHostLeadsToTheSamePlace(string? address, bool stays)
+    {
+        var all = Two();
+        // Nothing approved before; the yes comes after the change that is taken back.
+        all = all with { Hosts = [all.Hosts[0] with { Allowed = null, Account = Sample.Windows }, all.Hosts[1], all.Hosts[2]] };
+        var changed = all with { Hosts = [all.Hosts[0] with { Note = "n", Address = address ?? all.Hosts[0].Address }, all.Hosts[1], all.Hosts[2]] };
+        var undo = new Undo();
+        undo.Remember(all, changed);
+        var approved = changed with { Hosts = [changed.Hosts[0] with { Allowed = changed.AllowanceFor(changed.Hosts[0]) }, changed.Hosts[1], changed.Hosts[2]] };
+        Assert.True(approved.MaySendPassword(approved.Hosts[0]));
+        var back = undo.Back(approved);
+        Assert.Equal(stays, back.MaySendPassword(back.Hosts[0]));
     }
 
     [Fact]
@@ -156,30 +161,6 @@ public sealed class BulkTests
         var back = undo.Back(undo.Back(fewer));
         Assert.Equal("正式環境 / 資料庫", back.PathOf(back.Hosts[0]));
         Assert.Equal(Place.Production, back.PlaceOf(back.Hosts[0]));
-    }
-
-    [Fact]
-    public void UndoLeavesNoCircleAndNoLooseEnds()
-    {
-        var all = Two();
-        // Lab goes into Databases; that is taken back after Databases was put into Lab.
-        var before = all with { Groups = [all.Groups[0], all.Groups[1], all.Groups[2] with { Parent = Sample.Databases }] };
-        var after = all;
-        var undo = new Undo();
-        undo.Remember(before, after);
-        var later = after with { Groups = [after.Groups[0], after.Groups[1] with { Parent = Lab }, after.Groups[2]] };
-        var back = undo.Back(later);
-        foreach (var group in back.Groups)
-        {
-            var seen = new HashSet<Guid>();
-            for (Group? next = group; next is not null; next = back.Groups.FirstOrDefault(g => g.Id == next.Parent)) Assert.True(seen.Add(next.Id), "a circle");
-        }
-        // A group that was added and is taken back hands what is in it to the group around it.
-        var added = Guid.NewGuid();
-        var with = all with { Groups = [.. all.Groups, new() { Id = added, Name = "added", Parent = Lab }] };
-        undo.Remember(all, with);
-        var used = with with { Hosts = [with.Hosts[0] with { Group = added }, with.Hosts[1], with.Hosts[2]] };
-        Assert.Equal(Lab, undo.Back(used).Hosts[0].Group);
     }
 
     [Fact]
