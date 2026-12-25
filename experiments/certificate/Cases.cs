@@ -187,7 +187,16 @@ internal static class Cases
         {
             Console.WriteLine($"  relay  {Ms(connection.Accepted),8:F0} ms  connection {number}, {(connection.ClientNegotiated ? "with its own X.224 request" : "starts with TLS")}");
             Console.WriteLine(connection.TlsDone is { } tls ? $"  relay  {Ms(tls),8:F0} ms  TLS handshake with the program finished" : "  relay            TLS handshake with the program NOT finished");
-            foreach (var m in connection.Messages) Console.WriteLine($"  relay  {Ms(m.At),8:F0} ms  {(m.FromClient ? "program -> server" : "server -> program")}  {m.Length,6} bytes  {m.Kinds}");
+            // Other data comes in many pieces: the pieces of one direction that follow each other are one line.
+            var all = connection.Messages;
+            for (var i = 0; i < all.Length; i++)
+            {
+                var (m, count, bytes, last) = (all[i], 1, all[i].Length, all[i].At);
+                while (m.Kinds == TsRequest.NotOne && i + 1 < all.Length && all[i + 1].Kinds == TsRequest.NotOne && all[i + 1].FromClient == m.FromClient)
+                    (count, bytes, last) = (count + 1, bytes + all[++i].Length, all[i].At);
+                Console.WriteLine($"  relay  {Ms(m.At),8:F0} ms  {(m.FromClient ? "program -> server" : "server -> program")}  {bytes,6} bytes  {m.Kinds}"
+                    + (count == 1 ? "" : $", {count} pieces, the last at {Ms(last):F0} ms"));
+            }
             Console.WriteLine($"  relay  {(connection.Closed is { } closed ? $"{Ms(closed),8:F0} ms" : "   still open")}  {connection.How}");
         }
         if (shown != 0 && warned == 0) Console.WriteLine("  \"dialog shown\" without a question to see");
