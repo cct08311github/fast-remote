@@ -452,6 +452,38 @@ internal static class SelfTest
         sidebar.Drop([], one.Id, two.Id);
         require(window.Book.Now.Groups.Single(g => g.Id == one.Id).Parent is null, "A group went into one of its own.");
         window.Book.Change(_ => before);
+        await settle(300);
+
+        // Recent hosts, tags and rule groups: only those that have something, and shut at first.
+        var rows0 = list.ItemCount;
+        var tagged = before.Hosts[3];
+        var rule = new SmartGroup { Id = Guid.NewGuid(), Name = "SSH 主機", Protocol = Protocol.Ssh };
+        window.Book.Change(n => (n with
+        {
+            Hosts = [.. n.Hosts.Select(h => h.Id == tagged.Id ? h with { Tags = ["備份"] } : h)],
+            SmartGroups = [rule, new SmartGroup { Id = Guid.NewGuid(), Name = "空的", Text = "沒有這種主機" }],
+        }).Visited(tagged.Id, DateTimeOffset.UtcNow));
+        await settle(300);
+        require(list.ItemCount == rows0 + 3, $"The three sections add {list.ItemCount - rows0} rows.");
+        foreach (var section in new[] { Sidebar.Recents, Sidebar.Tagged, Sidebar.Ruled })
+        {
+            list.SelectedItems!.Clear();
+            var at = sidebar.RowOf(section);
+            list.ScrollIntoView(at);
+            await settle(100);
+            list.SelectedIndex = at;
+            list.ContainerFromIndex(at)!.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+            await settle(150);
+        }
+        bool Shows(string text) => list.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == text);
+        require(Shows("備份") && Shows("SSH 主機") && !Shows("空的"), "Tags or rule groups are not shown as they should be.");
+        save(window, "sections");
+        var editor = new RuleWindow(window, rule);
+        editor.Show(window);
+        await settle(300);
+        save(editor, "rule");
+        editor.Close();
+        window.Book.Change(_ => before);
         return $"1000 hosts: choose all {all:0} ms, move 500 {move:0} ms, search {search:0} ms";
     }
 

@@ -9,17 +9,17 @@ namespace FastRemote.Core;
 public sealed class Undo
 {
     private const int MostSteps = 10;
-    private readonly List<Inventory> _steps = [];
+    private readonly List<(Inventory Before, Inventory After, string Name)> _steps = [];
 
     public bool Can => _steps.Count > 0;
 
     /// <summary>Call this after a change that can be taken back. One that changed nothing to take back is not kept.</summary>
-    public void Remember(Inventory before, Inventory after)
+    public void Remember(Inventory before, Inventory after, string name = "")
     {
         // An approval alone is not a change to take back.
         if (before.Hosts.Select(h => h with { Allowed = null }).SequenceEqual(after.Hosts.Select(h => h with { Allowed = null }))
             && before.Groups.SequenceEqual(after.Groups) && before.SmartGroups.SequenceEqual(after.SmartGroups) && before.Defaults == after.Defaults) return;
-        _steps.Add(before);
+        _steps.Add((before, after, name));
         if (_steps.Count > MostSteps) _steps.RemoveAt(0);
     }
 
@@ -28,7 +28,7 @@ public sealed class Undo
     public Inventory Back(Inventory now, Action<Inventory>? save = null)
     {
         if (_steps.Count == 0) return now;
-        var before = _steps[^1];
+        var before = _steps[^1].Before;
         var accounts = now.Accounts.Select(a => a.Id).ToHashSet();
         Guid? Existing(Guid? account) => account is { } a && accounts.Contains(a) ? a : null;
         var present = now.Hosts.DistinctBy(h => h.Id).ToDictionary(h => h.Id);

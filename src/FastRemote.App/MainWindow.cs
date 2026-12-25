@@ -156,6 +156,14 @@ internal sealed class MainWindow : Window
         // Opening a host is a deliberate act: what it asks right away may have the keyboard.
         if (byPerson) _justOpened = tab;
         tab.Connect();
+        if (byPerson) Dispatcher.UIThread.Post(() => Remember(host.Id), DispatcherPriority.Background);
+    }
+
+    /// <summary>For 「最近使用」. It is no more than a convenience: a list that cannot be written says so elsewhere.</summary>
+    private void Remember(Guid host)
+    {
+        try { Book.Change(i => i.Visited(host, DateTimeOffset.UtcNow)); }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
     }
 
     /// <summary>
@@ -420,6 +428,7 @@ internal sealed class MainWindow : Window
     public Task Edit(Group? group, Guid? parent = null) => new GroupWindow(this, group, parent).ShowDialog(this);
     public Task EditOptions(Host host) => new OptionsWindow(this, host).ShowDialog(this);
     public Task EditOptions(Group group) => new OptionsWindow(this, group).ShowDialog(this);
+    public Task EditRule(SmartGroup? rule) => new RuleWindow(this, rule).ShowDialog(this);
     public Task ShowAccounts() => new AccountsWindow(this).ShowDialog(this);
     public Task ShowTrial() => new TrialWindow().ShowDialog(this);
 

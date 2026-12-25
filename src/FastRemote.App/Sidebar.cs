@@ -14,18 +14,25 @@ namespace FastRemote.App;
 /// <summary>All hosts by group. A green dot means that this program is connected; nothing here asks the network.</summary>
 internal sealed class Sidebar : Border
 {
-    private static readonly Guid Favorites = new("00000000-0000-0000-0000-000000000001"), Loose = new("00000000-0000-0000-0000-000000000002");
+    internal static readonly Guid Favorites = new("00000000-0000-0000-0000-000000000001"), Loose = new("00000000-0000-0000-0000-000000000002"),
+        Recents = new("00000000-0000-0000-0000-000000000003"),
+        Tagged = new("00000000-0000-0000-0000-000000000004"), Ruled = new("00000000-0000-0000-0000-000000000005");
+    private const int RecentShown = 8;
 
     private sealed record Line(Guid Id, int Depth, Group? Group, Host? Host, string Title, int Count, Place Place, bool Open)
     {
-        /// <summary>A favorite is in the list twice; this tells the two rows apart.</summary>
-        public bool Among { get; init; }
+        /// <summary>
+        /// The section above the groups that the row is in, empty for the groups themselves. A host can be in several, and
+        /// this tells its rows apart. Nothing is dropped on such a row.
+        /// </summary>
+        public Guid Under { get; init; }
     }
 
     private readonly MainWindow _window;
     private readonly ListBox _list;
     private readonly TextBlock _hint = Look.Text("", Look.Quiet);
-    private readonly HashSet<Guid> _shut = [];
+    private readonly HashSet<Guid> _shut = [], _met = [];
+    private readonly Dictionary<string, Guid> _tags = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<Guid, TabState> _states = [];
     private Tab? _followed;
     private (Point At, IReadOnlyList<Guid> Hosts, Guid? Group)? _press;
@@ -96,7 +103,7 @@ internal sealed class Sidebar : Border
         }, RoutingStrategies.Tunnel);
 
         var more = Look.IconButton(Look.MoreIcon, "更多", () => { });
-        more.Flyout = Menu(("新增群組…", () => window.Edit((Group?)null)), ("帳號…", window.ShowAccounts), ("匯入主機…", () => window.AddMany(from: ManyWindow.From.File)), ("匯出清單…", window.ExportHosts), ("試用結果…", window.ShowTrial));
+        more.Flyout = Menu(("新增群組…", () => window.Edit((Group?)null)), ("帳號…", window.ShowAccounts), ("匯入主機…", () => window.AddMany(from: ManyWindow.From.File)), ("匯出清單…", window.ExportHosts), ("新增規則群組…", () => window.EditRule(null)), ("試用結果…", window.ShowTrial));
         DockPanel.SetDock(more, Dock.Right);
         var add = new Button { Content = Look.Row(6, Look.Icon(Look.PlusIcon), Look.Text("新增主機")), Classes = { "bar" }, HorizontalAlignment = HorizontalAlignment.Left };
         Guid? Picked() => (_list.SelectedItem as Line)?.Group?.Id ?? (_list.SelectedItem as Line)?.Host?.Group;
@@ -131,6 +138,11 @@ internal sealed class Sidebar : Border
         _hint.Text = now.Hosts.Count == 0 ? "搜尋主機" : $"搜尋 {now.Hosts.Count} 台主機";
         var lines = new List<Line>();
         Section(Favorites, "常用", now.Hosts.Where(h => h.Favorite).ToArray());
+        // These three start shut, so that the groups stay where they are when something is added to one of them.
+        Section(Recents, "最近使用", [.. now.RecentHosts().Take(RecentShown).Select(r => r.Host)], shutAtFirst: true);
+        var tagged = now.Hosts.SelectMany(h => h.Tags.Select(t => (Tag: t, Host: h))).GroupBy(t => t.Tag, t => t.Host, StringComparer.OrdinalIgnoreCase).OrderBy(g => g.Key, StringComparer.CurrentCulture).ToArray();
+        Folder(Tagged, "標籤", tagged.Select(t => (_tags.TryGetValue(t.Key, out var id) ? id : _tags[t.Key] = Guid.NewGuid(), t.Key, t.ToArray())).ToArray());
+        Folder(Ruled, "規則群組", now.SmartGroups.Select(s => (s.Id, s.Name, now.Matching(s).ToArray())).Where(s => s.Item3.Length > 0).ToArray());
         var hosts = now.Hosts.ToLookup(h => h.Group);
         var inner = now.Groups.ToLookup(g => g.Parent);
         var known = now.Groups.Select(g => g.Id).ToHashSet();
@@ -138,23 +150,33 @@ internal sealed class Sidebar : Border
         foreach (var group in inner[null]) Under(group, 0);
         Section(Loose, "不分組", now.Hosts.Where(h => h.Group is not { } g || !known.Contains(g)).ToArray());
 
-        var selected = _list.SelectedItems?.OfType<Line>().Select(l => (l.Id, l.Among)).ToHashSet() ?? [];
+        var selected = _list.SelectedItems?.OfType<Line>().Select(l => (l.Id, l.Under)).ToHashSet() ?? [];
         _list.ItemsSource = lines;
         _list.Selection.BeginBatchUpdate();
         _list.Selection.Clear();
         // A row that has gone, by a move for example, is chosen where it is now.
-        var there = lines.Select(l => (l.Id, l.Among)).ToHashSet();
+        var there = lines.Select(l => (l.Id, l.Under)).ToHashSet();
         var moved = selected.Where(s => !there.Contains(s)).Select(s => s.Id).ToHashSet();
         for (var i = 0; i < lines.Count; i++)
-            if (selected.Contains((lines[i].Id, lines[i].Among)) || !lines[i].Among && moved.Contains(lines[i].Id)) _list.Selection.Select(i);
+            if (selected.Contains((lines[i].Id, lines[i].Under)) || lines[i].Under == default && moved.Contains(lines[i].Id)) _list.Selection.Select(i);
         _list.Selection.EndBatchUpdate();
 
-        void Section(Guid id, string title, Host[] members)
+        void Section(Guid id, string title, Host[] members, bool shutAtFirst = false, int depth = 0)
         {
             if (members.Length == 0) return;
+            if (_met.Add(id) && shutAtFirst) _shut.Add(id);
             var open = !_shut.Contains(id);
-            lines.Add(new Line(id, 0, null, null, title, members.Length, Place.None, open));
-            if (open) foreach (var host in members) lines.Add(new Line(host.Id, 1, null, host, host.Name, 0, now.PlaceOf(host), false) { Among = id == Favorites });
+            lines.Add(new Line(id, depth, null, null, title, members.Length, Place.None, open) { Under = depth == 0 ? default : id });
+            if (open) foreach (var host in members) lines.Add(new Line(host.Id, depth + 1, null, host, host.Name, 0, now.PlaceOf(host), false) { Under = id });
+        }
+
+        void Folder(Guid id, string title, (Guid Id, string Name, Host[] Members)[] inside)
+        {
+            if (inside.Length == 0) return;
+            if (_met.Add(id)) _shut.Add(id);
+            var open = !_shut.Contains(id);
+            lines.Add(new Line(id, 0, null, null, title, inside.Length, Place.None, open));
+            if (open) foreach (var (one, name, members) in inside) Section(one, name, members, shutAtFirst: true, depth: 1);
         }
 
         int Under(Group group, int depth)
@@ -207,7 +229,7 @@ internal sealed class Sidebar : Border
         Guid? into = null;
         if (row?.DataContext is Line line)
         {
-            if (line.Among || line.Id == Favorites) return null;
+            if (line.Under != default || line.Id is var id && (id == Favorites || id == Recents || id == Tagged || id == Ruled)) return null;
             into = line.Group?.Id ?? line.Host?.Group;
         }
         var now = _window.Book.Now;
@@ -248,7 +270,7 @@ internal sealed class Sidebar : Border
         _ = _window.Change(() => _window.Book.Change(i => i.Moved(hosts, group is { } id ? [id] : [], into)));
 
     /// <summary>The row of a host or a group, not the one among the favorites; -1 when it is not shown.</summary>
-    internal int RowOf(Guid id) => (_list.ItemsSource as List<Line>)?.FindIndex(l => l.Id == id && !l.Among) ?? -1;
+    internal int RowOf(Guid id) => (_list.ItemsSource as List<Line>)?.FindIndex(l => l.Id == id && l.Under == default) ?? -1;
 
     private static Line? LineOf(object? source) => (source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext as Line;
 
@@ -266,6 +288,8 @@ internal sealed class Sidebar : Border
             return Menu([("連線", () => { _window.Open(Latest(host)); return Task.CompletedTask; }), (host.Favorite ? "移出常用" : "放進常用", () => _window.Change(() => _window.Book.Put(Latest(host) with { Favorite = !host.Favorite }))), ("編輯…", () => _window.Edit(Latest(host))),
                 .. host.Protocol == Protocol.Rdp ? new (string, Func<Task>)[] { ("連線設定…", () => _window.EditOptions(Latest(host))) } : [],
                 ("搬到群組…", () => ListCommands.Move(_window, [host.Id])), ("加上標籤…", () => ListCommands.Tag(_window, [host.Id], add: true)), ("移除標籤…", () => ListCommands.Tag(_window, [host.Id], add: false)), ("刪除…", () => _window.Remove(host))]);
+        if (line.Host is null && _window.Book.Now.SmartGroups.FirstOrDefault(r => r.Id == line.Id) is { } rule)
+            return Menu(("編輯規則…", () => _window.EditRule(rule)));
         if (line.Group is { } group)
             return Menu(("在這裡新增主機…", () => _window.Edit((Host?)null, group.Id)), ("在這裡加入多台主機…", () => _window.AddMany(group.Id)), ("在這裡新增群組…", () => _window.Edit((Group?)null, group.Id)), ("編輯…", () => _window.Edit(group)), ("連線設定…", () => _window.EditOptions(group)), ("搬到群組…", () => ListCommands.Move(_window, [], group.Id)), ("刪除…", () => _window.Remove(group)));
         return null;

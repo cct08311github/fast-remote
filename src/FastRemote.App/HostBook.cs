@@ -88,6 +88,16 @@ internal sealed class HostBook
         Changed?.Invoke();
     }
 
+    /// <summary>A change that can be taken back, under the name the person is told.</summary>
+    public void Step(string name, Func<Inventory, Inventory> change)
+    {
+        var before = Now;
+        Change(change);
+        if (!ReferenceEquals(before, Now)) Undo.Remember(before, Now, name);
+    }
+
+    public Undo Undo { get; } = new();
+
     public void Change(Func<Inventory, Inventory> change)
     {
         var next = change(Now);
