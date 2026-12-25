@@ -1,0 +1,66 @@
+using Avalonia.Controls;
+using Avalonia.Media;
+using FastRemote.Core;
+
+namespace FastRemote.App;
+
+/// <summary>What can be done with the hosts and groups that are chosen in the list. Each command is one change of the list.</summary>
+internal static class ListCommands
+{
+    public static Task Move(MainWindow main, IReadOnlyList<Guid> hosts, Guid? group = null) => new MoveWindow(main, hosts, group).ShowDialog(main);
+
+    public static Task<bool> Set(MainWindow main, IReadOnlyList<Guid> hosts, HostChanges changes) =>
+        main.Change(() => main.Book.Change(i => i.ChangeMany(hosts, changes)));
+
+    public static Task Tag(MainWindow main, IReadOnlyList<Guid> hosts, bool add) => new TagWindow(main, hosts, add).ShowDialog(main);
+
+    public static async Task Delete(MainWindow main, IReadOnlyList<Guid> hosts)
+    {
+        var open = main.Tabs.Count(t => hosts.Contains(t.Host.Id));
+        var text = "只從清單移除，不影響主機本身。" + (open == 0 ? "" : $"\n其中有 {open} 個開著的分頁：分頁和已經連上的連線不會中斷；正在用儲存密碼登入中的連線會取消。");
+        if (await Ask.Show(main, $"刪除 {hosts.Count} 台主機？", text, "刪除", danger: true)) await main.Change(() => main.Book.Change(i => i.WithoutHosts(hosts)));
+    }
+
+    private sealed class MoveWindow : SmallWindow
+    {
+        public MoveWindow(MainWindow main, IReadOnlyList<Guid> hosts, Guid? group)
+        {
+            var now = main.Book.Now;
+            (string Name, Guid? Value)[] targets = [("最上層（不分組）", null), .. GroupList.Paths(now).Where(g => group is not { } moving || now.MayMoveGroup(moving, g.Group.Id)).Select(g => (g.Path, (Guid?)g.Group.Id))];
+            var target = Choice(targets, group is { } one ? now.Groups.FirstOrDefault(g => g.Id == one)?.Parent : null);
+            var good = Look.Button("搬移", () =>
+            {
+                if (Try(() => main.Book.Change(i => i.Moved(hosts, group is { } id ? [id] : [], targets[target.SelectedIndex].Value)))) Close();
+            }, "primary");
+            good.IsDefault = true;
+            var title = group is { } g ? $"搬移群組「{now.Groups.FirstOrDefault(x => x.Id == g)?.Name}」" : $"搬移 {hosts.Count} 台主機";
+            Fill("搬到群組", 440, Look.Column(12, Look.Text(title, size: 16, weight: FontWeight.SemiBold), Field("搬到", target),
+                new TextBlock { Text = SharingStays, Foreground = Look.Quiet, FontSize = 12, TextWrapping = TextWrapping.Wrap }), Look.Button("取消", Close), good);
+            Opened += (_, _) => target.Focus();
+        }
+    }
+
+    private sealed class TagWindow : SmallWindow
+    {
+        public TagWindow(MainWindow main, IReadOnlyList<Guid> hosts, bool add)
+        {
+            var there = main.Book.Now.Hosts.Where(h => hosts.Contains(h.Id)).SelectMany(h => h.Tags).Distinct(StringComparer.OrdinalIgnoreCase).Order().ToArray();
+            var typed = new TextBox { MaxLength = Tags.Longest };
+            var pick = Choice([.. there.Select(t => (t, t))], there.FirstOrDefault() ?? "");
+            var good = Look.Button(add ? "加上" : "移除", () =>
+            {
+                var tag = add ? typed.Text?.Trim() ?? "" : there.ElementAtOrDefault(pick.SelectedIndex) ?? "";
+                if (Tags.Cleaned([tag]).Count == 0) { Say(add ? "請輸入標籤。" : "選取的主機沒有標籤。"); return; }
+                BulkSkipped? skipped = null;
+                var changes = add ? new HostChanges { AddTags = [tag] } : new HostChanges { RemoveTags = [tag] };
+                if (!Try(() => main.Book.Change(i => i.ChangeMany(hosts, changes, out skipped)))) return;
+                // A change that does less than was asked says so.
+                if (skipped is { TagsNotAdded.Count: > 0 }) { Say($"{skipped.TagsNotAdded.Count} 台的標籤已滿（最多 {Tags.Most} 個），沒有加上；其他的已完成。"); return; }
+                Close();
+            }, "primary");
+            good.IsDefault = true;
+            Fill(add ? "加上標籤" : "移除標籤", 400, Look.Column(12, Look.Text($"{hosts.Count} 台主機", size: 16, weight: FontWeight.SemiBold), Field("標籤", add ? typed : pick)), Look.Button("取消", Close), good);
+            Opened += (_, _) => (add ? (Control)typed : pick).Focus();
+        }
+    }
+}

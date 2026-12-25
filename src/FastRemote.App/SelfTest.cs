@@ -389,6 +389,42 @@ internal static class SelfTest
         return $"longest step through 1000 lines {longest:0} ms";
     }
 
+    /// <summary>Several hosts chosen in the side list, with a list of 1000.</summary>
+    private static async Task<string> Several(MainWindow window, Action<bool, string> require, Action<Window, string> save, Func<int, Task> settle)
+    {
+        var before = window.Book.Now;
+        var extra = Enumerable.Range(0, 900).Select(i => new Host { Id = Guid.NewGuid(), Name = $"大量 {i:000}", Address = $"198.18.{i / 250}.{i % 250 + 1}", Group = before.Groups[3].Id }).ToArray();
+        window.Book.Change(n => n with { Hosts = [.. n.Hosts, .. extra] });
+        var sidebar = window.GetVisualDescendants().OfType<Sidebar>().Single();
+        var list = sidebar.GetVisualDescendants().OfType<ListBox>().Single();
+        async Task<double> Time(Action act)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            act();
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            return clock.Elapsed.TotalMilliseconds;
+        }
+        await settle(300);
+        list.SelectedIndex = 0;
+        list.ContainerFromIndex(0)!.Focus();
+        var all = await Time(() => list.ContainerFromIndex(0)!.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.A, KeyModifiers = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control }));
+        require(sidebar.Chosen.Count == 1000, $"Ctrl+A chooses {sidebar.Chosen.Count} hosts.");
+        await settle(200);
+        save(window, "several");
+        var half = sidebar.Chosen.Take(500).ToArray();
+        var into = before.Groups[1].Id;
+        var move = await Time(() => window.Book.Change(i => i.Moved(half, [], into)));
+        require(window.Book.Now.Hosts.Count(h => half.Contains(h.Id) && h.Group == into) == 500 && sidebar.Chosen.Count == 1000, $"After moving 500, {sidebar.Chosen.Count} are chosen.");
+        window.Find();
+        await settle(300);
+        var box = window.SearchBox.GetVisualDescendants().OfType<TextBox>().First();
+        var search = await Time(() => box.Text = "大量 12");
+        window.SearchBox.Hide();
+        require(all < 100 && move < 100 && search < 100, $"Too slow with 1000 hosts: all {all:0}, move {move:0}, search {search:0} ms.");
+        window.Book.Change(_ => before);
+        return $"1000 hosts: choose all {all:0} ms, move 500 {move:0} ms, search {search:0} ms";
+    }
+
     public static async void Run(MainWindow window, string folder, IClassicDesktopStyleApplicationLifetime desktop)
     {
         var problems = new List<string>();
@@ -507,7 +543,7 @@ internal static class SelfTest
             window.Book.Put(window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id) with { Group = null });
             Require(window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id).Options?.Clipboard == false, "Moving a host switched the clipboard on.");
             window.Book.Change(_ => unset);
-            var steps = await Many(window, Require, Save, Settle);
+            var steps = await Many(window, Require, Save, Settle) + "\n" + await Several(window, Require, Save, Settle);
             for (var i = 0; i < 20; i++) { window.Select(window.Tabs[i % 2]); await Settle(20); }
             await FirstTurns(window, Require);
             await Questions(window, Require);

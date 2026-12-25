@@ -6,6 +6,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using FastRemote.Core;
 
 namespace FastRemote.App;
@@ -15,13 +16,18 @@ internal sealed class Sidebar : Border
 {
     private static readonly Guid Favorites = new("00000000-0000-0000-0000-000000000001"), Loose = new("00000000-0000-0000-0000-000000000002");
 
-    private sealed record Line(Guid Id, int Depth, Group? Group, Host? Host, string Title, int Count, Place Place, bool Open);
+    private sealed record Line(Guid Id, int Depth, Group? Group, Host? Host, string Title, int Count, Place Place, bool Open)
+    {
+        /// <summary>A favorite is in the list twice; this tells the two rows apart.</summary>
+        public bool Among { get; init; }
+    }
 
     private readonly MainWindow _window;
     private readonly ListBox _list;
     private readonly TextBlock _hint = Look.Text("", Look.Quiet);
     private readonly HashSet<Guid> _shut = [];
     private Dictionary<Guid, TabState> _states = [];
+    private Tab? _followed;
 
     public Sidebar(MainWindow window)
     {
@@ -36,11 +42,20 @@ internal sealed class Sidebar : Border
             Child = new DockPanel { Children = { keys, _hint } }, Cursor = new Cursor(StandardCursorType.Hand),
         };
         find.PointerPressed += (_, _) => window.Find();
-        _list = new ListBox { Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(8, 0), ItemTemplate = new FuncDataTemplate<Line>((line, _) => line is null ? null : Show(line)) };
+        _list = new ListBox { SelectionMode = SelectionMode.Multiple, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(8, 0), ItemTemplate = new FuncDataTemplate<Line>((line, _) => line is null ? null : Show(line)) };
         ScrollViewer.SetHorizontalScrollBarVisibility(_list, Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled);
-        _list.AddHandler(KeyDownEvent, (_, e) => { if (e.Key == Key.Enter && _list.SelectedItem is Line line) { Use(line); e.Handled = true; } }, RoutingStrategies.Tunnel);
+        _list.AddHandler(KeyDownEvent, (_, e) => { if (e.Key == Key.Enter && _list.SelectedItems?.Count == 1 && _list.SelectedItem is Line line) { Use(line); e.Handled = true; } }, RoutingStrategies.Tunnel);
         // Typing on the list starts a search with what was typed.
         _list.TextInput += (_, e) => { if (e.Text is { Length: > 0 } text && !text.Any(char.IsControl) && text != " ") window.Find(text); };
+
+        Avalonia.Automation.AutomationProperties.SetName(_list, "主機清單");
+        // For a click and for the menu key alike.
+        _list.AddHandler(ContextRequestedEvent, (_, e) =>
+        {
+            if (LineOf(e.Source) is not { } line || MenuFor(line) is not { } menu) return;
+            menu.ShowAt((Control)e.Source!, showAtPointer: true);
+            e.Handled = true;
+        });
 
         var more = Look.IconButton(Look.MoreIcon, "更多", () => { });
         more.Flyout = Menu(("新增群組…", () => window.Edit((Group?)null)), ("帳號…", window.ShowAccounts), ("匯入主機…", () => window.AddMany(from: ManyWindow.From.File)), ("匯出清單…", window.ExportHosts), ("試用結果…", window.ShowTrial));
@@ -64,7 +79,10 @@ internal sealed class Sidebar : Border
             var states = window.Tabs.GroupBy(t => t.Host.Id).ToDictionary(g => g.Key, g => g.First().State);
             var same = states.Count == _states.Count && states.All(s => _states.TryGetValue(s.Key, out var old) && old == s.Value);
             if (!same) { _states = states; Fill(); }
-            if (window.Current is { } tab && (_list.SelectedItem as Line)?.Host?.Id != tab.Host.Id) _list.SelectedItem = (_list.ItemsSource as List<Line>)?.FirstOrDefault(l => l.Host?.Id == tab.Host.Id);
+            // Several that are chosen stay chosen, until the person goes to another tab.
+            var moved = _followed != window.Current;
+            _followed = window.Current;
+            if (window.Current is { } tab && (moved || _list.SelectedItems?.Count <= 1) && (_list.SelectedItem as Line)?.Host?.Id != tab.Host.Id) _list.SelectedItem = (_list.ItemsSource as List<Line>)?.FirstOrDefault(l => l.Host?.Id == tab.Host.Id);
         };
         Fill();
     }
@@ -82,16 +100,23 @@ internal sealed class Sidebar : Border
         foreach (var group in inner[null]) Under(group, 0);
         Section(Loose, "不分組", now.Hosts.Where(h => h.Group is not { } g || !known.Contains(g)).ToArray());
 
-        var selected = (_list.SelectedItem as Line)?.Id;
+        var selected = _list.SelectedItems?.OfType<Line>().Select(l => (l.Id, l.Among)).ToHashSet() ?? [];
         _list.ItemsSource = lines;
-        if (selected is { } id) _list.SelectedItem = lines.FirstOrDefault(l => l.Id == id);
+        _list.Selection.BeginBatchUpdate();
+        _list.Selection.Clear();
+        // A row that has gone, by a move for example, is chosen where it is now.
+        var there = lines.Select(l => (l.Id, l.Among)).ToHashSet();
+        var moved = selected.Where(s => !there.Contains(s)).Select(s => s.Id).ToHashSet();
+        for (var i = 0; i < lines.Count; i++)
+            if (selected.Contains((lines[i].Id, lines[i].Among)) || !lines[i].Among && moved.Contains(lines[i].Id)) _list.Selection.Select(i);
+        _list.Selection.EndBatchUpdate();
 
         void Section(Guid id, string title, Host[] members)
         {
             if (members.Length == 0) return;
             var open = !_shut.Contains(id);
             lines.Add(new Line(id, 0, null, null, title, members.Length, Place.None, open));
-            if (open) foreach (var host in members) lines.Add(new Line(host.Id, 1, null, host, host.Name, 0, now.PlaceOf(host), false));
+            if (open) foreach (var host in members) lines.Add(new Line(host.Id, 1, null, host, host.Name, 0, now.PlaceOf(host), false) { Among = id == Favorites });
         }
 
         int Under(Group group, int depth)
@@ -124,17 +149,36 @@ internal sealed class Sidebar : Border
         }
         else row.Children.Add(Look.Row(7, Look.Icon(line.Open ? Look.DownIcon : Look.RightIcon, 12, Look.Quiet), Look.Square(line.Place), Look.Text(line.Title, weight: FontWeight.SemiBold)));
         var area = new Border { Background = Brushes.Transparent, Child = row };
-        area.ContextFlyout = line.Host is { } target
-            ? Menu([("連線", () => { _window.Open(target); return Task.CompletedTask; }), (target.Favorite ? "移出常用" : "放進常用", () => _window.Change(() => _window.Book.Put(Latest(target) with { Favorite = !target.Favorite }))), ("編輯…", () => _window.Edit(Latest(target))),
-                .. target.Protocol == Protocol.Rdp ? new (string, Func<Task>)[] { ("連線設定…", () => _window.EditOptions(Latest(target))) } : [], ("刪除…", () => _window.Remove(target))])
-            : line.Group is { } group ? Menu(("在這裡新增主機…", () => _window.Edit((Host?)null, group.Id)), ("在這裡加入多台主機…", () => _window.AddMany(group.Id)), ("在這裡新增群組…", () => _window.Edit((Group?)null, group.Id)), ("編輯…", () => _window.Edit(group)), ("連線設定…", () => _window.EditOptions(group)), ("刪除…", () => _window.Remove(group))) : null;
-        area.Tapped += (_, _) =>
+        area.Tapped += (_, e) =>
         {
+            // With Ctrl or Shift the click only chooses.
+            if ((e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Shift | KeyModifiers.Meta)) != 0) return;
             if (line.Host is null) Use(line);
             else if (_window.TabOf(line.Host) is { } tab) _window.Select(tab);
         };
         area.DoubleTapped += (_, _) => { if (line.Host is not null) Use(line); };
         return area;
+    }
+
+    private static Line? LineOf(object? source) => (source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext as Line;
+
+    /// <summary>The hosts that are chosen, each once, in the order of the list.</summary>
+    internal IReadOnlyList<Guid> Chosen => [.. (_list.Selection.SelectedItems.OfType<Line>()).Select(l => l.Host?.Id).OfType<Guid>().Distinct()];
+
+    private MenuFlyout? MenuFor(Line line)
+    {
+        var chosen = Chosen;
+        if (line.Host is { } target && chosen.Count > 1 && chosen.Contains(target.Id))
+            return Menu(($"搬到群組…（{chosen.Count} 台）", () => ListCommands.Move(_window, chosen)), ("加上標籤…", () => ListCommands.Tag(_window, chosen, add: true)), ("移除標籤…", () => ListCommands.Tag(_window, chosen, add: false)),
+                ("放進常用", () => ListCommands.Set(_window, chosen, new HostChanges { Favorite = true })), ("移出常用", () => ListCommands.Set(_window, chosen, new HostChanges { Favorite = false })),
+                ($"刪除 {chosen.Count} 台…", () => ListCommands.Delete(_window, chosen)));
+        if (line.Host is { } host)
+            return Menu([("連線", () => { _window.Open(Latest(host)); return Task.CompletedTask; }), (host.Favorite ? "移出常用" : "放進常用", () => _window.Change(() => _window.Book.Put(Latest(host) with { Favorite = !host.Favorite }))), ("編輯…", () => _window.Edit(Latest(host))),
+                .. host.Protocol == Protocol.Rdp ? new (string, Func<Task>)[] { ("連線設定…", () => _window.EditOptions(Latest(host))) } : [],
+                ("搬到群組…", () => ListCommands.Move(_window, [host.Id])), ("加上標籤…", () => ListCommands.Tag(_window, [host.Id], add: true)), ("移除標籤…", () => ListCommands.Tag(_window, [host.Id], add: false)), ("刪除…", () => _window.Remove(host))]);
+        if (line.Group is { } group)
+            return Menu(("在這裡新增主機…", () => _window.Edit((Host?)null, group.Id)), ("在這裡加入多台主機…", () => _window.AddMany(group.Id)), ("在這裡新增群組…", () => _window.Edit((Group?)null, group.Id)), ("編輯…", () => _window.Edit(group)), ("連線設定…", () => _window.EditOptions(group)), ("搬到群組…", () => ListCommands.Move(_window, [], group.Id)), ("刪除…", () => _window.Remove(group)));
+        return null;
     }
 
     private Host Latest(Host host) => _window.Book.Now.Hosts.FirstOrDefault(h => h.Id == host.Id) ?? host;
