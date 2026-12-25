@@ -448,6 +448,12 @@ internal static unsafe partial class Keyboard
         _isInPicture = false;
     }
 
+    /// <summary>
+    /// Nothing comes from the process any more. A tab that closes forgets it before that, and until its process has ended it
+    /// can take the keyboard and be counted again.
+    /// </summary>
+    public static void Over(RdpProcess connection) => Grabs.Forget(connection);
+
     private static void Watch()
     {
         Clicks.Discard();

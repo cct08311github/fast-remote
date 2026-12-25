@@ -119,6 +119,8 @@ internal sealed partial class RdpProcess : IDisposable
         catch (Exception problem) when (problem is IOException or ObjectDisposedException or InvalidOperationException) { Kill(); }
         _in.TrySetResult(false);
         Watchdog.Forget(this);
+        // After any look that still found it there.
+        Dispatcher.UIThread.Post(() => Keyboard.Over(this));
         // The pipe closes a moment before the process is gone.
         var end = new SessionEvent(last);
         if (last == "ended" && _process.ExitCode(2000) is { } code) end = end with { Code = unchecked((int)code), Text = $"0x{code:X8}" };
@@ -194,10 +196,13 @@ internal sealed partial class RdpProcess : IDisposable
         return true;
     }
 
-    /// <summary>Ends a process that takes the keyboard again and again, and tells the tab as of other bad behaviour.</summary>
+    /// <summary>
+    /// Ends a process that takes the keyboard again and again, and tells the tab as of other bad behaviour. One whose tab is
+    /// closing gets no more time to end by itself, and there is nobody to tell.
+    /// </summary>
     public void EndForGrabbing()
     {
-        if (_closed || _isEnded) return;
+        if (_isEnded) return;
         _isEnded = true;
         // Posted first, so that it comes before the report of the reader that the process has ended.
         Dispatcher.UIThread.Post(() => Tell(new SessionEvent(Misbehaved) { Text = Grabbing }));
