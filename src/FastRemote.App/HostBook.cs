@@ -106,7 +106,7 @@ internal sealed class HostBook
     }
 
     /// <summary>What taking the last step back would give, and how many hosts and groups would share less than before it.</summary>
-    public (Inventory List, int Held, UndoLoss Lost) TakenBack()
+    public (Inventory List, IReadOnlyList<string> Held, UndoLoss Lost) TakenBack()
     {
         var step = Undo.Last!.Value;
         var list = Undo.Peek(Now, out var lost).TakenBack(step.Before, step.After, Now, out var held);

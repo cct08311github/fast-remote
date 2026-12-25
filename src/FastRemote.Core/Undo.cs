@@ -33,7 +33,11 @@ public sealed class Undo
         lost = default;
         if (_steps.Count == 0) return now;
         var (before, after, _) = _steps[^1];
-        return UndoMerge.Apply(before, after, now, out lost).WithoutStaleApprovals();
+        var result = UndoMerge.Apply(before, after, now, out lost).WithoutStaleApprovals();
+        // An approval also ends when the account or where the host leads goes back, so the two lists are compared.
+        var allowed = now.Hosts.Where(h => h.Allowed is not null).Select(h => h.Id).ToHashSet();
+        lost = lost with { Unapproved = lost.Unapproved + result.Hosts.Count(h => h.Allowed is null && allowed.Contains(h.Id)) };
+        return result;
     }
 
     /// <summary>The inventory with the last remembered change taken back.</summary>

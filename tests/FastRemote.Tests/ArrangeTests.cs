@@ -70,7 +70,7 @@ public sealed class ArrangeTests
         var (before, after, undo) = Step();
         Assert.Equal("", Drives(after));
         var back = undo.Peek(after).TakenBack(before, after, after, out var held);
-        Assert.Equal(0, held);
+        Assert.Empty(held);
         Assert.Equal("DE", Drives(back));
         Assert.True(back.SettingsOf(back.Hosts[0]).Clipboard.Value);
         Assert.Null(back.Hosts[0].Allowed);
@@ -105,7 +105,7 @@ public sealed class ArrangeTests
         undo.Remember(before, after);
         var now = after with { Defaults = All };
         var back = undo.Peek(now).TakenBack(before, after, now, out var held);
-        Assert.True(held > 0);
+        Assert.NotEmpty(held);
         var settings = back.SettingsOf(back.Hosts[0]);
         Assert.False(settings.Clipboard.Value || settings.Printers.Value || settings.SerialPorts.Value || settings.SmartCards.Value);
         Assert.Equal("", settings.Drives.Value);
@@ -130,7 +130,7 @@ public sealed class ArrangeTests
         var after = step(before).WithoutNewSharing(before);
         var undo = new Undo();
         undo.Remember(before, after);
-        var now = since(after);
+        var now = since(after).WithoutStaleApprovals();
         return undo.Peek(now, out lost).TakenBack(before, after, now, out _);
     }
 
@@ -250,6 +250,108 @@ public sealed class ArrangeTests
         if (t == typeof(IReadOnlyList<string>)) return new[] { "t" };
         Assert.True(t.IsEnum, $"No value for {t.Name}.");
         return Enum.GetValues(t).GetValue(1)!;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void What_was_made_since_shares_no_more_when_its_group_goes_back(bool inSubgroup)
+    {
+        // "outer" shares, "other" does not; "inner" moves from the first to the second, and then gets something new.
+        var before = ChangeGroup(ChangeGroup(List, Outer, g => g with { Options = All }), Other, g => g with { Options = None });
+        before = Change(before, Web, h => h with { Group = null });
+        var (sub, added) = (Guid.NewGuid(), Guid.NewGuid());
+        var after = before.Moved([], [Inner], Other).WithoutNewSharing(before);
+        var undo = new Undo();
+        undo.Remember(before, after);
+        var now = after with
+        {
+            Groups = inSubgroup ? [.. after.Groups, new Group { Id = sub, Name = "sub", Parent = Inner }] : after.Groups,
+            Hosts = [.. after.Hosts, new Host { Id = added, Name = "new", Address = "192.0.2.8", Group = inSubgroup ? sub : Inner }],
+        };
+        var back = undo.Peek(now).TakenBack(before, after, now, out var held);
+        var settings = back.SettingsOf(back.Hosts.Single(h => h.Id == added));
+        Assert.False(settings.Clipboard.Value);
+        Assert.Equal("", settings.Drives.Value);
+        Assert.Contains(inSubgroup ? "sub" : "new", held);
+    }
+
+    [Fact]
+    public void An_approval_that_ends_with_the_account_is_counted()
+    {
+        var (one, two) = (new Account { Id = Guid.NewGuid(), Name = "1", User = "a" }, new Account { Id = Guid.NewGuid(), Name = "2", User = "b" });
+        var before = Change(List with { Accounts = [one, two] }, Web, h => h with { Account = one.Id });
+        var after = Change(before, Web, h => h with { Account = two.Id });
+        var undo = new Undo();
+        undo.Remember(before, after);
+        var now = Change(after, Web, h => h with { Allowed = after.AllowanceFor(h) });
+        Assert.Null(undo.Peek(now, out var lost).Hosts.Single(h => h.Id == Web).Allowed);
+        Assert.Equal(1, lost.Unapproved);
+    }
+
+    [Fact]
+    public void No_undo_shares_or_allows_more_than_there_was()
+    {
+        var random = new Random(20261225);
+        T Any<T>(IReadOnlyList<T> of) => of[random.Next(of.Count)];
+        HostOptions? Options() => random.Next(3) == 0 ? null : new HostOptions
+        {
+            Clipboard = Any<bool?>([null, true, false]), Printers = Any<bool?>([null, true, false]), SerialPorts = Any<bool?>([null, true, false]),
+            SmartCards = Any<bool?>([null, true, false]), Drives = Any<string?>([null, "", "C", "D", "CD"]),
+        };
+        Guid? GroupIn(Inventory list) => random.Next(4) == 0 || list.Groups.Count == 0 ? null : Any(list.Groups).Id;
+        var account = new Account { Id = Guid.NewGuid(), Name = "a", User = "u" };
+        Host NewHost(Inventory list) => new() { Id = Guid.NewGuid(), Name = "h", Address = "192.0.2.1", Group = GroupIn(list), Options = Options(), Account = random.Next(2) == 0 ? account.Id : null };
+
+        Inventory Edit(Inventory list)
+        {
+            var kind = random.Next(9);
+            if (kind == 0) return list with { Hosts = [.. list.Hosts, NewHost(list)] };
+            if (kind == 1) return list with { Groups = [.. list.Groups, new Group { Id = Guid.NewGuid(), Name = "g", Parent = GroupIn(list), Options = Options() }] };
+            if (kind == 2) return list with { Defaults = Options() };
+            if (kind == 3 && list.Groups.Count > 0) return ChangeGroup(list, Any(list.Groups).Id, g => g with { Options = Options() });
+            if (kind == 4 && list.Groups.Count > 0) return list.WithoutGroup(Any(list.Groups).Id).WithoutNewSharing(list);
+            if (kind == 5 && list.Groups.Count > 0)
+            {
+                var moving = Any(list.Groups).Id;
+                var into = GroupIn(list);
+                return list.MayMoveGroup(moving, into) ? list.Moved([], [moving], into).WithoutNewSharing(list) : list;
+            }
+            if (list.Hosts.Count == 0) return list;
+            var id = Any(list.Hosts).Id;
+            if (kind == 6) return list.WithoutHosts([id]);
+            if (kind == 7) return Change(list, id, h => h with { Options = Options() });
+            return list.Moved([id], [], GroupIn(list)).WithoutNewSharing(list);
+        }
+
+        static bool[] Flags(Settings s) => [s.Clipboard.Value, s.Printers.Value, s.SerialPorts.Value, s.SmartCards.Value];
+        Inventory Allow(Inventory list) => list with { Hosts = [.. list.Hosts.Select(h => random.Next(2) == 0 ? h with { Allowed = list.AllowanceFor(h) } : h)] };
+
+        for (var round = 0; round < 3000; round++)
+        {
+            var before = new Inventory { Accounts = [account], Defaults = Options() };
+            for (var i = random.Next(2, 9); i > 0; i--) before = before with { Groups = before.Groups.Count < 3 ? [.. before.Groups, new Group { Id = Guid.NewGuid(), Name = "g", Parent = GroupIn(before), Options = Options() }] : before.Groups, Hosts = [.. before.Hosts, NewHost(before)] };
+            before = Allow(before);
+            var after = Edit(before).WithoutStaleApprovals();
+            var undo = new Undo();
+            undo.Remember(before, after);
+            if (!undo.Can) continue;
+            var now = after;
+            for (var i = random.Next(4); i > 0; i--) now = Edit(now).WithoutStaleApprovals();
+            now = Allow(now);
+            var back = undo.Peek(now).TakenBack(before, after, now, out _);
+            foreach (var host in back.Hosts)
+            {
+                var allowed = new List<Settings>();
+                if (before.Hosts.FirstOrDefault(h => h.Id == host.Id) is { } old) allowed.Add(before.SettingsOf(old));
+                var present = now.Hosts.FirstOrDefault(h => h.Id == host.Id);
+                if (present is not null) allowed.Add(now.SettingsOf(present));
+                var result = back.SettingsOf(host);
+                for (var i = 0; i < 4; i++) Assert.True(!Flags(result)[i] || allowed.Any(s => Flags(s)[i]), $"Round {round} shares more.");
+                Assert.All(result.Drives.Value, d => Assert.True(allowed.Any(s => s.Drives.Value.Contains(d)), $"Round {round} shares drive {d}."));
+                Assert.True(host.Allowed is null || host.Allowed == present?.Allowed, $"Round {round} allows more.");
+            }
+        }
     }
 
     [Fact]

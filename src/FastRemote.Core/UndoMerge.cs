@@ -112,9 +112,7 @@ internal sealed class UndoMerge
             Options = Options(before.Options, after.Options, now.Options),
         };
         // What the person allowed is never taken from before, and goes when the host leads elsewhere.
-        if (next.Allowed is null || next.Protocol == now.Protocol && next.Address == now.Address && next.Port == now.Port) return next;
-        _unapproved.Add(next.Id);
-        return next with { Allowed = null };
+        return next.Protocol == now.Protocol && next.Address == now.Address && next.Port == now.Port ? next : next with { Allowed = null };
     }
 
     private Group Group(Group before, Group after, Group now) => now with

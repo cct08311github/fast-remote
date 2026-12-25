@@ -23,7 +23,7 @@ internal static class ListCommands
         if (lost.ToTop > 0) text += $"\n有 {lost.ToTop} 項回不到原本的群組。";
         if (lost.NoAccount > 0) text += $"\n有 {lost.NoAccount} 項原本的帳號已經刪除。";
         if (lost.Unapproved > 0) text += $"\n有 {lost.Unapproved} 台主機的連線確認不會回來。";
-        if (held > 0) text += $"\n有 {held} 個主機或群組多出來的分享會維持關閉。";
+        if (held.Count > 0) text += $"\n{string.Join("、", held.Take(5).Select(n => $"「{n}」"))}{(held.Count > 5 ? $"等 {held.Count} 個主機或群組" : "")}多出來的分享會維持關閉。";
         if (!await Ask.Show(main, $"復原「{step.Name}」？", text, "復原")) return;
         if (!ReferenceEquals(now, main.Book.Now)) { await Ask.Tell(main, "沒有復原", "清單剛才有變更。請再按一次復原。"); return; }
         await main.Change(main.Book.TakeBack);

@@ -13,7 +13,8 @@ public sealed partial record Inventory
     /// <summary>
     /// The most that may be shared after the step is taken back. Where the step changed the sharing and nothing has since,
     /// that is what was shared before it. Where the step left the sharing alone, it is what is shared now. Otherwise, and
-    /// for what is no longer there, only what is shared both before the step and now.
+    /// for what is no longer there, only what is shared both before the step and now. What the list before did not have shares
+    /// no more than it does now.
     /// </summary>
     private static Shared Limit(Shared was, Shared then, Shared present, bool there) =>
         !there ? was.And(present) : was == then ? present : present == then ? was : was.And(present);
@@ -25,25 +26,27 @@ public sealed partial record Inventory
     /// <param name="before">The list before the step that is taken back.</param>
     /// <param name="after">The list right after that step.</param>
     /// <param name="now">The list at present.</param>
-    /// <param name="held">How many hosts and groups do not share all that they did before.</param>
-    public Inventory TakenBack(Inventory before, Inventory after, Inventory now, out int held)
+    /// <param name="held">The names of the hosts and groups that were kept from sharing something.</param>
+    public Inventory TakenBack(Inventory before, Inventory after, Inventory now, out IReadOnlyList<string> held)
     {
         var result = this with { Defaults = now.Defaults };
-        var count = 0;
+        var names = new List<string>();
 
         // Outer groups first: what is written at one holds for all that is inside it.
         foreach (var id in result.Groups.OrderBy(g => result.GroupsOf(new Host { Id = Guid.Empty, Name = "", Address = "", Group = g.Id }).Count()).Select(g => g.Id).ToArray())
         {
-            if (before.Groups.FirstOrDefault(g => g.Id == id) is not { } old) continue;
             static Settings In(Inventory list, Group otherwise) =>
                 list.Groups.FirstOrDefault(g => g.Id == otherwise.Id) is { } there ? list.SettingsInside(there.Parent, there.Options) : list.SettingsInside(otherwise.Parent, otherwise.Options);
-            var limit = Limit(Shared.Of(before.SettingsInside(old.Parent, old.Options)), Shared.Of(In(after, old)), Shared.Of(In(now, old)), now.Groups.Any(g => g.Id == id));
             var group = result.Groups.First(g => g.Id == id);
+            // One made since the step shares no more than it does now, wherever the step's groups go back to.
+            var limit = before.Groups.FirstOrDefault(g => g.Id == id) is { } old
+                ? Limit(Shared.Of(before.SettingsInside(old.Parent, old.Options)), Shared.Of(In(after, old)), Shared.Of(In(now, old)), now.Groups.Any(g => g.Id == id))
+                : Shared.Of(In(now, group));
             var back = Shared.Of(result.SettingsInside(group.Parent, group.Options));
             var options = NoMore(group.Options, back, limit);
             if (ReferenceEquals(options, group.Options)) continue;
             result = result with { Groups = [.. result.Groups.Select(g => g.Id == id ? g with { Options = options } : g)] };
-            count++;
+            names.Add(group.Name);
         }
 
         var was = before.Hosts.DistinctBy(h => h.Id).ToDictionary(h => h.Id);
@@ -52,14 +55,15 @@ public sealed partial record Inventory
         var written = new Dictionary<Guid, HostOptions?>();
         foreach (var host in result.Hosts)
         {
-            if (!was.TryGetValue(host.Id, out var old)) continue;
             // One that the step removed is looked at where it was, among what was there then and is there now.
-            var limit = Limit(Shared.Of(before.SettingsOf(old)), Shared.Of(after.SettingsOf(then.GetValueOrDefault(host.Id, old))),
-                Shared.Of(now.SettingsOf(at.GetValueOrDefault(host.Id, old))), at.ContainsKey(host.Id));
+            var limit = was.TryGetValue(host.Id, out var old)
+                ? Limit(Shared.Of(before.SettingsOf(old)), Shared.Of(after.SettingsOf(then.GetValueOrDefault(host.Id, old))),
+                    Shared.Of(now.SettingsOf(at.GetValueOrDefault(host.Id, old))), at.ContainsKey(host.Id))
+                : Shared.Of(now.SettingsOf(at.GetValueOrDefault(host.Id, host)));
             var options = NoMore(host.Options, Shared.Of(result.SettingsOf(host)), limit);
-            if (!ReferenceEquals(options, host.Options)) written[host.Id] = options;
+            if (!ReferenceEquals(options, host.Options)) { written[host.Id] = options; names.Add(host.Name); }
         }
-        held = count + written.Count;
+        held = names;
         return written.Count == 0 ? result : result with { Hosts = [.. result.Hosts.Select(h => written.TryGetValue(h.Id, out var options) ? h with { Options = options } : h)] };
 
         static HostOptions? NoMore(HostOptions? own, Shared would, Shared limit)
