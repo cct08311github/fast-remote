@@ -21,6 +21,7 @@ internal sealed partial class MainWindow
     // Where the window was before it was spread over all monitors.
     private (ScreenArea Place, Size Size)? _place;
     private int _leastMonitors = 2;
+    private bool _isMonitorsChanged;
     private readonly Button _enterAll = Look.Button("所有螢幕全螢幕", () => { }, "quiet");
 
     public FullScreenMode FullScreen { get; private set; }
@@ -86,6 +87,12 @@ internal sealed partial class MainWindow
 
     private void Cover()
     {
+        // Applied when the window is there again.
+        if (WindowState == WindowState.Minimized)
+        {
+            _isMonitorsChanged = true;
+            return;
+        }
         var span = Spread(_home);
         if (FullScreen != FullScreenMode.AllMonitors || span.Refusal != SpanRefusal.None) return;
         Position = new PixelPoint(span.Area.Left, span.Area.Top);
@@ -134,15 +141,24 @@ internal sealed partial class MainWindow
         _enterAll.Click += (_, _) => SpreadOverAll();
         // Another scaling can come with the place over all monitors.
         ScalingChanged += (_, _) => Dispatcher.UIThread.Post(Cover);
-        Opened += (_, _) => Screens.Changed += (_, _) => Dispatcher.UIThread.Post(() =>
+        Opened += (_, _) => Screens.Changed += (_, _) => Dispatcher.UIThread.Post(MonitorsChanged);
+        PropertyChanged += (_, e) =>
         {
-            // Also where the search opens over: it must not stay on a monitor that is gone.
-            _home = FullScreenRule.HomeOf(Monitors(), _home);
-            var mode = FullScreenRule.AfterChange(FullScreen, Spread(_home).Refusal);
-            if (mode != FullScreen) Show(mode);
-            else Cover();
-            ShowTabs();
-        });
+            if (e.Property == WindowStateProperty && WindowState != WindowState.Minimized && _isMonitorsChanged) Dispatcher.UIThread.Post(MonitorsChanged);
+        };
+    }
+
+    /// <summary>A minimised window is left as it is: it must not come up by itself.</summary>
+    private void MonitorsChanged()
+    {
+        _isMonitorsChanged = WindowState == WindowState.Minimized;
+        if (_isMonitorsChanged) return;
+        // Also where the search opens over: it must not stay on a monitor that is gone.
+        _home = FullScreenRule.HomeOf(Monitors(), _home);
+        var mode = FullScreenRule.AfterChange(FullScreen, Spread(_home).Refusal);
+        if (mode != FullScreen) Show(mode);
+        else Cover();
+        ShowTabs();
     }
 
     /// <summary>The menu entry, only with two or more monitors. Where it cannot be done it says why.</summary>
