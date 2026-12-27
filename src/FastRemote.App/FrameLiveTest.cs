@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.VisualTree;
 using FastRemote.Core;
 
 namespace FastRemote.App;
@@ -43,8 +45,21 @@ internal static partial class FrameLiveTest
         Require(await Until(10, HasKeys), "the connection does not get the keyboard in full screen");
         window.TakeKeyboardBack();
         Require(await Until(5, () => Keyboard.Owner() == Environment.ProcessId), "the frame does not get the keyboard back in full screen");
-        window.ToggleFullScreen();
+        await NeedsAClick("in full screen");
+        // The key of full screen, while the connection has the keyboard, which is what it is registered for.
+        remote.TakeKeyboard();
+        Require(await Until(10, HasKeys), "the connection does not get the keyboard again in full screen");
+        await LiveSteps.Stage("press-break");
+        var left = await Until(5, () => window.FullScreen == FullScreenMode.Off);
+        if (window.IsHotKeyRefused) Require(false, "NOT MEASURED: Windows did not let Ctrl+Alt+Break be registered");
+        else
+        {
+            Require(left, "Ctrl+Alt+Break did not leave full screen");
+            Ran("leaving full screen with its key");
+        }
+        if (window.FullScreen != FullScreenMode.Off) window.ToggleFullScreen();
         Require(await Until(10, () => remote.HolderSize == size), "the picture does not have its size again after full screen");
+        Ran("full screen");
 
         // Over all monitors. With one monitor the window has to be as large as the desktop that Windows names, without a frame.
         window.SpreadForChecks();
@@ -53,6 +68,7 @@ internal static partial class FrameLiveTest
         Require(remote.ProcessId == process && remote.HolderSize.Width > size.Width, "the picture over all monitors was connected anew or did not grow");
         window.ToggleFullScreen();
         Require(await Until(10, () => remote.HolderSize == size), "the picture does not have its size again after all monitors");
+        Ran("all monitors");
         var two = window.Screens.All.Count > 1;
         Console.WriteLine($"fact frames: NOT MEASURED{(two ? "" : ", needs two monitors: the area around them, negative coordinates, different heights")}; different scalings, a monitor going away, the taskbar on a second monitor");
 
@@ -64,6 +80,9 @@ internal static partial class FrameLiveTest
         Require(await Until(10, HasKeys), "the connection does not get the keyboard in its own window");
         await Task.Delay(3000);
         Require(HasKeys() && Keyboard.GrabsOf(process) == 0, "the protection takes a connection in its own window for one that grabs");
+        await NeedsAClick("in a window of its own");
+        remote.TakeKeyboard();
+        Require(await Until(10, HasKeys), "the connection does not get the keyboard again in its own window");
         window.Activate();
         Require(await Until(5, () => !HasKeys()), "a connection in another window keeps the keyboard when the main window is used");
         await Task.Delay(1500);
@@ -73,6 +92,7 @@ internal static partial class FrameLiveTest
         await Task.Delay(2000);
         Require(remote.ProcessId == process && remote.State == TabState.Connected && window.Front == window, "coming back ended the connection");
         Require(window.IsFrame(GetAncestor(remote.Holder, 2)), "the picture is not back inside the main window");
+        Ran("a window of its own");
         window.Close(remote);
 
         // A connection in a window of its own, behind, that takes the focus and so brings its window up. With another tab in
@@ -134,14 +154,89 @@ internal static partial class FrameLiveTest
             }
             Require(had == 0, $"with {scene}, a connection that took the focus in its own window had the keyboard at {had} looks");
             if (scene != "another tab in use") Require(window.Current == front, $"with {scene}, the tab in front changed");
+            if (happened) Ran($"a connection behind takes the focus, {scene}");
             foreach (var open in window.OwnedWindows.OfType<AccountsWindow>().ToArray()) open.Close();
             if (question is not null) await question;
             foreach (var open in window.Tabs.ToArray()) window.Close(open);
             await Task.Delay(1000);
         }
+        await ClosedFromTheBar();
         window.Book.Change(i => i with { Hosts = [.. i.Hosts.Where(h => h.Id != host.Id && h.Id != other.Id && h.Id != asking.Id)], Accounts = [.. i.Accounts.Where(a => a.Id != id)] });
         Console.WriteLine("fact frames: full screen and a window of its own checked");
 
+        // A made-up prompt of the connection that is being typed into: it gets no key until it is clicked. With real keys.
+        async Task NeedsAClick(string where)
+        {
+            var (old, takenBack) = (remote.TestPrompt, Keyboard.TakenBack);
+            remote.Send(new FastRemote.Rdp.SessionCommand("prompt"));
+            if (!await Until(10, () => remote.TestPrompt != old && remote.TestPrompt is { Kind: "prompt shown" }))
+            {
+                Require(false, $"NOT MEASURED: no prompt {where}");
+                return;
+            }
+            var shown = remote.TestPrompt!;
+            var (prompt, x, y) = ((nint)long.Parse(shown.Text!), shown.Code, shown.Extended);
+            bool IsAnswered() => remote.TestPrompt is { Kind: "prompt answered" };
+            await Task.Delay(500);
+            await LiveSteps.Stage("enter");
+            await Task.Delay(500);
+            // Without this the rest could pass for a prompt that never came near the keyboard.
+            var took = Keyboard.TakenBack > takenBack;
+            var alone = !IsAnswered() && GetAncestor(Keyboard.WindowWithKeyboard(), 2) != prompt;
+            await LiveSteps.Stage($"click {x} {y}");
+            await Task.Delay(500);
+            var kept = GetAncestor(Keyboard.WindowWithFocus(), 2) == prompt;
+            await LiveSteps.Stage("enter");
+            var answered = await Until(3, IsAnswered);
+            Console.WriteLine($"fact frames: a prompt {where} {(took ? "had" : "never had")} the keyboard by itself, before a click {(alone ? "Enter did not reach it" : "Enter reached it")}, after a click {(kept ? "it had" : "it did not have")} the keyboard and Enter {(answered ? "answered" : "did not answer")} it");
+            Require(took && alone && kept && answered, $"the prompt {where} does not need a click before it gets keys");
+            if (!answered)
+            {
+                remote.Send(new FastRemote.Rdp.SessionCommand("close-prompt"));
+                await Task.Delay(1000);
+            }
+            Ran($"a prompt {where} needs a click");
+        }
+
+        // The bar of full screen closes the tab, and with that the connection. It has no button that only disconnects.
+        async Task ClosedFromTheBar()
+        {
+            window.Open(host);
+            remote = (RdpTab)window.Current!;
+            if (!await Until(90, () => remote.State == TabState.Connected))
+            {
+                Require(false, $"no connection to close from the bar ({remote.Detail})");
+                return;
+            }
+            await Task.Delay(4000);
+            var its = remote.ProcessId;
+            window.ToggleFullScreen();
+            await Task.Delay(2000);
+            var button = window.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => b.Content as string == "關閉分頁" && b.IsEffectivelyVisible);
+            if (button is null)
+            {
+                Require(false, "the bar of full screen has no button to close the tab");
+                window.ToggleFullScreen();
+                return;
+            }
+            var place = button.PointToScreen(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2));
+            await LiveSteps.Stage($"click {place.X} {place.Y}");
+            Require(await Until(10, () => !window.Tabs.Contains(remote)), "the button of the bar did not close the tab");
+            Require(await Until(10, () => !IsRunning(its)), "the connection went on after its tab was closed from the bar");
+            Require(await Until(5, () => window.FullScreen == FullScreenMode.Off), "full screen stayed without a tab");
+            Ran("closing from the bar of full screen");
+        }
+
+        static bool IsRunning(int process)
+        {
+            try
+            {
+                using var its = Process.GetProcessById(process);
+                return !its.HasExited;
+            }
+            catch (ArgumentException) { return false; }
+        }
+        static void Ran(string scene) => Console.WriteLine($"ran: {scene}");
         void Require(bool good, string otherwise)
         {
             if (!good) problems.Add($"frames: {otherwise}.");

@@ -238,18 +238,24 @@ internal static partial class LiveTest
                     window.Select(terminal);
                     await Task.Delay(500);
                     var other = new Window();
-                    Keyboard.Here(other);
-                    if (isClosed) other.Close();
-                    var before = Keyboard.TakenBack;
-                    var (prompt, _, _) = await ShowPrompt();
-                    await Task.Delay(500);
-                    var took = Keyboard.TakenBack > before;
-                    var got = Native.Root(Keyboard.WindowWithFocus()) == frame;
-                    Console.WriteLine($"fact with the window before {(isClosed ? "closed" : "hidden")}, the connection {(took ? "had" : "never had")} the keyboard and the main window {(got ? "got" : "did not get")} it back");
-                    Require(took && got, "The keyboard did not come back from a connection when the window that had it was gone.");
-                    remote.Send(new SessionCommand("close-prompt"));
-                    await Until(5, () => !Native.IsShown(prompt), "The made-up prompt does not close.");
-                    if (!isClosed) other.Close();
+                    try
+                    {
+                        Keyboard.Here(other);
+                        if (isClosed) other.Close();
+                        var before = Keyboard.TakenBack;
+                        var (prompt, _, _) = await ShowPrompt();
+                        await Task.Delay(500);
+                        var took = Keyboard.TakenBack > before;
+                        var got = Native.Root(Keyboard.WindowWithFocus()) == frame;
+                        Console.WriteLine($"fact with the window before {(isClosed ? "closed" : "hidden")}, the connection {(took ? "had" : "never had")} the keyboard and the main window {(got ? "got" : "did not get")} it back");
+                        Require(took && got, "The keyboard did not come back from a connection when the window that had it was gone.");
+                        remote.Send(new SessionCommand("close-prompt"));
+                        await Until(5, () => !Native.IsShown(prompt), "The made-up prompt does not close.");
+                    }
+                    finally
+                    {
+                        if (!isClosed) other.Close();
+                    }
                 }
             });
         }
@@ -331,10 +337,13 @@ internal static partial class LiveTest
                 finally { RdpTab.SkipsCertificateForTests = skipped; }
             });
 
-            await Step("the trial window over a connection", Need.Nothing, async () =>
+            await Step("the trial window over a connection", Need.Remote, async () =>
             {
                 await new TrialWindowOnce(window).Show(() => Stage("trial-live"));
             });
+            // Again, for the steps since the last look. None of them is meant to make a connection keep the keyboard.
+            Console.WriteLine($"fact after the last steps, a connection kept the keyboard in a closed window {Keyboard.Stuck} times");
+            Require(Keyboard.Stuck == 0, "A connection kept the keyboard in a window that was closed to input, by the end of the last steps.");
         }
 
         void Require(bool good, string otherwise) { if (!good) problems.Add(otherwise); }
@@ -677,8 +686,8 @@ internal static partial class LiveTest
             await Until(5, () => remote.TestPrompt != before && remote.TestPrompt is { Kind: "ime window" }, "No answer about the window of an input method.");
             if (remote.TestPrompt!.Code == 0)
             {
-                Console.WriteLine("fact NOT TESTED: a window of an input method, Windows did not make one with CS_IME");
-                return;
+                // Thrown, so that the step does not count as one that ran.
+                throw new InvalidOperationException("NOT TESTED: a window of an input method, Windows did not make one with CS_IME.");
             }
             var taken = Keyboard.TakenBack;
             await Task.Delay(1500);
@@ -1113,6 +1122,8 @@ internal static partial class LiveTest
             ForgetOdd();
             await Task.Delay(500);
             if (connected) await BringBack(about);
+            // So that the step does not count as one that ran.
+            if (!isAsked) throw new InvalidOperationException($"No {about}, so nothing was answered.");
         }
 
         // The card takes no keyboard from the search or the accounts.
@@ -1222,9 +1233,8 @@ internal static partial class LiveTest
             if (prompt == 0)
             {
                 await Task.Delay(1000);
-                Require(false, $"No {about}: the connection is {tab.State}, \"{tab.CardText.ReplaceLineEndings(" | ")}\".");
                 window.Close(tab);
-                return;
+                throw new InvalidOperationException($"No {about}: the connection is {tab.State}, \"{tab.CardText.ReplaceLineEndings(" | ")}\".");
             }
             await Task.Delay(500);
             var owner = Native.GetWindow(prompt, 4);
@@ -1388,7 +1398,12 @@ internal static partial class LiveTest
                 ("a disabled account", Environment.GetEnvironmentVariable("FASTREMOTE_TEST_DISABLED_USER") ?? "", Environment.GetEnvironmentVariable("FASTREMOTE_TEST_DISABLED_PASSWORD") ?? ""),
             })
             {
-                if (name.Length == 0) { Console.WriteLine($"fact NOT TESTED: {kind}, this computer has no such user"); continue; }
+                if (name.Length == 0)
+                {
+                    Console.WriteLine($"fact NOT TESTED: {kind}, this computer has no such user");
+                    problems.Add($"NOT TESTED: {kind}, this computer has no such user.");
+                    continue;
+                }
                 tab = Open(kind);
                 await Until(10, () => tab.Asking is not null, "A host without an account does not ask for one.");
                 var card = tab.Asking!;
@@ -1407,6 +1422,7 @@ internal static partial class LiveTest
                     Require(tab.Detail == "登入被拒絕", $"A wrong password ended with: {tab.Detail}.");
                 }
                 window.Close(tab);
+                Console.WriteLine($"ran: without a saved account, {kind}");
             }
             isWatching = false;
             await watching;

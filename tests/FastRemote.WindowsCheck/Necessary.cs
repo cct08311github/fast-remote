@@ -1,0 +1,95 @@
+namespace FastRemote.WindowsCheck;
+
+/// <summary>
+/// Everything that has to have run to its end in a run of all the checks. A check or a step that is added belongs here,
+/// and one that is missing at the end fails the run by its name.
+/// </summary>
+internal static class Necessary
+{
+    public static IReadOnlyList<string> Steps { get; } = [.. Checks(), "silent hosts", .. Connections(), .. SignIns(), .. Frames()];
+
+    private static string[] Checks() =>
+    [
+        "The members of the control are where this program expects them",
+        "The published program asks for version 6 of the common controls",
+        "The published program starts as a connection process at low integrity, loads the control of Windows and answers",
+        "A connection process gets no handle of this program but its pipes",
+        "A connection process cannot start a process",
+        "Each connection has a Job of its own, and ending one leaves the other",
+        "A connection process runs at low integrity, without administrator rights",
+        "A connection process is refused the list, the key, the program's memory and the person's folders",
+        "What a connection process can open of another is told",
+        "A low process does not see the keys of the main window",
+        "A low process gets no hook into a program of ordinary rights",
+        "A disk without labels is told apart and nothing is lost",
+        "Signs in and shows the desktop",
+        "A small start gets the size of the window after a slow sign-in",
+        "A wrong password is sent once and reported",
+        "A server cannot talk the control out of CredSSP when there is a saved password",
+        "A server that answers TLS with something else gets neither the user name nor the password in readable form, and no window opens",
+        "A password of another account does not open",
+        "Two connections inside one window: focus, size, crash and hang",
+        "The whole program: connects, switches, and survives a hang and a crash",
+        "The whole program: certificate warnings and cards, and a host without an account",
+        "The whole program: full screen, windows of their own and the check of certificates",
+        "What a label on a connection process would do is told",
+    ];
+
+    private static IEnumerable<string> Connections() => new[]
+    {
+        "the window without a connection",
+        "the remote desktop signs in",
+        "the size of the remote desktop",
+        "the search over the remote desktop",
+        "SSH signs in",
+        "typing goes to the tab in front",
+        "a connection that asks gets no keyboard",
+        "signing in behind the search",
+        "a prompt needs a click",
+        "the window of an input method",
+        "the ways out of the search",
+        "the keyboard comes back from a window that is gone",
+        "a connection that hangs",
+        "a connection that crashes",
+        "a refused password",
+        "a connection that keeps the keyboard",
+        "the trial window over a connection",
+    }.Select(step => $"connections: {step}");
+
+    private static IEnumerable<string> SignIns() => new[]
+    {
+        "the remote desktop signs in",
+        "the certificate warning of the control at medium, refused",
+        "the certificate warning of the control at medium, accepted",
+        "the certificate warning of the control at low, refused",
+        "the certificate warning of the control at low, accepted",
+        "the certificate warning with the accounts open",
+        "the certificate warning with the search open",
+        "the certificate card at medium, refused",
+        "the certificate card at medium, accepted",
+        "the certificate card at low, refused",
+        "the certificate card at low, accepted",
+        "the certificate card with the accounts open",
+        "the certificate card with the search open",
+        "a host without an account",
+        "without a saved account, a wrong password",
+        "without a saved account, an expired password",
+        "without a saved account, a disabled account",
+        "a wrong password was sent once",
+    }.Select(step => $"sign-ins: {step}");
+
+    private static IEnumerable<string> Frames() => new[]
+    {
+        "full screen",
+        "leaving full screen with its key",
+        "a prompt in full screen needs a click",
+        "all monitors",
+        "a window of its own",
+        "a prompt in a window of its own needs a click",
+        "a connection behind takes the focus, another tab in use",
+        "a connection behind takes the focus, a password card open",
+        "a connection behind takes the focus, a question of the program open",
+        "closing from the bar of full screen",
+        "the check of certificates",
+    }.Select(step => $"frames: {step}");
+}

@@ -813,6 +813,7 @@ internal static class SelfTest
                 OldFiles(folder, Require);
                 measured = $"{steps}\n20000 lines in {flood} ms\nlongest wait in ms during a flood:{worst}";
                 Console.WriteLine($"time {time.Elapsed.TotalSeconds:0.0} s: the window without a connection");
+                Console.WriteLine("ran: the window without a connection");
             }
             if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FASTREMOTE_TEST_HOST") is { Length: > 0 } host)
             {

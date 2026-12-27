@@ -13,6 +13,8 @@ internal static class LiveSteps
         try
         {
             await step();
+            // The Windows checks have a list of the steps that must have this line.
+            Console.WriteLine($"ran: {name}");
             return true;
         }
         catch (Exception problem) when (problem is not OutOfMemoryException)
@@ -22,6 +24,14 @@ internal static class LiveSteps
             return false;
         }
         finally { Console.WriteLine($"time {time.Elapsed.TotalSeconds:0.0} s: {name}"); }
+    }
+
+    /// <summary>Asks the program that started this to do something on the screen, and waits until it has.</summary>
+    public static async Task Stage(string name)
+    {
+        await Task.Delay(300);
+        Console.WriteLine($"stage {name}");
+        await Task.Run(Console.ReadLine);
     }
 
     public static void DidNotRun(List<string> problems, string name, string why)

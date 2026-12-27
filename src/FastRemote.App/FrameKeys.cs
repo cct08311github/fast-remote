@@ -19,6 +19,9 @@ internal sealed partial class MainWindow
 
     public void ForgetHeldKey() => _held = Key.None;
 
+    /// <summary>For the Windows checks: whether Windows did not let the key of full screen be registered.</summary>
+    public bool IsHotKeyRefused => _isHotKeyRefused;
+
     private void WireKeys(Window frame)
     {
         frame.AddHandler(KeyUpEvent, (_, e) => { if (e.Key == _held) _held = Key.None; }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);

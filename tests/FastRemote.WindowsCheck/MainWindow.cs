@@ -314,6 +314,9 @@ internal sealed unsafe partial class MainWindow : IDisposable
     /// <summary>Presses Ctrl+Shift+K like a keyboard does, for whichever window has the focus.</summary>
     public static void PressSearch() => Chord(0x11, 0x10, 0x4B);
 
+    /// <summary>Presses Ctrl+Alt+Break, which leaves full screen.</summary>
+    public static void PressBreak() => Chord(0x11, 0x12, 0x13);
+
     /// <summary>Presses Ctrl+Tab, which goes to the next tab.</summary>
     public static void PressNextTab() => Chord(0x11, 0x09);
 

@@ -22,6 +22,7 @@ var password = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ??
 var failed = new List<string>();
 var pictures = 0;
 var facts = new List<string>();
+var ran = new List<string>();
 
 ConnectionSettings Settings(string secret, string account = "test account") => new()
 {
@@ -40,6 +41,7 @@ void Check(string name, Action check)
     try
     {
         check();
+        ran.Add(name);
         Console.WriteLine($"  passed");
     }
     catch (Exception problem)
@@ -227,6 +229,7 @@ Check("A server that answers TLS with something else gets neither the user name 
     try
     {
         wrong.AddRange(SilentHosts.Run(program, results, [.. fakes.Select(f => new SilentHosts.Target("127.0.0.1", f.Server.Port, "", f.Name, f.Secret))], Fact, out _, mayAsk: true));
+        ran.Add("silent hosts");
         foreach (var (what, server, name, secret) in fakes)
         {
             var connections = server.Stop();
@@ -364,6 +367,7 @@ void WholeProgram(string part, string at)
         if (line.StartsWith("fact ", StringComparison.Ordinal)) Fact(line[5..]);
         // The names of the program, such as SignIns, not those of its argument.
         if (line.StartsWith("done ", StringComparison.Ordinal)) isDone = line[5..].Equals(part.Replace("-", ""), StringComparison.OrdinalIgnoreCase);
+        if (line.StartsWith("ran: ", StringComparison.Ordinal)) ran.Add($"{part}: {line[5..]}");
         if (!line.StartsWith("stage ", StringComparison.Ordinal)) continue;
         if (line == "stage press-search")
         {
@@ -379,14 +383,17 @@ void WholeProgram(string part, string at)
             var failures = FailedSignIns(mark);
             Fact($"a wrong password typed into the program made {failures} failed sign-ins in the Windows log");
             if (failures != int.Parse(expected)) wrongSignIns = true;
+            // Only when the sign-in took place: no failed one in the log does not show that a password went out once.
+            else if (failures > 0) ran.Add($"{part}: a wrong password was sent once");
         }
         else if (line == "stage escape") MainWindow.Press(0x1B);
         else if (line == "stage next-tab") MainWindow.PressNextTab();
+        else if (line == "stage press-break") MainWindow.PressBreak();
         else if (line == "stage other-program") other = MainWindow.ShowOther(600, 500);
         else if (line.Split(' ') is ["stage", "other-at", var fromLeft, var fromTop]) other = MainWindow.ShowOther(int.Parse(fromLeft), int.Parse(fromTop));
         else if (line == "stage other-gone") other?.Dispose();
         else if (line.Split(' ') is ["stage", "click", var x, var y]) MainWindow.Click(int.Parse(x), int.Parse(y));
-        else Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/app-{line[6..]}.png");
+        else Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/{at}-{line[6..]}.png");
         app.StandardInput.WriteLine();
     }
     app.WaitForExit();
@@ -409,6 +416,12 @@ Check("What a label on a connection process would do is told", () =>
     Probe.Labelled(program, new SessionCommand("connect") { Settings = Settings(password) }, Fact));
 
 File.WriteAllLines($"{results}/facts.txt", facts);
+Console.WriteLine();
+Console.WriteLine("What ran to its end:");
+foreach (var step in ran) Console.WriteLine($"  {step}");
+// A check that nobody starts fails nothing by itself, so what has to have run is written down.
+var missing = Necessary.Steps.Except(ran).ToArray();
+if (missing.Length > 0) failed.Add($"Necessary steps did not run: {string.Join("; ", missing)}");
 Console.WriteLine();
 Console.WriteLine(failed.Count == 0 ? "Everything passed." : $"{failed.Count} failed:\n  {string.Join("\n  ", failed)}");
 Console.WriteLine(KeysCheck.Summary);
