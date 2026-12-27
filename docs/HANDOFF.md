@@ -1,6 +1,6 @@
 # FastRemote 交接
 
-**接力棒：** 進行中：Claude（1.0：每條連線一個 AppContainer）。2026-12-27 16:02（台灣時間）起。工作分支：claude/project-thread-42tvvt。
+**接力棒：** 可接手（Claude 的新對話優先）。2026-12-27 19:45（台灣時間）交出。工作分支：claude/project-thread-42tvvt。
 
 最後更新：2026-12-27，Claude。步驟見 [relay.md](relay.md)，歷程、決定與各項細節見 [handover/README.md](handover/README.md)。
 
@@ -10,7 +10,7 @@
 - **1.0 還不能交付。** 鍵盤保護、憑證先核對、清單新格式、連線設定、一次加入多台、整理主機、全螢幕與獨立視窗都已接上工作分支。
 - Windows 檢查 `check` 在 `be7d87c` 全部通過（run 52096641528）。`ime`、`ssh`、`low-sign-in` 在 `5b354be` 之後還沒跑。
 - 每條連線一個 AppContainer：第 1、2、4、5 步與第 6 步的說明已完成（`d07c1ea`），第 3 步實測後不需要。本機 991 項測試通過；內部安全審查到 `09a9355` 放行，之後的修正由主代理讀過差異。設計見 [design/appcontainer.md](design/appcontainer.md)。
-- 第 7 步的 Windows 檢查已寫（`dc11bb5`、`c1da6a6`），第一次執行是 run 52100874462，**結果未看，隔離尚未在 Windows 驗證**。
+- 第 7 步的 Windows 檢查第一次執行（run 52100874462，`d07c1ea`）**有一項沒通過**，見下一步 1。已在 Windows 驗證的：每條連線各自的容器、能力與權限；關閉後不留紀錄、設定檔、機碼權限；異常結束後下次啟動會清；元件在容器裡讀得到 `CertHash`，沒有紀錄時會警告；紀錄被改就不連線；本機位址會擋下並說明；建立容器中位數 7 ms、最長 11 ms。
 
 | 審查 | 範圍 |
 |---|---|
@@ -19,8 +19,8 @@
 
 ## 下一步
 
-1. 看 run 52100874462。必看「the control reads the certificate record in the container」：遠端桌面元件讀不到 `CertHash` 時停下回報，不讓容器可寫，也不關掉憑證警告。
-2. 處理 Fable 提出的項目，再看建立容器的時間（中位數 200 ms、最長 1000 ms 以內），超過就移到背景。
+1. 查 `the certificate warning of the control at low, accepted`：在容器裡按下元件自己的警告的「Yes」後，30 秒內視窗還在，沒有登入，也沒有結束。沒有容器時（run 52096641528）約 1 秒就結束，兩次點的位置相同。原因未知；先讓檢查記下按下後視窗的內容、連線程序是否仍回應，再判斷是元件還是點擊。正常流程由主程式先核對憑證，不會出現這個警告。
+2. 處理 Fable 提出的項目。
 3. 本機全部通過後，一次貼 `check-release`；通過後才貼 `run-low-sign-in`。
 4. 請 Fable 複查這個階段並修正，再換手。SSH 與 SFTP、批次指令、VNC、總覽、外觀由下一棒做，見 [plan.md](plan.md)。
 5. 出版前：原版程式登入一台真實 Windows 主機的證據；Fable 與 Gemini 完整審查；移除 `--selftest` 與 `--for-tests`。
@@ -38,5 +38,6 @@
 
 - 待使用者回答：最舊的 Windows Server 版本、VNC 廠牌。答案不可放進儲存庫。
 - 0.1.1 的中文輸入是否修好，還沒證實。
+- 程式關閉時容器可能留到下次啟動才清，要寫進 1.0 限制說明。連到這台電腦的區域網路位址時的說明還沒在 Windows 驗證。
 - SSH 與終端解析仍在主程式內，還沒隔離。
 - 未驗證：兩個以上螢幕、負座標、混合縮放、實體鍵盤的 Ctrl+Alt+Break。
