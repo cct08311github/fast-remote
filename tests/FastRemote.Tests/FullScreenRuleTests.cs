@@ -69,6 +69,14 @@ public sealed class FullScreenRuleTests
     }
 
     [Fact]
+    public void Another_resolution_or_scaling_is_the_same_monitor()
+    {
+        var smaller = Left with { Width = Left.Width - 200, Scaling = 1.5 };
+        Assert.Equal(smaller, FullScreenRule.HomeOf([Main, smaller], Left));
+        Assert.Equal(Main with { Scaling = 2 }, FullScreenRule.HomeOf([Main with { Scaling = 2 }, Left], Main));
+    }
+
+    [Fact]
     public void A_monitor_that_is_gone_leaves_full_screen_of_one()
     {
         Assert.Equal(FullScreenMode.OneMonitor, FullScreenRule.AfterChange(FullScreenMode.AllMonitors, SpanRefusal.OneMonitor));

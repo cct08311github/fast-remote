@@ -68,9 +68,18 @@ public static class FullScreenRule
         return new(SpanRefusal.None, area, home with { Left = home.Left - area.Left, Top = home.Top - area.Top }, home.Top != area.Top);
     }
 
-    /// <summary>The monitor of the bar: the one that the window was on, or the primary one, the first, when that is gone.</summary>
-    public static ScreenArea HomeOf(IReadOnlyList<ScreenArea> screens, ScreenArea home) =>
-        screens.Count == 0 || screens.Contains(home) ? home : screens[0];
+    /// <summary>
+    /// The monitor of the bar: the one that covers most of where the window was, so that a change of its resolution or
+    /// scaling keeps it. The primary one, the first, when none covers any of it.
+    /// </summary>
+    public static ScreenArea HomeOf(IReadOnlyList<ScreenArea> screens, ScreenArea home)
+    {
+        if (screens.Count == 0 || screens.Contains(home)) return home;
+        long Shared(ScreenArea s) => (long)Math.Max(0, Math.Min(s.Right, home.Right) - Math.Max(s.Left, home.Left))
+            * Math.Max(0, Math.Min(s.Bottom, home.Bottom) - Math.Max(s.Top, home.Top));
+        // The first of equals stays first.
+        return screens.OrderByDescending(Shared).First();
+    }
 
     /// <summary>When a monitor goes away or moves. Where all can no longer be covered, full screen is that of one monitor.</summary>
     public static FullScreenMode AfterChange(FullScreenMode mode, SpanRefusal now) =>
