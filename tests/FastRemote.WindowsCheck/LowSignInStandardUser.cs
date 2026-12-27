@@ -87,8 +87,10 @@ internal static unsafe partial class LowSignIn
         var already = ProcessesOf(program);
         var activations = Count(serverLog, Activation);
         var wrongSecrets = Count(serverLog, WrongSecret);
-        // Where the server's log stood when only the look at the certificate had happened.
-        int? logAtQuestion = null;
+        var accepted = Count(serverLog, Accepted);
+        // Whether the question about the saved password has been there, and what the server had accepted when it was clicked.
+        var isAsked = false;
+        int? acceptedAtClick = null;
         var (sawContainer, watches) = (false, 0);
         WarningWatch? warnings = null;
         void EndWatch()
@@ -161,6 +163,7 @@ internal static unsafe partial class LowSignIn
                             if (isFirstClick) foreach (var window in MainWindow.ShownOfProcess(app.Id)) { MainWindow.Raise(window); Lower(window); }
                             isFirstClick = false;
                             lastClick = (int.Parse(x), int.Parse(y));
+                            if (isAsked) acceptedAtClick ??= Count(serverLog, Accepted);
                             MainWindow.Click(lastClick.Value.X, lastClick.Value.Y);
                             break;
                         case ["stage", "connection", var id]:
@@ -180,8 +183,8 @@ internal static unsafe partial class LowSignIn
                         case ["stage", "checked"]:
                             // The server writes a little later.
                             Thread.Sleep(1500);
-                            logAtQuestion = Shared(serverLog).Length;
-                            NothingSentYet(relay?.Connections, sawContainer, Count(serverLog, Activation) - activations,
+                            isAsked = true;
+                            NothingSentYet(relay?.Connections, relay is null ? Count(serverLog, Accepted) - accepted : null, sawContainer, Count(serverLog, Activation) - activations,
                                 Count(serverLog, WrongSecret) - wrongSecrets, facts => Result("question", false, facts));
                             break;
                         case ["stage", "activated", _]:
@@ -206,12 +209,10 @@ internal static unsafe partial class LowSignIn
             if (relay is not null) set("connecting", relay.Connections > 1, $"{relay.Connections} connection(s) of the program arrived at the relay");
             else
             {
-                // Without a relay only the server can say it: a client activated, or new lines of its protocol.
-                var isActivated = Count(serverLog, Activation) > activations;
-                var all = Shared(serverLog);
-                var isNew = logAtQuestion is { } at && all[Math.Min(at, all.Length)..].Contains("[com.freerdp.core", StringComparison.Ordinal);
-                set("connecting", isActivated || isNew, isActivated ? "the server has activated a new client"
-                    : isNew ? "the server's log has new lines of a connection since the question" : "the server's log shows no connection since the question");
+                // Without a relay only the server can say it, and only what it accepts from the click on counts.
+                var after = acceptedAtClick is { } before ? Count(serverLog, Accepted) - before : 0;
+                set("connecting", after > 0, acceptedAtClick is null ? "the question about the saved password was not clicked"
+                    : $"the server has accepted {after} connection(s) since the click on the question");
             }
             var exit = app.WaitForExit(20_000) ? app.ExitCode : -1;
             var left = () => ProcessesOf(program).Except(already).Count();

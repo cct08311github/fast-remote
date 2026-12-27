@@ -23,6 +23,34 @@ namespace FastRemote.App;
 [SupportedOSPlatform("windows")]
 internal static class LowSignInTest
 {
+    /// <summary>
+    /// What the reports of a connection say about dialogs of the control: how many, the longest time one was open, and
+    /// whether one was a warning.
+    /// </summary>
+    internal static (int Dialogs, long Longest, bool IsWarned) Dialogs(List<(string Kind, long At, long Told)> heard, long now)
+    {
+        var (dialogs, longest, isWarned) = (0, 0L, false);
+        // Those that are open. Each "closed" ends one of them, the oldest.
+        var open = new Queue<(long At, long Told)>();
+        foreach (var (kind, at, told) in heard)
+        {
+            if (kind == "dialog shown")
+            {
+                dialogs++;
+                open.Enqueue((at, told));
+            }
+            else if (kind == "dialog closed" && open.TryDequeue(out var shown)) Took(Math.Max(at - shown.At, told - shown.Told));
+        }
+        foreach (var shown in open)
+        {
+            Took(now - shown.At);
+            isWarned = true;
+        }
+        return (dialogs, longest, isWarned);
+
+        void Took(long milliseconds) => (longest, isWarned) = (Math.Max(longest, milliseconds), isWarned || milliseconds >= 250);
+    }
+
     public static void Run(MainWindow window, IClassicDesktopStyleApplicationLifetime desktop) => window.Opened += async (_, _) =>
     {
         var code = 1;
@@ -367,29 +395,11 @@ internal static class LowSignInTest
         void NoWarning(RdpTab tab, List<(string Kind, long At, long Told)> heard, string which)
         {
             var isKept = window.Book.Now.CertificateAt(address, port) is { Length: > 0 };
-            var (dialogs, longest, isWarned) = (0, 0L, false);
-            // Those that are open. Each "closed" ends one of them, the oldest.
-            var open = new Queue<(long At, long Told)>();
-            foreach (var (kind, at, told) in heard)
-            {
-                if (kind == "dialog shown")
-                {
-                    dialogs++;
-                    open.Enqueue((at, told));
-                }
-                else if (kind == "dialog closed" && open.TryDequeue(out var shown)) Took(Math.Max(at - shown.At, told - shown.Told));
-            }
-            foreach (var shown in open)
-            {
-                Took(Environment.TickCount64 - shown.At);
-                isWarned = true;
-            }
+            var (dialogs, longest, isWarned) = Dialogs(heard, Environment.TickCount64);
             var isCard = IsCertificateCard(tab);
             Result("certificate", isKept && !isCard && !isWarned,
                 $"{which}: {(isCard ? "a card about the certificate" : "no card")}, {(isWarned ? "A WARNING of the control" : "no warning of the control")} "
                 + $"({dialogs} dialog(s), the longest {longest} ms), the certificate {(isKept ? "is" : "is NOT")} in the list");
-
-            void Took(long milliseconds) => (longest, isWarned) = (Math.Max(longest, milliseconds), isWarned || milliseconds >= 250);
         }
 
         // The question about a saved password: it is there, nothing has happened without it, and a real click says yes.

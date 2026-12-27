@@ -24,6 +24,7 @@ internal static partial class FrameLiveTest
         window.Book.Change(i => i with { Accounts = [.. i.Accounts, account], Hosts = [.. i.Hosts, host] });
         window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == host.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
         foreach (var open in window.Tabs.ToArray()) window.Close(open);
+        var other = host with { Id = Guid.NewGuid(), Name = "另一個分頁", Protocol = Protocol.Vnc, Account = null };
         window.WindowState = Avalonia.Controls.WindowState.Normal;
         // In the corner of the screen, so that the made-up prompts, which have a fixed place, do not come up on the head
         // of a tab or on the status line, from where they would be moved away.
@@ -78,15 +79,26 @@ internal static partial class FrameLiveTest
         Require(await Until(10, () => remote.HolderSize == size), "the picture does not have its size again after full screen");
         Ran("full screen");
 
-        // Out of full screen the head of the tab and the status line say where the person is.
+        // Out of full screen the tabs and the status line say where the person is.
         await Task.Delay(1000);
         var places = window.Bars.OrderBy(b => b.Top).ToArray();
-        Require(places.Length == 2, $"with a connection in the main window {places.Length} places are kept free, not the head of the tab and the status line");
+        Require(places.Length == 2, $"with a connection in the main window {places.Length} places are kept free, not the strip of the tabs and the status line");
         if (places.Length == 2)
         {
             await KeptOffTheBar(places[1], "a window of a connection does not stay on the status line");
-            await KeptOffTheBar(places[0], "a window of a connection does not stay on the head of its tab");
+            await KeptOffTheBar(places[0], "a window of a connection does not stay on the tab strip");
         }
+
+        // Also with another kind of tab in front, and the connection behind it.
+        window.Book.Change(i => i with { Hosts = [.. i.Hosts, other] });
+        window.Open(other);
+        await Task.Delay(1500);
+        if (window.Current is not RdpTab && window.Bars.OrderBy(b => b.Top).ToArray() is [var tabStrip, _])
+            await KeptOffTheBar(tabStrip, "a window of a connection behind another tab does not stay on the tab strip");
+        else Require(false, "NOT MEASURED: no other tab in front of the connection, or the strip and the status line are not kept free with it");
+        foreach (var open in window.Tabs.Where(t => t != remote).ToArray()) window.Close(open);
+        window.Select(remote);
+        await Task.Delay(1500);
 
         // Over all monitors. With one monitor the window has to be as large as the desktop that Windows names, without a frame.
         window.SpreadForChecks();
@@ -127,9 +139,8 @@ internal static partial class FrameLiveTest
 
         // A connection in a window of its own, behind, that takes the focus and so brings its window up. With another tab in
         // use, with a card for a password open, and with a question of this program open: it never gets the keyboard.
-        var other = host with { Id = Guid.NewGuid(), Name = "另一個分頁", Protocol = Protocol.Vnc, Account = null };
         var asking = host with { Id = Guid.NewGuid(), Name = "等密碼" };
-        window.Book.Change(i => i with { Hosts = [.. i.Hosts, other, asking] });
+        window.Book.Change(i => i with { Hosts = [.. i.Hosts, asking] });
         foreach (var scene in new[] { "another tab in use", "a password card open", "a question of the program open" })
         {
             window.Open(host);
@@ -242,8 +253,9 @@ internal static partial class FrameLiveTest
                 return;
             }
             var its = (nint)long.Parse(remote.TestPrompt!.Text!);
-            // Not moved sideways, and on none of the places that are kept free.
-            bool IsMoved() => BoxOf(its) is var box && box.Left == left && !window.Bars.Append(bar).Any(b => BarRule.Covers(box, b, false));
+            // Still there, not moved sideways, right above or below a place that is kept free, and on none of them.
+            bool IsMoved() => IsWindowVisible(its) != 0 && BoxOf(its) is var box && box.Left == left && window.Bars.Append(bar).ToArray() is var kept
+                && kept.Any(b => box.Top == b.Bottom || box.Bottom == b.Top) && !kept.Any(b => BarRule.Covers(box, b, false));
             while (!IsMoved() && time.ElapsedMilliseconds < 1500) await Task.Delay(20);
             var took = time.ElapsedMilliseconds;
             var isOff = IsMoved();
@@ -330,6 +342,8 @@ internal static partial class FrameLiveTest
         GetWindowThreadProcessId(WindowFromPoint((uint)((area[0] + area[2]) / 2) | (long)(area[1] - up) << 32), &owner);
         return owner == Environment.ProcessId;
     }
+
+    [LibraryImport("user32")] private static partial int IsWindowVisible(nint window);
 
     private static unsafe PlaceBox BoxOf(nint window)
     {

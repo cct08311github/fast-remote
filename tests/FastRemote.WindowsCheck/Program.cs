@@ -386,12 +386,14 @@ void WholeProgram(string part, string at)
     using var containment = new Containment(Fact);
     // The connection processes of the two certificate scenes at low, see LiveTest.
     var (read, missing) = (0, 0);
+    // The same watch for a warning as the low sign-in uses, on connections whose warning is certain: it has to see them.
+    List<WarningWatch> warned = [];
     while (app.StandardOutput.ReadLine() is { } line)
     {
         Console.WriteLine($"    {clock.ElapsedMilliseconds,6} ms: {line}");
         containment.Line(line);
         if (line.Split(' ') is ["record-read", var withIt]) read = int.Parse(withIt);
-        if (line.Split(' ') is ["record-missing", var without]) missing = int.Parse(without);
+        if (line.Split(' ') is ["record-missing", var without]) warned.Add(new WarningWatch(missing = int.Parse(without)));
         if (line.StartsWith("fact ", StringComparison.Ordinal)) Fact(line[5..]);
         // The names of the program, such as SignIns, not those of its argument.
         if (line.StartsWith("done ", StringComparison.Ordinal)) isDone = line[5..].Equals(part.Replace("-", ""), StringComparison.OrdinalIgnoreCase);
@@ -426,6 +428,7 @@ void WholeProgram(string part, string at)
         app.StandardInput.WriteLine();
     }
     app.WaitForExit();
+    var seen = warned.Select(watch => (watch.Stop().Facts, watch.SawDialog)).ToArray();
     // At once, before the rest here takes its time.
     var left = LeftProcesses.After(app, Fact);
     done.Cancel();
@@ -444,6 +447,9 @@ void WholeProgram(string part, string at)
     Require(containment.Of(read) is not null, "The connection with the written certificate was not seen in a container without a warning.");
     Require(containment.Of(missing) is not null, "The connection without a written certificate was not seen in a container with a warning.");
     ran.Add("the control reads the certificate record in the container");
+    foreach (var (facts, _) in seen) Fact(facts);
+    Require(seen.Length > 0 && seen.All(s => s.SawDialog), "The watch from outside did not see the certificate warning of the control, so its seeing none elsewhere says nothing.");
+    ran.Add("the watch from outside sees the certificate warning of the control");
 }
 
 // The names of the functions that the threads of a connection process are in, for one that does not go on. Only told:

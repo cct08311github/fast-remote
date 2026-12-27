@@ -1282,12 +1282,14 @@ internal static partial class LiveTest
             var about = $"certificate warning at {level}, {(accepts ? "accepted" : "refused")}";
             var takenBack = Keyboard.TakenBack;
             var connected = false;
+            List<(string Kind, long At, long Told)> heard = [];
             var (tab, prompt) = await OpenUnchecked($"憑證不符 {level} {accepts}", opened =>
             {
                 opened.Changed += () => connected |= opened.State == TabState.Connected;
                 // Every report, with its codes and the exit code of the process. None has a user name or password.
                 opened.Reported = report =>
                 {
+                    heard.Add((report.Kind, Environment.TickCount64, report.At));
                     if (report.Kind is not ("focus" or "listening")) Console.WriteLine($"fact {about}: report at {report.At} ms: {report.Kind} {report.Code}/{report.Extended} {report.Text?.ReplaceLineEndings(" ")}");
                 };
                 return Task.CompletedTask;
@@ -1368,6 +1370,8 @@ internal static partial class LiveTest
             var isAsking = Native.PromptOf(tab.ProcessId) != 0;
             Console.WriteLine($"fact {about}: after the button the connection is {tab.State}, {(connected ? "it was signed in" : "never signed in")}, {(isAsking ? "a window is still there" : "no window")}, card \"{tab.CardText.ReplaceLineEndings(" | ")}\", front {Native.ClassOf(Native.GetForegroundWindow())} of {Native.ProcessNumber(Native.GetForegroundWindow())}");
             Require(!isAsking && tab.Detail is not ("停止運作" or "行為異常"), $"The {about} did not end well.");
+            // The rule by which the low sign-in judges that there was no warning has to take this one for a warning.
+            Require(LowSignInTest.Dialogs(heard, Environment.TickCount64).IsWarned, $"The rule for a warning of the control does not take the {about} for one.");
             if (accepts && level == "medium")
             {
                 Require(tab.State == TabState.Connected, $"After the {about} there is no sign-in.");

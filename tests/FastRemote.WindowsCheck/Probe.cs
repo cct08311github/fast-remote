@@ -133,7 +133,7 @@ internal static unsafe partial class Probe
                 var wrong = answers.Where(a => !a.StartsWith(expected + "|", StringComparison.Ordinal)).ToArray();
                 fact($"a probe at {level}{(isContained ? " in a container" : "")}: {answers.Length} of {targets.Length} answered, {answers.Length - wrong.Length} {expected}");
                 foreach (var one in wrong) fact($"  {one}");
-                Require(answers.Length == targets.Length && wrong.Length == 0, $"At {level} not everything was {expected}.");
+                Require(answers.Length == targets.Length && wrong.Length == 0, $"At {level}{(isContained ? " in a container" : "")} not everything was {expected}.");
             }
             Require(File.ReadAllBytes(old).AsSpan().SequenceEqual(original), "The list of format 1 that is kept has changed.");
         }

@@ -16,6 +16,9 @@ internal sealed class WarningWatch
 
     public int Process { get; }
 
+    /// <summary>Whether a dialog was seen. To be asked after <see cref="Stop"/>.</summary>
+    public bool SawDialog => _titles.Count > 0;
+
     public WarningWatch(int process)
     {
         Process = process;
