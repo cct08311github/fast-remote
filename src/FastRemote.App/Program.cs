@@ -28,9 +28,10 @@ internal static partial class Program
         if (OperatingSystem.IsWindows() && arguments is ["--selftest-ime", _, "--block-legacy-ime"]) ProcessHardening.BlockExtensionPoints();
 
         // The self-tests show made-up hosts, and neither read nor write the person's own.
-        var selfTest = arguments is ["--selftest" or "--selftest-ime" or "--selftest-silent" or "--selftest-low", var folder, ..] ? Directory.CreateDirectory(folder).FullName : null;
-        var forInput = arguments is ["--selftest-ime", ..];
-        var forSilence = arguments is ["--selftest-silent", ..];
+        var (kind, folder) = SelfTestArguments.Read(arguments);
+        var selfTest = folder is null ? null : Directory.CreateDirectory(folder).FullName;
+        var forInput = kind == SelfTestKind.Input;
+        var forSilence = kind == SelfTestKind.Silence;
         using var first = selfTest is null ? FirstInstance.Become() : null;
         if (selfTest is null && first is null) return 0;
         return AppBuilder.Configure(() => new FastRemoteApp(selfTest, forInput, forSilence, first))
