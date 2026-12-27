@@ -8,7 +8,7 @@ Windows 用的遠端桌面管理工具，支援 RDP、SSH，之後加上 VNC。.
 
 **主責：** Claude
 
-**工作分支：** claude/project-thread-42tvvt（草稿 PR 1，目標 main）
+**工作分支：** claude/project-thread-42tvvt（草稿 PR 1，目標 main）。目前這一棒的分支寫在 HANDOFF.md 的接力棒
 
 **現況與下一步：** [docs/HANDOFF.md](docs/HANDOFF.md)
 
@@ -25,6 +25,7 @@ Windows 用的遠端桌面管理工具，支援 RDP、SSH，之後加上 VNC。.
 - 強制標籤設定後一定要讀回確認：FAT32 會回報成功，實際沒有標籤。
 - `ime` 檢查成功只代表「無法判定」，不代表中文輸入已通過。
 - 停頓超過上限時先查原因，不可放寬上限。
+- 沒有 PR 時，用 `gh api -X POST repos/{owner}/{repo}/actions/workflows/windows.yml/dispatches -f ref=<分支>` 啟動（等於 `check-release`），`low-sign-in.yml` 同理。
 - PR 只在貼標籤時檢查；要再跑一次，把標籤拿掉再貼上：
   - `check`：只跑 `build`。
   - `check-release`：`build`、`ime`、`ssh`。平常 SSH 用 `tools/ssh-check.sh` 在 Linux 檢查；改到輸入相關程式才需要 `ime`。
@@ -47,7 +48,7 @@ Claude 與 Codex 輪流開發，只靠儲存庫內容交接；沒推上 GitHub �
 
 - 用繁體中文回覆使用者。複雜工作先給步驟計畫；交付前自我檢查並修正。
 - 安全是必要條件，做不到就不交付該功能。不說「沒有弱點」，只說通過哪些測試、還剩什麼風險。
-- 每個正式版本發佈前，要由 Fable 與 Gemini 各自獨立審查全部程式碼，包括安全審查；屬實的問題修正並複查後才發佈。Codex 寫的程式也一樣。無法呼叫其中一方時，在交接文件標明「待 Fable 審查」或「待 Gemini 審查」，不可發佈。Codex 自己的審查可以另外加做，但不能取代這兩方。
+- 每個正式版本發佈前，全版程式碼（含安全審查）要以 ai-review 技能審查並通過；由哪一層模型審都算，不另外要求 Fable 或兩方都審。屬實的問題修正並複查後才發佈。Codex 寫的程式也一樣。寫程式的對話自己檢查不算。還沒通過時，在交接文件標明「待審查」，不可發佈。合併與開 PR 仍要有審查收據。
 - 直接推進，不逐步請使用者確認。只有安全或資料損壞問題、不可復原的動作、只有使用者能做的事才打擾。
 - 功能完整、介面精緻，而且審查完成後，才請使用者測試一次，並附一份短清單。
 - 架構保持簡潔：每件功能只有一個負責的工具，共用的放 `fast-common`，不重複做，也不預先做用不到的抽象。
