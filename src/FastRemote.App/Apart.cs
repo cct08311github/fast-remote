@@ -26,7 +26,12 @@ internal sealed class TabWindow : Window
         _bar = new FrameBar("F11 全螢幕、Ctrl+Shift+K 搜尋、Ctrl+Tab 切換", _send, _full, FrameBar.Action("收回主視窗", () => _main.Return(Tab)));
         DockPanel.SetDock(_bar, Dock.Top);
         Content = new DockPanel { Children = { _bar, Pictures } };
-        PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty) ShowFull(); };
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property != WindowStateProperty) return;
+            ShowFull();
+            _main.FrameStateChanged(this);
+        };
         Closing += (_, e) =>
         {
             // With the whole program it simply goes.
@@ -218,6 +223,7 @@ internal sealed partial class MainWindow
             TakeKeyboardBack();
         }, RoutingStrategies.Tunnel);
         frame.Activated += (_, _) => Activation(frame);
+        WireKeys(frame);
     }
 
     private void Activation(Window frame)

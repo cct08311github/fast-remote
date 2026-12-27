@@ -503,17 +503,15 @@ internal static unsafe partial class Keyboard
         Expect();
     }
 
-    private const int ControlKey = 0x11, ShiftKey = 0x10, TabKey = 0x09, LetterK = 0x4B, BreakKey = 0x03, PauseKey = 0x13;
+    private const int ControlKey = 0x11, ShiftKey = 0x10, TabKey = 0x09, LetterK = 0x4B;
     private static readonly ShortcutPresses Shortcuts = new();
 
     private static bool IsDown(int key) => GetAsyncKeyState(key) < 0;
-    // The Pause key is named Break while Ctrl is down, and which of the two Windows says to be down is not certain.
-    private static bool IsShortcutDown(int key) => IsDown(key) || key == BreakKey && IsDown(PauseKey);
 
     /// <summary>Whether the shortcut that a connection reports was really pressed. True once for each press.</summary>
     public static bool TakeShortcut(int key, bool shift)
     {
-        if (key is not (TabKey or LetterK or BreakKey) || !Shortcuts.Take(key, shift, IsShortcutDown(key), IsDown(ControlKey), IsDown(ShiftKey), Environment.TickCount64)) return false;
+        if (key is not (TabKey or LetterK) || !Shortcuts.Take(key, shift, IsDown(key), IsDown(ControlKey), IsDown(ShiftKey), Environment.TickCount64)) return false;
         // To see soon that the key is let go.
         Expect();
         return true;
@@ -529,7 +527,7 @@ internal static unsafe partial class Keyboard
     private static void Check()
     {
         var control = IsDown(ControlKey);
-        foreach (var key in (ReadOnlySpan<int>)[TabKey, LetterK, BreakKey]) Shortcuts.Look(key, IsShortcutDown(key), control, IsDown(ShiftKey), Environment.TickCount64);
+        foreach (var key in (ReadOnlySpan<int>)[TabKey, LetterK]) Shortcuts.Look(key, IsDown(key), control, IsDown(ShiftKey), Environment.TickCount64);
         // Before the buttons are read: what is in this list was there before any press that the next look finds.
         Collect();
         var now = Environment.TickCount64;

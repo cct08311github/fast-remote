@@ -108,10 +108,13 @@ internal sealed partial class MainWindow
         _place = null;
     }
 
+    public void FrameStateChanged(Window frame) => UpdateHotKeys();
+
     private void WatchFullScreen()
     {
         PropertyChanged += (_, e) =>
         {
+            if (e.Property == WindowStateProperty) FrameStateChanged(this);
             if (e.Property != WindowStateProperty || _changing
                 || !FullScreenRule.IsLeftBySystem(FullScreen, WindowState == WindowState.FullScreen, WindowState == WindowState.Minimized, WindowState == WindowState.Normal)) return;
             _changing = true;
@@ -179,6 +182,7 @@ internal sealed partial class MainWindow
         _top.IsVisible = parts.Tabs;
         _foot.IsVisible = parts.Status;
         _bar.IsVisible = parts.Bar;
+        UpdateHotKeys();
         ShowBar();
     }
 
@@ -188,6 +192,9 @@ internal sealed partial class MainWindow
 
     private void ShowBar()
     {
-        if (_bar.IsVisible && _shown is { } tab) _bar.Show(tab, Book.Now.PlaceOf(tab.Host));
+        if (!_bar.IsVisible || _shown is not { } tab) return;
+        // Not named where Windows did not let it be registered.
+        _bar.Hint(_isHotKeyRefused ? "F11 離開" : "F11 或 Ctrl+Alt+Break 離開");
+        _bar.Show(tab, Book.Now.PlaceOf(tab.Host));
     }
 }

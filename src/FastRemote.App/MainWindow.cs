@@ -380,9 +380,8 @@ internal sealed partial class MainWindow : Window
     /// <summary>A shortcut that somebody pressed in a remote desktop.</summary>
     public void Shortcut(int key, bool shift)
     {
-        const int tab = 0x09, k = 0x4B, cancel = 0x03;
-        if (key == cancel) ToggleFullScreen();
-        else if (key == k) Find();
+        const int tab = 0x09, k = 0x4B;
+        if (key == k) Find();
         else if (key == tab) Next(shift ? -1 : 1);
     }
 
@@ -399,7 +398,6 @@ internal sealed partial class MainWindow : Window
             || e.Key is Key.Pause or Key.Cancel && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Alt))
         {
             e.Handled = true;
-            if (OperatingSystem.IsWindows() && e.Key != Key.F11) Keyboard.ShortcutUsed(0x03);
             ToggleFullScreen();
             return;
         }

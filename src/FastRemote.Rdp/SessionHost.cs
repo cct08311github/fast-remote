@@ -465,7 +465,8 @@ public static unsafe class SessionHost
     {
         if (code != 0 || !IsReserved((int)key)) return Win32.CallNextHookEx(0, code, key, details);
         // The highest bit is set when the key goes up. The remote computer sees neither.
-        if ((details & 0x80000000) == 0) Report("shortcut", (int)key, Win32.GetKeyState(0x10) < 0 ? 1 : 0);
+        // Ctrl+Alt+Break is only kept from the control, which has a full screen of its own on it. The program registers it.
+        if ((details & 0x80000000) == 0 && key != 0x03) Report("shortcut", (int)key, Win32.GetKeyState(0x10) < 0 ? 1 : 0);
         return 1;
     }
 

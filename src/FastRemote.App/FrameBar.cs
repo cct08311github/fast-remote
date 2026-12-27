@@ -15,13 +15,15 @@ internal sealed class FrameBar : Border
     private readonly Border _square = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _name = Look.Text("", weight: FontWeight.SemiBold), _place = Look.Text("", Look.Quiet, 12, FontWeight.SemiBold),
         _detail = Look.Text("", Look.Quiet, 12), _sharing = Look.Text("", Look.Quiet, 12);
+    private readonly TextBlock _hint;
     private Place? _shownPlace;
 
     public FrameBar(string hint, params Button[] buttons)
     {
         (Height, Background, Padding, BorderThickness) = (FullScreenRule.BarHeight, Look.Panel, new Thickness(10, 0), new Thickness(0, 0, 0, 3));
         var name = Look.Row(8, _square, _name, _place, _detail, _sharing);
-        var right = Look.Row(8, Look.Text(hint, Look.Quiet, 12));
+        _hint = Look.Text(hint, Look.Quiet, 12);
+        var right = Look.Row(8, _hint);
         right.Children.AddRange(buttons);
         DockPanel.SetDock(right, Dock.Right);
         name.VerticalAlignment = right.VerticalAlignment = VerticalAlignment.Center;
@@ -35,6 +37,8 @@ internal sealed class FrameBar : Border
         (button.Height, button.Focusable) = (24, false);
         return button;
     }
+
+    public void Hint(string hint) => Set(_hint, hint);
 
     public void Show(Tab tab, Place place)
     {
