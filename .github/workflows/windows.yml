@@ -29,7 +29,9 @@ jobs:
   build:
     if: github.event_name != 'pull_request' || github.event.label.name == 'check' || github.event.label.name == 'check-release'
     runs-on: windows-latest
-    timeout-minutes: 25
+    # The whole program is started 3 times with up to 8 minutes each, which makes up to 32 minutes of checks, and the
+    # measurement without Network Level Authentication may take 12 more. Each part then ends by its own limit.
+    timeout-minutes: 45
     steps:
       # The head commit itself, not its merge with main, which can differ from one run to the next.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
