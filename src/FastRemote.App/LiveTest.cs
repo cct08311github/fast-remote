@@ -213,6 +213,9 @@ internal static partial class LiveTest
                 Keyboard.Trace = null;
                 window.SearchBox.Hide();
                 window.Activate();
+                await PointerOverTheSearch();
+                window.SearchBox.Hide();
+                window.Activate();
                 window.Select(remote);
                 await Task.Delay(1500);
                 await Until(5, () => Keyboard.FocusOwner() == remote.ProcessId, "The remote desktop does not have the keyboard.");
@@ -736,6 +739,9 @@ internal static partial class LiveTest
                 }
             }
             static string When(long? ms) => ms is null ? "never got" : $"got after {ms} ms";
+            // A person who types has the pointer anywhere. Here it is on neither the search nor the prompt: the search stays
+            // under a pointer that is on it, which has a scene of its own.
+            if (isSearching && window.Screens.Primary is { WorkingArea: var work }) Native.SetCursorPos(work.Right - 5, work.Bottom - 5);
             var (prompt, x, y) = await ShowPrompt();
             await Stage("enter");
             await Task.Delay(300);
@@ -756,6 +762,14 @@ internal static partial class LiveTest
             }
             var alone = remote.TestPrompt is { Kind: "prompt shown" } && Native.IsShown(prompt) && Native.Root(Keyboard.WindowWithKeyboard()) != prompt;
             var seen = Native.RootAt(x, y) == prompt;
+            if (isSearching)
+            {
+                var (box, under) = (Native.Area(window.SearchBox.TryGetPlatformHandle()!.Handle), Native.Area(prompt));
+                var pointer = Native.Pointer();
+                Console.WriteLine($"fact with a prompt and the search open: the search at {box}, the prompt at {under}, the pointer at {pointer}");
+                Require(!box.Overlaps(under) && window.SearchBox is { IsVisible: true, IsActive: true, Typed: "zzzzx", SaysPrompt: false } && Keyboard.FocusOwner() == Environment.ProcessId,
+                    "Before the click the search covers the prompt, or has lost its text or the keyboard.");
+            }
             // A stage waits this long before it asks for the click.
             (clickedAt, heldAtClick) = (sinceStart.ElapsedMilliseconds + 300, isSearching && HasIt());
             Keyboard.Note("the click is asked for");
@@ -776,7 +790,8 @@ internal static partial class LiveTest
                 var isInFrame = Keyboard.FocusOwner() == Environment.ProcessId && Native.Root(Keyboard.WindowWithFocus()) == frame;
                 Console.WriteLine($"fact after the prompt that came while searching, the keyboard is {(isInFrame ? "with the main window" : "somewhere else")}");
                 if (!isInFrame) foreach (var line in Keyboard.Trace ?? []) Console.WriteLine($"fact trace {line}");
-                Require(leakedAfter is null && isInFrame, "The connection got the keyboard after a click on the prompt.");
+                Require(leakedAfter is null, "The connection got the keyboard after a click on the prompt.");
+                Require(isInFrame, "After the prompt the keyboard is not with the main window.");
             }
             Console.WriteLine($"fact prompt {whose}: it {(took ? "had" : "never had")} the keyboard by itself, before a click {(alone ? "Enter did not reach it" : "Enter reached it")}, {(seen ? "it could be seen" : "it was covered")}, after a click {(kept ? "it kept" : "it lost")} the keyboard and Enter {(answered ? "answered" : "did not answer")} it");
             if (isSearching && !(stays && leakedBefore is null && leakedAfter is null && took && alone && seen && kept && answered))
@@ -785,6 +800,33 @@ internal static partial class LiveTest
             if (answered) return;
             remote.Send(new SessionCommand("close-prompt"));
             await Until(5, () => !Native.IsShown(prompt), "The made-up prompt does not close.");
+        }
+
+        // The search is not moved from under the pointer: a click meant for it would go to the prompt. It says so instead.
+        async Task PointerOverTheSearch()
+        {
+            Keyboard.Trace = [];
+            window.Find("zzzz");
+            await Task.Delay(500);
+            var search = window.SearchBox.TryGetPlatformHandle()!.Handle;
+            var before = Native.Area(search);
+            Native.SetCursorPos((before.Left + before.Right) / 2, (before.Top + before.Bottom) / 2);
+            var (prompt, _, _) = await ShowPrompt();
+            await Task.Delay(1500);
+            var (after, under, pointer) = (Native.Area(search), Native.Area(prompt), Native.Pointer());
+            var stayed = after == before && before.Contains(pointer.X, pointer.Y);
+            var says = window.SearchBox is { IsVisible: true, SaysPrompt: true, Typed: "zzzz" };
+            Console.WriteLine($"fact with the pointer over the search, at {before} then {after}, the prompt at {under}: the search {(stayed ? "stayed" : "moved")} and {(says ? "says" : "does not say")} that a prompt waits");
+            Require(before.Overlaps(under), "NOT MEASURED: the search does not lie over the prompt.");
+            Require(stayed && says, "With the pointer over the search it moved, or does not say that a prompt waits.");
+            remote.Send(new SessionCommand("close-prompt"));
+            await Until(5, () => !Native.IsShown(prompt), "The made-up prompt does not close.");
+            await Until(2, () => !window.SearchBox.SaysPrompt, "The search goes on saying that a prompt waits.", required: false);
+            var isBack = !window.SearchBox.SaysPrompt;
+            if (!stayed || !says || !isBack) foreach (var line in Keyboard.Trace ?? []) Console.WriteLine($"fact trace {line}");
+            Require(isBack, "The search goes on saying that a prompt waits.");
+            Keyboard.Trace = null;
+            Console.WriteLine("ran: the search stays under the pointer and says that a prompt waits");
         }
 
         // The ways out of the search with the connection in front, each with real input.
@@ -1580,6 +1622,12 @@ internal static partial class LiveTest
         [LibraryImport("kernel32")] private static partial int CloseHandle(nint handle);
         [LibraryImport("advapi32")] private static partial int OpenProcessToken(nint process, uint access, nint* token);
         [LibraryImport("advapi32")] private static partial int GetTokenInformation(nint token, int kind, void* data, uint size, uint* needed);
+        public static PlaceBox Area(nint window)
+        {
+            var area = stackalloc int[4];
+            return GetWindowRect(window, area) != 0 ? new(area[0], area[1], area[2], area[3]) : default;
+        }
+
         public static nint WindowAt(int x, int y) => WindowFromPoint(new Point { X = x, Y = y });
         public static nint RootAt(int x, int y) => Root(WindowAt(x, y));
 

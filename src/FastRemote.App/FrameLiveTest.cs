@@ -45,10 +45,23 @@ internal static partial class FrameLiveTest
         Require(await Until(10, HasKeys), "the connection does not get the keyboard in full screen");
         window.TakeKeyboardBack();
         Require(await Until(5, () => Keyboard.Owner() == Environment.ProcessId), "the frame does not get the keyboard back in full screen");
+        Keyboard.Trace = [];
         await NeedsAClick("in full screen");
-        // The key of full screen, while the connection has the keyboard, which is what it is registered for.
+        // The connection did not have the keyboard when the prompt came, so only the person gives it: asking is not enough.
         remote.TakeKeyboard();
-        Require(await Until(10, HasKeys), "the connection does not get the keyboard again in full screen");
+        Require(!await Until(1, HasKeys), "after a prompt, the connection that did not have the keyboard got it without a press");
+        await Task.Delay(500);
+        var (x, y) = PlaceOnPicture(remote.Holder);
+        Require(IsPointerThere(x, y, window.TryGetPlatformHandle()!.Handle), "NOT MEASURED: the place of the click is not on the picture");
+        await LiveSteps.Stage($"click {x} {y}");
+        Require(await Until(10, HasKeys), "a press on the picture does not give the connection the keyboard in full screen");
+        Ran("after a prompt without the keyboard the picture has to be pressed");
+        // And one that had the keyboard before the prompt has it again after the answer, by itself.
+        Keyboard.Trace = [];
+        await NeedsAClick("in full screen over the connection with the keyboard");
+        Require(await Until(10, HasKeys), "after a prompt, the connection that had the keyboard does not have it again in full screen");
+        Ran("after a prompt the connection that had the keyboard has it again");
+        // The key of full screen, while the connection has the keyboard, which is what it is registered for.
         await LiveSteps.Stage("press-break");
         var left = await Until(5, () => window.FullScreen == FullScreenMode.Off);
         if (window.IsHotKeyRefused) Require(false, "NOT MEASURED: Windows did not let Ctrl+Alt+Break be registered");
@@ -163,6 +176,7 @@ internal static partial class FrameLiveTest
         }
         await ClosedFromTheBar();
         window.Book.Change(i => i with { Hosts = [.. i.Hosts.Where(h => h.Id != host.Id && h.Id != other.Id && h.Id != asking.Id)], Accounts = [.. i.Accounts.Where(a => a.Id != id)] });
+        Keyboard.Trace = null;
         Console.WriteLine("fact frames: full screen and a window of its own checked");
 
         // A made-up prompt of the connection that is being typed into: it gets no key until it is clicked. With real keys.
@@ -246,7 +260,10 @@ internal static partial class FrameLiveTest
         static void Ran(string scene) => Console.WriteLine($"ran: {scene}");
         void Require(bool good, string otherwise)
         {
-            if (!good) problems.Add($"frames: {otherwise}.");
+            if (good) return;
+            problems.Add($"frames: {otherwise}.");
+            foreach (var line in Keyboard.Trace ?? []) Console.WriteLine($"fact trace {line}");
+            if (Keyboard.Trace is not null) Keyboard.Trace = [];
         }
         static async Task<bool> Until(int seconds, Func<bool> done)
         {
@@ -270,6 +287,21 @@ internal static partial class FrameLiveTest
         return owner == Environment.ProcessId;
     }
 
+    /// <summary>A place near the left edge of the picture, three quarters down, where it is empty.</summary>
+    private static unsafe (int X, int Y) PlaceOnPicture(nint picture)
+    {
+        var area = stackalloc int[4];
+        return GetWindowRect(picture, area) == 0 ? default : (area[0] + 30, area[1] + (area[3] - area[1]) * 3 / 4);
+    }
+
+    /// <summary>Puts the pointer there. Whether it then is there, on a window inside this frame.</summary>
+    private static unsafe bool IsPointerThere(int x, int y, nint frame)
+    {
+        SetCursorPos(x, y);
+        var at = stackalloc int[2];
+        return GetCursorPos(at) != 0 && at[0] == x && at[1] == y && GetAncestor(WindowFromPoint((uint)x | (long)y << 32), 2) == frame;
+    }
+
     private static unsafe bool IsVirtualScreen(nint window)
     {
         const int left = 76, top = 77, width = 78, height = 79;
@@ -279,6 +311,8 @@ internal static partial class FrameLiveTest
     }
 
     [LibraryImport("user32")] private static partial int GetSystemMetrics(int index);
+    [LibraryImport("user32")] private static partial int SetCursorPos(int x, int y);
+    [LibraryImport("user32")] private static unsafe partial int GetCursorPos(int* point);
     [LibraryImport("user32")] private static partial nint GetForegroundWindow();
     [LibraryImport("user32")] private static partial int AllowSetForegroundWindow(int process);
     [LibraryImport("user32")] private static unsafe partial int GetWindowRect(nint window, int* area);
