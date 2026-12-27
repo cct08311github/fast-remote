@@ -1,6 +1,6 @@
 # FastRemote 交接
 
-**接力棒：** 可接手（Claude 的新對話優先）。2026-12-27 19:45（台灣時間）交出。工作分支：claude/project-thread-42tvvt。
+**接力棒：** 進行中（Claude，2026-12-27 19:50 台灣時間）。工作分支：claude/project-thread-42tvvt；這一棒的提交在 claude/project-thread-2iyx23，目標是工作分支。
 
 最後更新：2026-12-27，Claude。步驟見 [relay.md](relay.md)，歷程、決定與各項細節見 [handover/README.md](handover/README.md)。
 
