@@ -270,12 +270,18 @@ internal static partial class LiveTest
             Host greedy = desk with { Id = Guid.NewGuid(), Name = "搶鍵盤", Address = "127.0.0.1", Port = ((System.Net.IPEndPoint)silent.LocalEndpoint).Port };
             window.Book.Change(i => i with { Hosts = [greedy, .. i.Hosts] });
             window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == greedy.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
+            // This server says nothing, so the check of the certificate would end each of its tabs before a connection
+            // process is there. Only these tabs are opened while it is left out.
+            var skipped = RdpTab.SkipsCertificateForTests;
+            RdpTab.SkipsCertificateForTests = true;
             async Task<RdpTab> Greedy(bool isBehind)
             {
                 window.Open(window.Book.Now.Hosts.Single(h => h.Id == greedy.Id));
                 var opened = (RdpTab)window.Current!;
                 if (isBehind) window.Select(terminal);
                 window.Activate();
+                // Without a process there is nothing that could take the keyboard, and a command to it goes nowhere.
+                await Until(10, () => opened.ProcessId != 0, "A connection to the server that says nothing has no process.");
                 await Task.Delay(1500);
                 return opened;
             }
@@ -367,6 +373,7 @@ internal static partial class LiveTest
             await CountsWhatCovers();
             window.Close(grabber);
             silent.Stop();
+            RdpTab.SkipsCertificateForTests = skipped;
             window.Select(remote);
 
             // A window of another program over a prompt counts, so that the prompt has to stand there anew once that is gone.
