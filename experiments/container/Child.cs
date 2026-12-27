@@ -20,6 +20,9 @@ internal sealed unsafe partial class Child : IDisposable
     public StreamReader Output { get; private set; } = StreamReader.Null;
     /// <summary>What the token of the process says, read while it was still suspended.</summary>
     public string Token { get; private set; } = "";
+    public bool InContainer { get; private set; }
+    /// <summary>In an AppContainer, at low integrity, with internetClient and privateNetworkClientServer and no other capability.</summary>
+    public bool Confined { get; private set; }
 
     /// <param name="container">The SID of the container, or 0 for none.</param>
     /// <param name="alone">In a Job, and it may not start a process: everything but the parent of the measurements.</param>
@@ -81,7 +84,7 @@ internal sealed unsafe partial class Child : IDisposable
                 Require(SetInformationJobObject(child._job, 9, limits, 144) != 0, "SetInformationJobObject");
                 Require(AssignProcessToJobObject(child._job, made.Process) != 0, "AssignProcessToJobObject");
             }
-            child.Token = Describe(made.Process);
+            (child.Token, child.InContainer, child.Confined) = Describe(made.Process);
             Require(ResumeThread(made.Thread) != uint.MaxValue, "ResumeThread");
 
             child.Input = new FileStream(new SafeFileHandle(ours[0], true), FileAccess.Write, 0);
@@ -163,7 +166,7 @@ internal sealed unsafe partial class Child : IDisposable
         Input.Dispose();
     }
 
-    private static string Describe(nint process)
+    private static (string Said, bool InContainer, bool Confined) Describe(nint process)
     {
         const int isAppContainer = 29, capabilities = 30, integrity = 25;
         nint token;
@@ -183,7 +186,8 @@ internal sealed unsafe partial class Child : IDisposable
                 var list = (SidAndAttributes*)(data + 8);
                 for (var i = 0; i < *(int*)data; i++) held.Add(Text(list[i].Sid));
             }
-            return $"AppContainer: {(inside != 0 ? "yes" : "no")}, integrity {level}, capabilities [{string.Join(" ", held)}]";
+            var confined = inside != 0 && level == "S-1-16-4096" && held.Order(StringComparer.Ordinal).SequenceEqual(["S-1-15-3-1", "S-1-15-3-3"]);
+            return ($"AppContainer: {(inside != 0 ? "yes" : "no")}, integrity {level}, capabilities [{string.Join(" ", held)}]", inside != 0, confined);
         }
         finally { CloseHandle(token); }
     }

@@ -113,21 +113,33 @@ internal static partial class Measure
                 NotMeasured($"{where}: the control without a container did not get ready: {control.Said}");
                 return;
             }
+            if (control.InContainer)
+            {
+                NotMeasured($"{where}: the control without a container says that it is in one: {control.Said}");
+                return;
+            }
             Measured($"{where}: control without a container: {control.Said}");
 
             container = new Container();
             var without = Connection(program, container.Sid);
+            if (without.Ready)
+            {
+                if (!without.Confined) Against($"{where}: without the entry, ready but not confined as designed: {without.Said}");
+                NotMeasured($"{where}: files only: it starts without the entry too, so a start with it proves nothing: {without.Said}");
+                return;
+            }
             Measured($"{where}: in a new AppContainer without the entry: {without.Said}");
 
             foreach (var file in files.Append(probe)) Grant(file);
             var with = Connection(program, container.Sid);
-            if (with.Ready) Measured($"{where}: in a new AppContainer with read and execute for {AllPackages} on the files only: {with.Said}");
-            else Against($"{where}: with the entry on the files only, no start: {with.Said}");
+            if (!with.Ready) Against($"{where}: with the entry on the files only, no start: {with.Said}");
+            else Expect(with.Confined, $"{where}: in a new AppContainer with read and execute for {AllPackages} on the files only{(with.Confined ? "" : ", but not confined as designed")}: {with.Said}");
 
             using (var child = Child.Start(probe, ["probe-files", unrelated, .. libraries], container.Sid))
             {
                 var said = child.Line(30);
                 if (said is null) NotMeasured($"{where}: the probe in the container said nothing: {child.Ending(5)}");
+                else if (libraries.Length == 0) NotMeasured($"{where}: no library beside the program, so none was loaded in the container: {said["probe: ".Length..]}");
                 else Expect(said.Contains($"loaded {libraries.Length} of {libraries.Length} ") && said.EndsWith("unrelated file: refused", StringComparison.Ordinal),
                     $"{where}: in the container, {said["probe: ".Length..]}");
             }
@@ -141,7 +153,7 @@ internal static partial class Measure
             {
                 GrantFolder(folder);
                 var whole = Connection(program, container.Sid);
-                if (whole.Ready) Measured($"{where}: control with an inherited entry on the whole folder: {whole.Said}");
+                if (whole.Ready) Expect(whole.Confined, $"{where}: control with an inherited entry on the whole folder{(whole.Confined ? "" : ", but not confined as designed")}: {whole.Said}");
                 else NotMeasured($"{where}: no start with an inherited entry on the whole folder either, so the files-only result says nothing: {whole.Said}");
             }
         }
@@ -153,7 +165,7 @@ internal static partial class Measure
     }
 
     /// <summary>Starts the published program as a connection process and asks it to make its window and control.</summary>
-    private static (bool Ready, string Said) Connection(string program, nint container)
+    private static (bool Ready, string Said, bool InContainer, bool Confined) Connection(string program, nint container)
     {
         try
         {
@@ -165,12 +177,12 @@ internal static partial class Measure
             {
                 if (child.Line(30) is not { } line) break;
                 var report = ProtocolJson.ReadEvent(line);
-                if (report?.Kind == "ready") return (true, $"ready ({report.Text}); {child.Token}");
+                if (report?.Kind == "ready") return (true, $"ready ({report.Text}); {child.Token}", child.InContainer, child.Confined);
                 problem = report?.Kind == "problem" ? report.Text : null;
             }
-            return (false, $"not ready, {child.Ending(5)}{(problem is null ? "" : $", {problem}")}; {child.Token}");
+            return (false, $"not ready, {child.Ending(5)}{(problem is null ? "" : $", {problem}")}; {child.Token}", child.InContainer, child.Confined);
         }
-        catch (Win32Exception failed) { return (false, $"not started, {failed.Message}"); }
+        catch (Win32Exception failed) { return (false, $"not started, {failed.Message}", false, false); }
     }
 
     private static string Access(FileSystemInfo entry)
