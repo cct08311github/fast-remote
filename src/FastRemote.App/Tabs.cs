@@ -54,6 +54,9 @@ internal abstract class Tab : ISigningIn
     public bool IsWaitingForAnswer => State == TabState.Connecting && Detail == Waiting;
     public event Action? Changed;
 
+    /// <summary>Buttons of this tab for the top of the main window, the same ones each time.</summary>
+    public virtual IReadOnlyList<Control> Tools => [];
+
     protected abstract Control Screen { get; }
 
     /// <summary>Signs in, also a second time. Uses the host as it is in the list now.</summary>
@@ -71,6 +74,7 @@ internal abstract class Tab : ISigningIn
     /// <summary>After each change of the list. A tab that is signed in already stays as it is.</summary>
     public void ListChanged()
     {
+        AfterListChanged();
         if (_attempt is not { } attempt || State != TabState.Connecting || Book.Now.IsAsItWas(attempt.Host, attempt.Account)) return;
         _attempt = null;
         CancelAttempt();
@@ -78,6 +82,7 @@ internal abstract class Tab : ISigningIn
         Set(TabState.Ended, "已取消");
     }
 
+    protected virtual void AfterListChanged() { }
     /// <summary>Stops what is under way. Nothing is shown here.</summary>
     protected virtual void CancelAttempt() { }
     protected abstract void ConnectNow();

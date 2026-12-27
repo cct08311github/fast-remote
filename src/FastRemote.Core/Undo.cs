@@ -20,7 +20,7 @@ public sealed class Undo
     {
         // An approval alone is not a change to take back.
         if (before.Hosts.Select(h => h with { Allowed = null }).SequenceEqual(after.Hosts.Select(h => h with { Allowed = null }))
-            && before.Groups.SequenceEqual(after.Groups) && before.SmartGroups.SequenceEqual(after.SmartGroups) && before.Defaults == after.Defaults) return;
+            && before.Groups.SequenceEqual(after.Groups) && before.SmartGroups.SequenceEqual(after.SmartGroups) && before.Snippets.SequenceEqual(after.Snippets) && before.Defaults == after.Defaults) return;
         _steps.Add((before, after, name));
         if (_steps.Count > MostSteps) _steps.RemoveAt(0);
     }

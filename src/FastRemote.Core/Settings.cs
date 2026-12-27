@@ -16,7 +16,7 @@ public sealed record ScreenSize(int Width, int Height);
 public enum Option
 {
     AdminSession, Screen, Size, SmartSizing, ColorDepth, Sound, WindowsKeys, Clipboard, Drives, Printers, SerialPorts, SmartCards,
-    Wallpaper, Themes, DragContents, MenuAnimation, BitmapCache, Scaling, Reconnect, FontSize, ColorScheme,
+    Wallpaper, Themes, DragContents, MenuAnimation, BitmapCache, Scaling, Reconnect, FontSize, ColorScheme, FontFamily,
 }
 
 /// <summary>
@@ -76,6 +76,8 @@ public sealed record HostOptions
     public int? FontSize { get => (int?)_values[(int)Option.FontSize]; init => Put(Option.FontSize, value is >= SmallestFont and <= LargestFont ? value : null); }
     /// <summary>For SSH.</summary>
     public string? ColorScheme { get => (string?)_values[(int)Option.ColorScheme]; init => Put(Option.ColorScheme, value is not null && Clean.Text(value, 50) is { Length: > 0 } name ? name : null); }
+    /// <summary>For SSH. A name of a font, or "auto"; whether it can be used is decided where it is used.</summary>
+    public string? FontFamily { get => (string?)_values[(int)Option.FontFamily]; init => Put(Option.FontFamily, value is not null && Clean.Text(value, 100) is { Length: > 0 } name ? name : null); }
 
     internal object? this[Option option] => _values[(int)option];
 
@@ -201,6 +203,7 @@ public sealed class Settings
     public Setting<bool> Reconnect => Of(Option.Reconnect, true);
     public Setting<int> FontSize => Of(Option.FontSize, 14);
     public Setting<string> ColorScheme => Of(Option.ColorScheme, "default");
+    public Setting<string> FontFamily => Of(Option.FontFamily, "");
 
     private Setting<T> Of<T>(Option option, T otherwise)
     {
@@ -238,8 +241,11 @@ public sealed partial record Inventory
             return next.IsEmpty ? null : next;
         }
 
+        // A command for this group is for the one around it. With none around it, it does not run by itself anywhere else.
+        var parent = gone.Parent is { } p && p != id && Groups.Any(g => g.Id == p) ? gone.Parent : null;
         return this with
         {
+            Snippets = [.. Snippets.Select(s => s.Group != id ? s : parent is null ? s with { Group = null, RunNow = false } : s with { Group = parent })],
             Groups = [.. Groups.Where(g => g.Id != id).Select(g => g.Parent == id ? g with { Parent = gone.Parent, Options = Keep(g.Options) } : g)],
             Hosts = [.. Hosts.Select(h => h.Group == id ? h with { Group = gone.Parent, Options = Keep(h.Options) } : h)],
         };

@@ -26,6 +26,7 @@ internal sealed partial class MainWindow : Window
     private readonly Border _foot;
     private readonly ScrollViewer _headsView;
     private readonly Button _enter;
+    private readonly StackPanel _tools = new() { Orientation = Orientation.Horizontal };
     private readonly SearchWindow _search;
     private readonly List<Tab> _tabs = [];
     private bool _closing, _frameClicked, _picking;
@@ -63,10 +64,11 @@ internal sealed partial class MainWindow : Window
         _enter = Look.Button("全螢幕", ToggleFullScreen, "quiet");
         (_enter.Height, _enter.Focusable, _enter.IsVisible, _enter.VerticalAlignment) = (26, false, false, VerticalAlignment.Center);
         ToolTip.SetTip(_enter, "目前分頁全螢幕（F11）");
-        var top = _top = new DockPanel { Margin = new Thickness(8, 0), Children = { _enterAll, _enter, heads } };
+        var top = _top = new DockPanel { Margin = new Thickness(8, 0), Children = { _enterAll, _enter, _tools, heads } };
         (_enterAll.Height, _enterAll.Focusable, _enterAll.IsVisible, _enterAll.VerticalAlignment) = (26, false, false, VerticalAlignment.Center);
         DockPanel.SetDock(_enterAll, Dock.Right);
         DockPanel.SetDock(_enter, Dock.Right);
+        DockPanel.SetDock(_tools, Dock.Right);
         var foot = _foot = new Border { Background = Look.Panel, BorderBrush = Look.Line, BorderThickness = new Thickness(0, 1, 0, 0), Height = 27, Padding = new Thickness(14, 0), Child = new DockPanel { Children = { _sharing, _status } } };
         DockPanel.SetDock(_sharing, Dock.Right);
         _bar = MakeBar();
@@ -273,6 +275,13 @@ internal sealed partial class MainWindow : Window
         _empty.IsVisible = _shown is null;
         _enter.IsVisible = _shown is not null;
         ShowAllButton();
+        // Left as they are while they are the same, so that a click on one can be under way.
+        var tools = _shown?.Tools ?? [];
+        if (!_tools.Children.SequenceEqual(tools))
+        {
+            _tools.Children.Clear();
+            _tools.Children.AddRange(tools);
+        }
         // Nothing is left to be full screen.
         if (_shown is null) Show(FullScreenMode.Off);
         ShowBar();
@@ -332,6 +341,23 @@ internal sealed partial class MainWindow : Window
                 var menu = new MenuFlyout { Items = { full, apart } };
         if (AllMonitorsItem(tab) is { } all) menu.Items.Insert(1, all);
         head.ContextFlyout = menu;
+        if (tab is SshTab terminal)
+        {
+            MenuItem Item(string header, Action open)
+            {
+                var item = new MenuItem { Header = header };
+                // After the menu has gone, which gives the keyboard back to where it was.
+                item.Click += (_, _) =>
+                {
+                    Select(tab);
+                    Dispatcher.UIThread.Post(open, DispatcherPriority.Background);
+                };
+                menu.Opening += (_, _) => item.IsEnabled = terminal.ShowsTerminal;
+                return item;
+            }
+            menu.Items.Add(Item("尋找（Ctrl+Shift+F）", terminal.OpenFind));
+            menu.Items.Add(Item("常用指令（Ctrl+Shift+P）", terminal.OpenSnippets));
+        }
         if (OperatingSystem.IsWindows() && tab is RdpTab { State: TabState.Connected } remote)
         {
             var send = new MenuItem { Header = "送出 Ctrl+Alt+Del（鍵盤可按 Ctrl+Alt+End）", IsEnabled = current };
@@ -361,7 +387,7 @@ internal sealed partial class MainWindow : Window
 
     private void ShowBanner()
     {
-        var doubted = Book.Now.Doubted ? "主機清單被其他程式改過。為了安全，已清除儲存的密碼、金鑰檔設定、SSH 主機身分與位址的許可。請先確認主機位址再重新輸入。" : null;
+        var doubted = Book.Now.Doubted ? "主機清單被其他程式改過。為了安全，已清除儲存的密碼、金鑰檔設定、SSH 主機身分、位址的許可與常用指令。請先確認主機位址再重新輸入。" : null;
         var text = BannerRule.Text(Book.Problem, doubted, Book.Notice, Book.Exposed);
         _banner.IsVisible = text is not null;
         if (text is null) return;
@@ -370,7 +396,7 @@ internal sealed partial class MainWindow : Window
         {
             var goOn = Look.Button("沒有金鑰檔也繼續…", async () =>
             {
-                if (await Ask.Show(this, "沒有金鑰檔也繼續使用？", "原來的清單檔會先另存一份（檔名以 hosts2.nokey 開頭）。儲存的密碼、金鑰檔設定、SSH 主機身分與位址的許可會清除，需要重新確認與輸入。如果有自己備份的 file.key，請按取消，放回原處後重新啟動，密碼就能保住。另存的副本仍含舊的加密密碼，不需要時可手動刪除。", "繼續", careful: true))
+                if (await Ask.Show(this, "沒有金鑰檔也繼續使用？", "原來的清單檔會先另存一份（檔名以 hosts2.nokey 開頭）。儲存的密碼、金鑰檔設定、SSH 主機身分、位址的許可與常用指令會清除，需要重新確認與輸入。如果有自己備份的 file.key，請按取消，放回原處後重新啟動，密碼就能保住。另存的副本仍含舊的加密密碼，不需要時可手動刪除。", "繼續", careful: true))
                     await Change(Book.GoOnWithoutKey);
             });
             DockPanel.SetDock(goOn, Dock.Right);
@@ -514,6 +540,7 @@ internal sealed partial class MainWindow : Window
     public Task EditOptions(Group group) => new OptionsWindow(this, group).ShowDialog(this);
     public Task EditRule(SmartGroup? rule) => new RuleWindow(this, rule).ShowDialog(this);
     public Task ShowAccounts() => new AccountsWindow(this).ShowDialog(this);
+    public Task ShowSnippets() => new SnippetsWindow(this).ShowDialog(Front);
     public Task ShowTrial() => new TrialWindow().ShowDialog(this);
 
     public async Task Remove(Host host)

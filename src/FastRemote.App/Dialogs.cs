@@ -240,7 +240,7 @@ internal sealed class HostWindow : SmallWindow
         });
         options.HorizontalAlignment = HorizontalAlignment.Left;
         // That window shows what the saved group gives, not the one that is picked here.
-        var saveFirst = new TextBlock { Text = "換了群組，請先儲存，再開連線設定。", Foreground = Look.Quiet, FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        var saveFirst = new TextBlock { Text = "換了群組或連線方式，請先儲存，再開連線設定。", Foreground = Look.Quiet, FontSize = 12, TextWrapping = TextWrapping.Wrap };
 
         var account = new ComboBox();
         (string Name, Guid? Value)[] accounts = [];
@@ -254,8 +254,8 @@ internal sealed class HostWindow : SmallWindow
             account.SelectedIndex = Math.Max(0, Array.FindIndex(accounts, a => a.Value == select));
             port.PlaceholderText = $"{trial.RealPort}";
             keyField.IsVisible = kind == Protocol.Ssh;
-            options.IsVisible = host is not null && kind == Protocol.Rdp;
-            options.IsEnabled = book.Now.Hosts.FirstOrDefault(h => h.Id == host?.Id) is not { } saved || saved.Group == groups[group.SelectedIndex].Value;
+            options.IsVisible = host is not null && kind != Protocol.Vnc;
+            options.IsEnabled = book.Now.Hosts.FirstOrDefault(h => h.Id == host?.Id) is not { } saved || saved.Group == groups[group.SelectedIndex].Value && saved.Protocol == kind;
             saveFirst.IsVisible = options.IsVisible && !options.IsEnabled;
             moved.IsVisible = saveFirst.IsVisible;
         }

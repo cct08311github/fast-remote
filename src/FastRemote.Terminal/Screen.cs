@@ -44,6 +44,11 @@ public sealed class Screen
     public bool CursorVisible { get; private set; } = true;
     public string Title { get; private set; } = "";
     public int HistoryCount => _history.Count;
+    /// <summary>
+    /// How many lines have been removed from the history so far. This plus the place in the history is a number of a line
+    /// that stays the same while older lines go.
+    /// </summary>
+    public long Gone { get; private set; }
     public bool OtherScreen => _mainRows is not null;
     /// <summary>The arrow keys send other codes in programs such as vim.</summary>
     public bool ApplicationArrows { get; private set; }
@@ -54,6 +59,19 @@ public sealed class Screen
 
     /// <summary>A line of the screen, or one from the history with a number below 0. -1 is the newest.</summary>
     public ReadOnlySpan<Cell> Line(int row) => row >= 0 ? _rows[row] : _history[_history.Count + row];
+
+    /// <summary>Whether the text of this line goes on in the next one, numbered as <see cref="Line"/>.</summary>
+    public bool IsWrapped(int row) => Line(row) is [.., var last] && (last.Style & Style.Wrapped) != 0;
+
+    private static void Unwrap(Cell[] row) => row[^1].Style &= ~Style.Wrapped;
+
+    /// <summary>For when the line <paramref name="row"/> gets other text: the one before no longer goes on in it.</summary>
+    private void Sever(int row)
+    {
+        if (row > 0) Unwrap(_rows[row - 1]);
+        // The other screen does not follow on the history.
+        else if (_mainRows is null && _history.Count > 0) Unwrap(_history[^1]);
+    }
 
     private static int Side(int size) => Math.Clamp(size, 1, LargestSide);
     private Cell Background => Cell.Empty with { Back = _pen.Back };
@@ -91,6 +109,8 @@ public sealed class Screen
         // Lines go to the history from the top, but only as many as needed to keep the cursor on the screen.
         var gone = Math.Max(0, CursorRow - (rows - 1));
         if (_mainRows is null) for (var i = 0; i < gone; i++) Remember(_rows[i]);
+        // What the last line of the history went on in is cut or widened.
+        if (columns != Columns && _history.Count > 0) Unwrap(_history[^1]);
         Columns = columns;
         _rows = Fit(_rows, gone, rows);
         if (_mainRows is not null) _mainRows = Fit(_mainRows, Math.Max(0, _mainSaved.Row - (rows - 1)), rows);
@@ -112,6 +132,9 @@ public sealed class Screen
             all[i].AsSpan().Fill(Cell.Empty);
             old.AsSpan(0, Math.Min(old.Length, Columns)).CopyTo(all[i]);
             if (Columns < old.Length && old[Columns].Text == Cell.Tail) all[i][Columns - 1] = Cell.Empty;
+            // A line that is cut or widened does not go on in the next one as before, and nor does the new last one.
+            if (old.Length != Columns) { Unwrap(all[i]); if (old.Length < Columns) all[i][old.Length - 1].Style &= ~Style.Wrapped; }
+            if (i + skip == from.Length - 1 || i == rows - 1) Unwrap(all[i]);
         }
         return all;
     }
@@ -119,7 +142,11 @@ public sealed class Screen
     private void Remember(Cell[] row)
     {
         // Removing a thousand at a time keeps a flood of output fast.
-        if (_history.Count >= MostHistory + 1000) _history.RemoveRange(0, 1000);
+        if (_history.Count >= MostHistory + 1000)
+        {
+            _history.RemoveRange(0, 1000);
+            Gone += 1000;
+        }
         _history.Add(row);
     }
 
@@ -134,7 +161,7 @@ public sealed class Screen
         _lastCharacter = character;
         if (_wrapNext || width == 2 && CursorColumn == Columns - 1)
         {
-            if (_wrap) { CursorColumn = 0; LineFeed(); }
+            if (_wrap) Wrap(width);
             else if (width == 2) return;
             _wrapNext = false;
         }
@@ -146,6 +173,18 @@ public sealed class Screen
         if (width == 2) row[CursorColumn + 1] = _pen with { Text = Cell.Tail };
         if (CursorColumn + width >= Columns) { CursorColumn = Columns - 1; _wrapNext = true; }
         else CursorColumn += width;
+    }
+
+    /// <summary>Goes on to the next line because this one is full, and marks that it does.</summary>
+    private void Wrap(int width)
+    {
+        var full = _rows[CursorRow];
+        // A wide character that does not fit leaves a blank behind, which is no space of the text.
+        if (!_wrapNext && width <= Columns && full[^1].Text == ' ') full[^1].Text = Cell.Filler;
+        CursorColumn = 0;
+        LineFeed();
+        // Not below the scrolling part at the bottom of the screen, where the text goes on in the same line.
+        if (width <= Columns && full != _rows[CursorRow]) full[^1].Style |= Style.Wrapped;
     }
 
     /// <summary>Half of a wide character that is about to be overwritten does not stay behind.</summary>
@@ -201,6 +240,9 @@ public sealed class Screen
     {
         for (count = Math.Min(count, _last - from + 1); count > 0; count--)
         {
+            // The line at the bottom is followed by an empty one from now on.
+            Unwrap(_rows[_last]);
+            if (!remember) Sever(from);
             var gone = _rows[from];
             Array.Copy(_rows, from + 1, _rows, from, _last - from);
             if (remember) { Remember(gone); _rows[_last] = BlankRow(); }
@@ -216,6 +258,9 @@ public sealed class Screen
             Array.Copy(_rows, from, _rows, from + 1, _last - from);
             _rows[from] = gone;
             Clear(from, from + 1);
+            Sever(from);
+            // The line that is at the bottom now went on in one that has left.
+            Unwrap(_rows[_last]);
         }
     }
 
@@ -239,6 +284,7 @@ public sealed class Screen
             case ('(', _): _graphicsG0 = final == '0'; break;
             case (')', _): _graphicsG1 = final == '0'; break;
             case ('#', '8'):
+                Sever(0);
                 foreach (var row in _rows) row.AsSpan().Fill(Cell.Empty with { Text = 'E' });
                 (CursorRow, CursorColumn, _wrapNext) = (0, 0, false);
                 break;
@@ -249,6 +295,7 @@ public sealed class Screen
     {
         if (_mainRows is not null) UseOther(false);
         _pen = Cell.Empty;
+        Sever(0);
         Clear(0, Rows);
         (_first, _last, CursorRow, CursorColumn) = (0, Rows - 1, 0, 0);
         (_wrapNext, _origin, _insert, _wrap, CursorVisible) = (false, false, false, true, true);
@@ -320,9 +367,13 @@ public sealed class Screen
             case 'd': MoveTo(first - 1, CursorColumn); break;
             case 'J':
                 if (first is 0) { Erase(row, CursorColumn, Columns); Clear(CursorRow + 1, Rows); }
-                else if (first is 1) { Clear(0, CursorRow); Erase(row, 0, CursorColumn + 1); }
-                else if (first is 2) Clear(0, Rows);
-                else if (first is 3) _history.Clear();
+                else if (first is 1) { Sever(0); Clear(0, CursorRow); Erase(row, 0, CursorColumn + 1); }
+                else if (first is 2) { Sever(0); Clear(0, Rows); }
+                else if (first is 3)
+                {
+                    Gone += _history.Count;
+                    _history.Clear();
+                }
                 _wrapNext = false;
                 break;
             case 'K':
@@ -336,6 +387,7 @@ public sealed class Screen
             case 'P':
                 count = Math.Min(count, Columns - CursorColumn);
                 Clean(row, CursorColumn, CursorColumn + count);
+                Unwrap(row);
                 row.AsSpan(CursorColumn + count).CopyTo(row.AsSpan(CursorColumn));
                 row.AsSpan(Columns - count).Fill(Background);
                 _wrapNext = false;

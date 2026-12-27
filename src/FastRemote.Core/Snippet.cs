@@ -1,0 +1,60 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json.Serialization;
+
+namespace FastRemote.Core;
+
+/// <summary>A command that is kept to be used again in a terminal.</summary>
+public sealed record Snippet
+{
+    public const int LongestName = 100, LongestText = 10_000, Most = 500;
+
+    public required Guid Id { get; init; }
+    /// <summary>One line.</summary>
+    public required string Name { get; init => field = value is null ? null! : Clean.Text(value, LongestName); }
+    /// <summary>What goes to the terminal. It can have several lines, with "\n" between them, and none at its end.</summary>
+    public required string Text { get; init => field = value is null ? null! : Cleaned(value); }
+    /// <summary>For the SSH hosts inside of this group, or for all of them when null.</summary>
+    public Guid? Group { get; init; }
+    /// <summary>Enter follows the text, so that it runs at once.</summary>
+    public bool RunNow { get; init; }
+
+    /// <summary>
+    /// Only line ends and tabs stay of what cannot be seen, so that what the person reads is what is sent. A line end at the
+    /// end would run a command that is meant to wait at the prompt, so it goes.
+    /// </summary>
+    public static string Cleaned(string text)
+    {
+        var result = new StringBuilder();
+        foreach (var rune in text.AsSpan(0, Math.Min(text.Length, LongestText * 4)).ToString().ReplaceLineEndings("\n").EnumerateRunes())
+        {
+            if (rune.Value is not ('\n' or '\t') && Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format) continue;
+            if (result.Length + rune.Utf16SequenceLength > LongestText) break;
+            result.Append(rune.ToString());
+        }
+        var all = result.ToString();
+        var end = all.TrimEnd();
+        return all.AsSpan(end.Length).Contains('\n') ? end : all;
+    }
+}
+
+public sealed partial record Inventory
+{
+    [JsonIgnore]
+    public IReadOnlyList<Snippet> Snippets { get => SavedSnippets ?? []; init => SavedSnippets = value; }
+
+    // Not written while there is none, so that a list without saved commands reads as it did before there were any.
+    [JsonInclude, JsonPropertyName("snippets")]
+    internal IReadOnlyList<Snippet>? SavedSnippets
+    {
+        get;
+        init => field = value is not { Count: > 0 } ? null : value.Count > Snippet.Most ? [.. value.Take(Snippet.Most)] : value;
+    }
+
+    /// <summary>The commands that are offered at this host: those for all, and those for a group that it is inside of.</summary>
+    public IReadOnlyList<Snippet> SnippetsFor(Host host)
+    {
+        var groups = GroupsOf(host).Select(g => g.Id).ToHashSet();
+        return [.. Snippets.Where(s => s.Group is not { } group || groups.Contains(group))];
+    }
+}

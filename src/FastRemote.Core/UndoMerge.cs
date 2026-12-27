@@ -11,7 +11,7 @@ public readonly record struct UndoLoss(int ChangedSince, int GoneSince, int ToTo
 /// <summary>
 /// Three ways: the list before the step, right after it, and now. Only what the step changed and nothing has changed since
 /// goes back; everything else stays as it is now. A property added to a host, a group or a rule group has to be listed
-/// here; a test goes over all of them.
+/// here; a test goes over all of them. A saved command goes back as a whole.
 /// </summary>
 internal sealed class UndoMerge
 {
@@ -31,6 +31,7 @@ internal sealed class UndoMerge
             return h with { Allowed = null };
         });
         var rules = merge.Items(before.SmartGroups, after.SmartGroups, now.SmartGroups, s => s.Id, merge.Rule, s => s);
+        var snippets = merge.Items(before.Snippets, after.Snippets, now.Snippets, s => s.Id, merge.Snippet, s => s);
 
         Guid? Account(Guid id, Guid? account)
         {
@@ -50,9 +51,11 @@ internal sealed class UndoMerge
         groups = [.. groups.Select(g => g with { Account = Account(g.Id, g.Account), Parent = Existing(g.Id, g.Parent) })];
         groups = merge.WithoutCycles(groups, now);
         hosts = [.. hosts.Select(h => h with { Account = Account(h.Id, h.Account), Group = Existing(h.Id, h.Group) })];
+        // One whose group is gone does not run by itself on every host from then on.
+        snippets = [.. snippets.Select(s => s.Group is null || there.Contains(s.Group.Value) ? s : s with { Group = Existing(s.Id, s.Group), RunNow = false })];
 
         loss = merge.Loss;
-        return now with { Hosts = hosts, Groups = groups, SmartGroups = rules, Defaults = merge.Options(before.Defaults, after.Defaults, now.Defaults) };
+        return now with { Hosts = hosts, Groups = groups, SmartGroups = rules, Snippets = snippets, Defaults = merge.Options(before.Defaults, after.Defaults, now.Defaults) };
     }
 
     /// <summary>In the order from before, then what has been made since.</summary>
@@ -134,6 +137,12 @@ internal sealed class UndoMerge
         Group = Pick(before.Group, after.Group, now.Group),
         Favorite = Pick(before.Favorite, after.Favorite, now.Favorite),
     };
+
+    /// <summary>
+    /// As a whole: its text, where it counts and whether it runs at once belong together, and a mix of two of them would be
+    /// a command that nobody has seen.
+    /// </summary>
+    private Snippet Snippet(Snippet before, Snippet after, Snippet now) => Pick(before, after, now);
 
     /// <summary>A group that went back into one now inside it stays where it is now, and failing that goes to the top.</summary>
     private Group[] WithoutCycles(Group[] groups, Inventory now)
