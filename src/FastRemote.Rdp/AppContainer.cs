@@ -27,7 +27,8 @@ public sealed class ContainerException(ContainerFailure failure, int code, strin
 /// The AppContainer of one connection, see docs/design/appcontainer.md: a profile of its own, under a name whose record
 /// (<see cref="Containers"/>) is written before the profile is made and held as long as this object lives. It is disposed
 /// after the process in it has ended and the handles to it are closed, see <see cref="ConnectionProcess.Start"/>; that
-/// deletes the profile and then the record. A profile that cannot be deleted keeps its record, for a later clean-up.
+/// first withdraws what was given to the container from outside, then deletes the profile and then the record. When one
+/// of these cannot be done, the record stays, for a later clean-up (<see cref="CleanUp(Containers, Func{string, bool})"/>).
 /// </summary>
 /// <remarks>The connection flow does not use a container yet: that is step 5 of the design.</remarks>
 public sealed unsafe partial class AppContainer : IDisposable
@@ -40,10 +41,11 @@ public sealed unsafe partial class AppContainer : IDisposable
 
     private readonly ContainerRecord _record;
     private readonly IContainerProfiles _profiles;
+    private readonly Func<string, bool>? _withdraw;
     private bool _over;
 
-    private AppContainer(ContainerRecord record, IContainerProfiles profiles, nint sid, string sidText) =>
-        (_record, _profiles, Sid, SidText) = (record, profiles, sid, sidText);
+    private AppContainer(ContainerRecord record, IContainerProfiles profiles, Func<string, bool>? withdraw, nint sid, string sidText) =>
+        (_record, _profiles, _withdraw, Sid, SidText) = (record, profiles, withdraw, sid, sidText);
 
     public string Name => _record.Name;
     /// <summary>Freed by <see cref="Dispose"/>.</summary>
@@ -52,11 +54,14 @@ public sealed unsafe partial class AppContainer : IDisposable
 
     /// <param name="containers">Where the record goes.</param>
     /// <param name="name">A new name, <see cref="Containers.NewName"/>; in a self-test one of <see cref="Containers.TestName"/>.</param>
+    /// <param name="withdraw">Takes back, by the text of the SID, what was given to the container from outside. False when
+    /// not all of it could be taken back.</param>
     /// <exception cref="ContainerException">No record or no profile. Nothing is left behind that has no record. A profile
     /// that was there already is left as it is, and so is its record, for a later clean-up.</exception>
-    public static AppContainer Create(Containers containers, string name) => Create(containers, name, new WindowsProfiles());
+    public static AppContainer Create(Containers containers, string name, Func<string, bool>? withdraw = null) =>
+        Create(containers, name, new WindowsProfiles(), withdraw);
 
-    internal static AppContainer Create(Containers containers, string name, IContainerProfiles profiles)
+    internal static AppContainer Create(Containers containers, string name, IContainerProfiles profiles, Func<string, bool>? withdraw = null)
     {
         ContainerRecord record;
         try { record = containers.Take(name); }
@@ -70,7 +75,7 @@ public sealed unsafe partial class AppContainer : IDisposable
         try
         {
             sid = profiles.Create(name);
-            var container = new AppContainer(record, profiles, sid, profiles.Text(sid));
+            var container = new AppContainer(record, profiles, withdraw, sid, profiles.Text(sid));
             made = true;
             return container;
         }
@@ -98,7 +103,49 @@ public sealed unsafe partial class AppContainer : IDisposable
         if (_over) return;
         _over = true;
         _profiles.Free(Sid);
-        Delete(_record, _profiles);
+        if (_withdraw is null || Withdrawn(_withdraw, SidText)) Delete(_record, _profiles);
+        else
+        {
+            // The profile goes; the record stays, so that the rest is tried again.
+            _profiles.Delete(_record.Name);
+            _record.Dispose();
+        }
+    }
+
+    private static bool Withdrawn(Func<string, bool> withdraw, string sid)
+    {
+        try { return withdraw(sid); }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return false; }
+    }
+
+    /// <summary>
+    /// Cleans away the containers that have no owner: for each record without one, what was given to the container is
+    /// withdrawn, its profile deleted and then the record removed. When one of these cannot be done, the record stays.
+    /// </summary>
+    /// <returns>How many are gone.</returns>
+    public static int CleanUp(Containers containers, Func<string, bool> withdraw) => CleanUp(containers, withdraw, new WindowsProfiles());
+
+    internal static int CleanUp(Containers containers, Func<string, bool> withdraw, IContainerProfiles profiles)
+    {
+        var gone = 0;
+        foreach (var record in containers.Ownerless())
+        {
+            using (record)
+            {
+                try
+                {
+                    var sid = profiles.Derive(record.Name);
+                    string text;
+                    try { text = profiles.Text(sid); }
+                    finally { profiles.Free(sid); }
+                    var withdrawn = Withdrawn(withdraw, text);
+                    if (profiles.Delete(record.Name) && withdrawn && record.Remove()) gone++;
+                }
+                // One that cannot be cleaned away does not keep the others.
+                catch (Exception problem) when (problem is not OutOfMemoryException) { }
+            }
+        }
+        return gone;
     }
 
     /// <summary>For a process that did not end: the profile and the record stay, for a later clean-up.</summary>
@@ -184,6 +231,13 @@ public sealed unsafe partial class AppContainer : IDisposable
             return result == 0 ? sid : throw new ContainerException(ContainerFailure.Profile, result, "設定檔");
         }
 
+        public nint Derive(string name)
+        {
+            nint sid = 0;
+            var result = DeriveAppContainerSidFromAppContainerName(name, &sid);
+            return result == 0 ? sid : throw new ContainerException(ContainerFailure.Profile, result, "識別");
+        }
+
         public string Text(nint sid) => SidString(sid);
         public bool Delete(string name) => DeleteAppContainerProfile(name) == 0;
         public void Free(nint sid) => FreeSid(sid);
@@ -192,6 +246,7 @@ public sealed unsafe partial class AppContainer : IDisposable
     [LibraryImport("userenv", StringMarshalling = StringMarshalling.Utf16)]
     private static partial int CreateAppContainerProfile(string name, string displayName, string description, nint capabilities, uint count, nint* sid);
     [LibraryImport("userenv", StringMarshalling = StringMarshalling.Utf16)] private static partial int DeleteAppContainerProfile(string name);
+    [LibraryImport("userenv", StringMarshalling = StringMarshalling.Utf16)] private static partial int DeriveAppContainerSidFromAppContainerName(string name, nint* sid);
     [LibraryImport("advapi32")] private static partial nint FreeSid(nint sid);
     [LibraryImport("advapi32", SetLastError = true)] private static partial int OpenProcessToken(nint process, uint access, nint* token);
     [LibraryImport("advapi32", SetLastError = true)] private static partial int GetTokenInformation(nint token, int kind, void* data, uint size, uint* needed);
@@ -205,6 +260,8 @@ internal interface IContainerProfiles
 {
     /// <summary>Makes the profile and gives its SID, which <see cref="Free"/> frees.</summary>
     nint Create(string name);
+    /// <summary>The SID of the container of this name, whether it has a profile or not. <see cref="Free"/> frees it.</summary>
+    nint Derive(string name);
     string Text(nint sid);
     /// <summary>Whether the profile is gone, also when there was none.</summary>
     bool Delete(string name);
