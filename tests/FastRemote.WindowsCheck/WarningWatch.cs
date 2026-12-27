@@ -89,7 +89,8 @@ internal sealed partial class WarningWatch
         IsComplete = _problem is null && _looks > 0;
         var seen = _titles.Count == 0 ? "no dialog" : $"A DIALOG with the title \"{string.Join("\", \"", _titles)}\"";
         return (IsComplete && SawNoDialog,
-            $"the connection process {Process}, seen from outside in {_looks} look(s): {seen}{(_problem is null ? "" : $"; the watch stopped: {_problem.Message}")}");
+            $"the connection process {Process}, seen from outside in {_looks} look(s): {seen}{(_problem is null ? "" : $"; the watch stopped: {_problem.Message}")}" +
+            (_looks == 0 && _problem is null ? "; there was no look at the living process, so this says nothing" : ""));
     }
 
     [LibraryImport("kernel32", SetLastError = true)] private static partial nint OpenProcess(uint access, int inherit, int process);

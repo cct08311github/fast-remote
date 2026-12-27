@@ -106,7 +106,7 @@ internal static class SilentHosts
                         var took = clock.ElapsedMilliseconds - started[i];
                         fact($"silent host {i}: ended with \"{part[2]}\" after {took} ms, {(closed[i] == 0 ? "no dialog appeared" : $"after {closed[i]} dialog(s) were closed")}");
                         // Without a dialog only the time limit can end it. After a "no", any clear end will do.
-                        if (closed[i] == 0 ? part[2] != ConnectLimit.Title : part[2] is "停止運作" or "行為異常" or "已連線")
+                        if (closed[i] == 0 ? part[2] != ConnectLimit.Title : BadEnd.Is(part[2]) || part[2] == "已連線")
                             wrong.Add($"host {i} ended with \"{part[2]}\"");
                         if (took > ConnectLimit.Milliseconds + Margin) wrong.Add($"host {i} took {took} ms");
                     }

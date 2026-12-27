@@ -331,7 +331,7 @@ internal static partial class FrameLiveTest
             else
             {
                 remote.Send(new FastRemote.Rdp.SessionCommand("bar-window") { X = bar.Left + 4, Y = bar.Top, Width = 160, Height = screen + 100 });
-                var isEnded = await Until(5, () => remote.State == TabState.Ended && remote.CardText.Contains(RdpTab.NoRoomTitle, StringComparison.Ordinal));
+                var isEnded = await Until(5, () => remote.State == TabState.Ended && remote.Detail == BadEnd.NoRoom && remote.CardText.Contains(RdpTab.NoRoomTitle, StringComparison.Ordinal));
                 Require(isEnded, $"not so: {step} ({remote.State}, \"{remote.CardText.ReplaceLineEndings(" | ")}\")");
                 if (isEnded) Ran(step);
             }

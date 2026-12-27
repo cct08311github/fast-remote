@@ -112,7 +112,8 @@ public sealed class BarGuard<T> where T : notnull
 
     /// <summary>
     /// For so long within <see cref="Long"/>, in milliseconds, the windows of a connection are left on a bar because a button
-    /// is held. Longer than a drag usually takes.
+    /// is held. Longer than a drag usually takes. The limit is deliberate: a looser one would let a connection process cover the
+    /// bar for longer. Once it is used up, dragging back again and again ends the connection by the number of times.
     /// </summary>
     public const int MostHeld = 5000;
 

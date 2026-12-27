@@ -313,7 +313,7 @@ internal static class LowSignInTest
         await Task.Delay(1000);
         await Stage($"kill {remote.ProcessId}");
         await Until(20, () => remote.State == TabState.Ended);
-        Result("crash", remote.State == TabState.Ended && remote.Detail == "停止運作" && remote.CardText.StartsWith("這條連線停止運作", StringComparison.Ordinal),
+        Result("crash", remote.State == TabState.Ended && remote.Detail == BadEnd.Stopped && remote.CardText.StartsWith("這條連線停止運作", StringComparison.Ordinal),
             $"the tab is {remote.State}: \"{remote.Detail}\", its card: {remote.CardText}");
         window.Find();
         Result("crash", await Until(3, () => window.SearchBox is { IsVisible: true, IsActive: true }), "and the main window still opens its search");

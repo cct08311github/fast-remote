@@ -1161,7 +1161,7 @@ internal static partial class LiveTest
                     nint prompt = 0;
                     await Until(40, () => (prompt = Native.PromptOf(process)) != 0 || tab.State != TabState.Connecting, "", required: false);
                     Console.WriteLine($"fact {about}: with its certificate written down the control {(prompt != 0 ? $"STILL warns, \"{Native.TextOf(prompt)}\"" : "shows no warning of its own")}, the connection is {tab.State}, \"{tab.CardText.ReplaceLineEndings(" | ")}\"");
-                    Require(tab.Detail is not ("停止運作" or "行為異常"), $"After the {about} the connection did not end well.");
+                    Require(!BadEnd.Is(tab.Detail), $"After the {about} the connection did not end well.");
                     // At low the connection is in a container, and the control reads the record that was written for it.
                     if (level == "low")
                     {
@@ -1369,7 +1369,7 @@ internal static partial class LiveTest
             await Task.Delay(1000);
             var isAsking = Native.PromptOf(tab.ProcessId) != 0;
             Console.WriteLine($"fact {about}: after the button the connection is {tab.State}, {(connected ? "it was signed in" : "never signed in")}, {(isAsking ? "a window is still there" : "no window")}, card \"{tab.CardText.ReplaceLineEndings(" | ")}\", front {Native.ClassOf(Native.GetForegroundWindow())} of {Native.ProcessNumber(Native.GetForegroundWindow())}");
-            Require(!isAsking && tab.Detail is not ("停止運作" or "行為異常"), $"The {about} did not end well.");
+            Require(!isAsking && !BadEnd.Is(tab.Detail), $"The {about} did not end well.");
             // The rule by which the low sign-in judges that there was no warning has to take this one for a warning.
             Require(LowSignInTest.Dialogs(heard, Environment.TickCount64).IsWarned, $"The rule for a warning of the control does not take the {about} for one.");
             if (accepts && level == "medium")

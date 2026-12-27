@@ -346,24 +346,30 @@ internal sealed partial class RdpTab : Tab
                 break;
             case RdpProcess.Misbehaved:
                 EndProcess();
-                _trial!.End = "行為異常";
+                var end = report.Text switch
+                {
+                    RdpProcess.NoRoom => BadEnd.NoRoom,
+                    RdpProcess.Unseen => BadEnd.Unseen,
+                    _ => BadEnd.Misbehaved,
+                };
+                _trial!.End = end;
                 if (report.Text == RdpProcess.Grabbing)
                     ShowCard(GrabbingTitle, "您沒有點它，鍵盤卻一再或一直在它那裡，也可能是它停止回應、沒有把鍵盤交還。其他連線不受影響。重新連線之前，請確認連到的主機是正確的。", Again());
                 else if (report.Text == RdpProcess.Covering)
-                    ShowCard(CoveringTitle, "它的視窗一再蓋住顯示主機名稱與環境的那一列。其他連線不受影響。重新連線之前，請確認連到的主機是正確的。", Again());
+                    ShowCard(CoveringTitle, "它的視窗一再蓋住顯示主機名稱與環境的那一列。其他連線不受影響。如果您剛才一直把它的視窗拖到那一列上，可以直接重新連線；如果沒有，請先確認連到的主機是正確的。", Again());
                 else if (report.Text == RdpProcess.Unseen)
-                    ShowCard(UnseenTitle, "FastRemote 沒辦法確認顯示主機名稱與環境的那一列看得到，已先結束這條連線。其他連線不受影響，可以重新連線。", Again());
+                    ShowCard(UnseenTitle, "FastRemote 沒辦法確認顯示主機名稱與環境的那一列看得到，已先結束這條連線。其他開著視窗的連線可能也會一起結束。可以重新連線。", Again());
                 else if (report.Text == RdpProcess.NoRoom)
                     ShowCard(NoRoomTitle, "這條連線開了一個視窗（例如登入或憑證警告），畫面上沒有地方放得下它，又不蓋住顯示主機名稱與環境的那一列，所以已先結束這條連線。其他連線不受影響。可以改用全螢幕、較大的螢幕或較小的顯示比例，再重新連線。", Again());
                 else ShowCard("這條連線的行為不正常", "連線程序送出了不合規定或過多的訊息，FastRemote 已把它結束。其他連線不受影響。如果一再發生，請確認連到的主機是正確的。", Again());
-                Set(TabState.Ended, "行為異常");
+                Set(TabState.Ended, end);
                 break;
             case "ended":
                 EndProcess();
                 _trial!.End = "程序中止";
                 var number = report.Text is { } hex ? $"\n（結束代碼 {hex}）" : "";
                 ShowCard("這條連線停止運作", "其他連線不受影響。遠端主機上的工作通常還在，重新連線就會看到。" + number, Again());
-                Set(TabState.Ended, "停止運作");
+                Set(TabState.Ended, BadEnd.Stopped);
                 break;
         }
     }
