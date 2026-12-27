@@ -1,6 +1,6 @@
 # FastRemote 交接
 
-**接力棒：** 可接手（2026-12-27 14:56 台灣時間，Claude 用量到上限；16:00 後若仍是「可接手」，Claude 會接回）。工作分支：claude/project-thread-42tvvt。做到哪裡、下一步是什麼，看 [`docs/handover/README.md`](handover/README.md)。
+**接力棒：** 進行中：Claude（1.0：Windows 檢查的兩項測試、每條連線一個 AppContainer）。2026-12-27 16:02（台灣時間）起。工作分支：claude/project-thread-42tvvt。做到哪裡、下一步是什麼，看 [`docs/handover/README.md`](handover/README.md)。
 
 最後更新：2026-12-27，Claude。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
