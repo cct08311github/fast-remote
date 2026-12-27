@@ -28,7 +28,7 @@ internal sealed partial class RdpProcess : IDisposable
     private bool _moved, _isEnded;
 
     /// <summary>Lets the self-test make a connection hang or crash.</summary>
-    public static bool ForTests { get; set; }
+    public static bool ForTests { get => field && Program.IsSelfTest; set; }
 
     /// <summary>For the self-test: what a new connection is told before it connects.</summary>
     public static SessionCommand? AlsoSend { get; set; }
@@ -37,7 +37,7 @@ internal sealed partial class RdpProcess : IDisposable
     /// Set only by the self-tests that sign in to the computer they run on, with their made-up list: Windows does not let a
     /// process of low integrity do that. Nothing that works with the person's list sets it.
     /// </summary>
-    public static bool SignsInHere { get; set; }
+    public static bool SignsInHere { get => field && Program.IsSelfTest; set; }
 
     /// <summary>How many questions in a row had no answer. Written by the watchdog and the reader.</summary>
     public int Unanswered;
