@@ -35,6 +35,25 @@ internal static class LowSignInVerdict
     // "[time] [process:thread]" at the start of a line of the server.
     private static readonly Regex Header = new(@"^\[[^\]]*\] \[([0-9a-fA-F]+:[0-9a-fA-F]+)\]");
 
+    // A line of the protocol, with the thread that wrote it. Each connection has a thread of its own; the one that listens
+    // writes as com.freerdp.core.listener, and names a client only when that is of the server's own computer.
+    private static readonly Regex ProtocolLine = new(@"^\[[^\]]*\] \[([0-9a-fA-F]+:[0-9a-fA-F]+)\] \[[A-Z]+\]\[com\.freerdp\.core(\.(peer|transport|nego|rdp))?\]");
+
+    /// <summary>
+    /// How many connections have their first whole line of the protocol after this place in the server's log. One that is
+    /// open writes none until it has signed in or has failed.
+    /// </summary>
+    /// <param name="serverLog">The whole log.</param>
+    /// <param name="from">Its length at the moment that the count begins.</param>
+    public static int NewConnections(string serverLog, int from)
+    {
+        return Threads(serverLog).Except(Threads(serverLog[..Math.Min(from, serverLog.Length)])).Count();
+
+        // What follows the last end of a line is not written out yet.
+        static IEnumerable<string> Threads(string log) =>
+            log.Split('\n')[..^1].Select(line => ProtocolLine.Match(line)).Where(m => m.Success).Select(m => m.Groups[1].Value);
+    }
+
     /// <param name="serverLog">What the server has written since the program was started.</param>
     /// <param name="selected">The server selected CredSSP for the relay's negotiation.</param>
     public static bool IsRequestInsideTls(string serverLog, bool selected)
@@ -174,6 +193,22 @@ internal static class LowSignInVerdict
             "[TRACE][com.freerdp.core] - 0123456789abcdef0123456789abcdef", "0000 01 02 03",
         ];
         if (!Shown(string.Join('\n', [.. kept, .. left]), "made-up-secret-value").Skip(1).SequenceEqual(kept)) wrong.Add("what is shown of the server's log");
+        const string listens = "[1] [5:01] [INFO][com.freerdp.core.listener] - [freerdp_peer_set_local_and_hostname]: Accepting client from localhost\n";
+        const string one = "[1] [5:02] [ERROR][com.freerdp.core.transport] - [transport_read_layer]: BIO_read retries exceeded\n";
+        const string same = "[1] [5:02] [ERROR][com.freerdp.core.peer] - [transport_read_layer]: ERRCONNECT_CONNECT_TRANSPORT_FAILED\n";
+        const string two = "[1] [5:03] [TRACE][com.freerdp.core] - [gcc_read_client_data_blocks]: Processing block CS_CORE [0xc001]\n";
+        const string others = "[1] [5:04] [ERROR][com.freerdp.channels.audin.server] - failed\n[1] [5:05] [INFO][com.freerdp.client.shadow] - activated\nnot a line of the server\n";
+        (string Name, string Log, int From, int Expected)[] counted =
+        [
+            ("the line of the listener", listens, 0, 0),
+            ("one connection with several lines", one + same, 0, 1),
+            ("two connections", listens + one + two + same, 0, 2),
+            ("lines that are not of the protocol", others, 0, 0),
+            ("a last line that is not written out", one + two.TrimEnd('\n'), 0, 1),
+            ("one that was there before", one + same, one.Length, 0),
+            ("one that came after", one + two, one.Length, 1),
+        ];
+        wrong.AddRange(counted.Where(c => NewConnections(c.Log, c.From) != c.Expected).Select(c => c.Name));
         return wrong;
     }
 }

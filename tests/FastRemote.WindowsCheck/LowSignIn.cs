@@ -309,9 +309,6 @@ internal static unsafe partial class LowSignIn
         }
     }
 
-    // One line of the server for each connection that it takes.
-    private const string Accepted = "[freerdp_peer_set_local_and_hostname]: Accepting client from";
-
     // Noted only for a password that does not fit.
     private const string WrongSecret = "Message Integrity Check (MIC) verification failed!";
 
@@ -326,10 +323,10 @@ internal static unsafe partial class LowSignIn
     /// process is made yet, and the server has seen no sign-in.
     /// </summary>
     /// <param name="relayed">The connections at the relay, or null without a relay.</param>
-    /// <param name="accepted">The connections that the server says it has accepted, or null where the relay counts them.</param>
+    /// <param name="accepted">The connections in the server's log, or null where the relay counts them.</param>
     private static void NothingSentYet(int? relayed, int? accepted, bool sawContainer, int activations, int wrongSecrets, Action<string> fail)
     {
-        var facts = $"at the question: {(relayed is { } count ? $"{count} connection(s) at the relay, " : "")}{(accepted is { } at ? $"{at} connection(s) accepted by the server, " : "")}{(sawContainer ? "A" : "no")} container made, "
+        var facts = $"at the question: {(relayed is { } count ? $"{count} connection(s) at the relay, " : "")}{(accepted is { } at ? at == 0 ? "NO connection at all can be counted in the server's log, " : $"{at} connection(s) in the server's log, " : "")}{(sawContainer ? "A" : "no")} container made, "
             + $"{activations} new activation(s) and {wrongSecrets} password(s) that do not fit at the server";
         // Exactly the one of the look at the certificate: with none seen, the lines of the server would say nothing.
         if (relayed is null or 1 && accepted is null or 1 && !sawContainer && activations == 0 && wrongSecrets == 0) Console.WriteLine($"  = {facts}");
