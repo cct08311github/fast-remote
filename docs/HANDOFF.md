@@ -1,29 +1,29 @@
 # FastRemote 交接
 
-**接力棒：** 進行中（Claude，2026-12-28 04:35 台灣時間）。分支 `claude/project-thread-w9s62v`，從工作分支 `claude/project-thread-42tvvt` 的 `453b27e` 開始，做 plan.md 的第 2 步（SSH 與檔案傳輸）。
+**接力棒：** 可接手（Claude，2026-12-28 台灣時間交棒）。分支 `claude/project-thread-w9s62v`，從工作分支 `claude/project-thread-42tvvt` 的 `453b27e` 開始，還沒合回。plan.md 的第 2 步只剩分割畫面。
 
-步驟見 [relay.md](relay.md)，歷程、決定與各項細節見 [handover/README.md](handover/README.md)。
+步驟見 [relay.md](relay.md)，歷程、決定與各項細節見 [handover/README.md](handover/README.md)，SSH 見 [handover/ssh.md](handover/ssh.md)。
 
 ## 現況
 
 - 0.1.2 已交付（`5b354be`）。0.1.1 有安全問題，請改用 0.1.2。
 - **1.0 還不能交付。** 鍵盤保護、憑證先核對、清單新格式、連線設定、一次加入多台、整理主機、全螢幕與獨立視窗、每條連線一個 AppContainer 都已接上。
+- SSH 階段做完終端機補齊、雙欄檔案傳輸、批次指令；`631da48` 的 `build`、`ime`、`ssh`、`low-sign-in` 都通過。
 - 連線隔離階段完成：
   - 單元測試 1079 項；`build`、`ime`、`ssh` 與 `low-sign-in` 在 `25577a7` 通過（run 52143950443、52147221261），之後的小修由合回工作分支的 PR 記錄檢查結果。
-  - 元件在容器裡讀得到憑證紀錄：真正登入成功時證實。產品自己的容器連非本機位址也登入成功。兩者都是改了 `PutNegotiateSecurity` 的版本；原版因測試伺服器的限制無法登入。
-  - 容器裡憑證警告按「Yes」後不關：元件正常，第一次點擊偶爾沒有生效。推測是鍵盤保護在按住滑鼠時移動了焦點；改成放開後才移動，之後三次檢查都一次就關，但原因沒有直接證實。
-  - 連線的視窗蓋住識別列、分頁列或狀態列時會被移開，一再蓋住就中止。放不下就結束那條連線並說明；列的位置連續 1 秒讀不到，也會結束有視窗的連線。放不下的情況已在 Windows 驗證；讀不到的情況只有計時的單元測試。
+  - 證據與說明見 [handover/isolation.md](handover/isolation.md)。
 - 合回工作分支的 PR 要先有 ai-review 的審查收據；收據跟著提交走，送審後不再加提交。
 
 | 審查 | 範圍 |
 |---|---|
 | Fable | 到 `c42e94f`（差異；`1dbc19f` 只改檢查的連線計數，由主代理讀過），紀錄見 [reviews/fable-0.1.md](reviews/fable-0.1.md) |
 | ai-review | 連線隔離這一段（`b42c49f` 之後）：結果看合回工作分支的 PR |
+| ai-review | SSH 階段（`453b27e` 之後）：待審查，分割畫面做完後整批送 |
 | ai-review 全版審查 | 待審查；出版前要通過 |
 
 ## 下一步
 
-1. SSH 與 SFTP、批次指令、VNC、總覽、外觀，見 [plan.md](plan.md)。
+1. 分割畫面，接著整批送 ai-review 並合回工作分支；之後是 VNC、總覽、外觀，見 [plan.md](plan.md)。
 2. 併入錯誤日誌（PR 31），等 `fast-common` 最終提交審過。
 3. 出版前：原版登入一台真實 Windows 主機的證據；全版 ai-review 通過；移除 `--selftest` 與 `--for-tests`；完成不公開的安全待辦（使用者的專案檔案裡）；連線時間上限的有無容器對照。
 
