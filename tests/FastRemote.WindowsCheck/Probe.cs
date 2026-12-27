@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using FastRemote.Core;
 using FastRemote.Rdp;
@@ -71,7 +72,16 @@ internal static unsafe partial class Probe
             Require(!LabelRule.Protects(before, false, true), "The main program is protected before it runs, so a refusal would not be its own doing.");
             main.Run();
             Require(Labels.ProtectFolder(folder), "The folder cannot be protected.");
-            var store = new Store(folder, new WindowsProtection());
+            // A new folder never has hosts.json, so first a list of format 1 as 0.1.2 wrote it: the JSON, signed with the key
+            // of the folder. The store upgrades it, and the old file stays for the old program.
+            var protection = new WindowsProtection();
+            var key = RandomNumberGenerator.GetBytes(32);
+            File.WriteAllBytes(Path.Combine(folder, "file.key"), protection.Protect(key, "FastRemote file key"));
+            var body = """{"hosts":[{"id":"00000000-0000-0000-0000-000000000001","name":"old","address":"192.0.2.1","note":""}],"groups":[],"accounts":[],"servers":[]}"""u8.ToArray();
+            var old = Path.Combine(folder, "hosts.json");
+            File.WriteAllBytes(old, [.. "FastRemote 1 "u8, .. Encoding.ASCII.GetBytes(Convert.ToHexString(HMACSHA256.HashData(key, body))), (byte)'\n', .. body]);
+            var original = File.ReadAllBytes(old);
+            var store = new Store(folder, protection);
             void Save(string name)
             {
                 store.Save(new Inventory { Hosts = [new Host { Id = Guid.NewGuid(), Name = name, Address = "192.0.2.1" }] });
@@ -80,7 +90,8 @@ internal static unsafe partial class Probe
                 Require(bare.Length == 0, $"Without a label after a save: {string.Join(", ", bare)}.");
                 Require(Labels.ProtectFolder(folder), "The files cannot be protected.");
             }
-            store.Load();
+            var (read, trust) = store.Load();
+            Require(trust == Trust.Intact && read.Hosts is [{ Name: "old" }], "The list of format 1 is not read.");
             Save("first");
             Save("second");
             // As after a power cut: the list is broken, the backup is used, and the next save keeps the broken one aside.
@@ -119,6 +130,7 @@ internal static unsafe partial class Probe
                 foreach (var one in wrong) fact($"  {one}");
                 Require(answers.Length == targets.Length && wrong.Length == 0, $"At {level} not everything was {expected}.");
             }
+            Require(File.ReadAllBytes(old).AsSpan().SequenceEqual(original), "The list of format 1 that is kept has changed.");
         }
         finally
         {
