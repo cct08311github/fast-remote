@@ -1,6 +1,6 @@
 # FastRemote 交接
 
-**接力棒：** 分支 `claude/project-thread-fjibj4` 的 PR 合回工作分支 `claude/project-thread-42tvvt` 之前，是「進行中」（Claude，2026-12-27，ai-review 與合併）；合併後就是「可接手」，下一棒從工作分支接著做。
+**接力棒：** 進行中（Claude，2026-12-28 04:35 台灣時間）。分支 `claude/project-thread-w9s62v`，從工作分支 `claude/project-thread-42tvvt` 的 `453b27e` 開始，做 plan.md 的第 2 步（SSH 與檔案傳輸）。
 
 步驟見 [relay.md](relay.md)，歷程、決定與各項細節見 [handover/README.md](handover/README.md)。
 
