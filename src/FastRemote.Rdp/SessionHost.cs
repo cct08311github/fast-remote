@@ -466,9 +466,10 @@ public static unsafe class SessionHost
     /// <summary>The few shortcuts that stay with this program while the remote screen has the keyboard.</summary>
     private static bool IsReserved(int key)
     {
-        const int control = 0x11, shift = 0x10, alt = 0x12, k = 0x4B, tab = 0x09;
+        // Break is what the Pause key sends while Ctrl is down: with Alt it is Remote Desktop's own key for full screen.
+        const int control = 0x11, shift = 0x10, alt = 0x12, k = 0x4B, tab = 0x09, broken = 0x03;
         static bool down(int which) => Win32.GetKeyState(which) < 0;
-        return down(control) && !down(alt) && (key == k && down(shift) || key == tab);
+        return down(control) && (down(alt) ? key == broken : key == k && down(shift) || key == tab);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]

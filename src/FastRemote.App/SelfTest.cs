@@ -77,6 +77,23 @@ internal static class SelfTest
         Directory.Delete(files, true);
     }
 
+    /// <summary>F11 in a terminal, the bar over the picture, and the way back.</summary>
+    private static async Task FullScreens(MainWindow window, SshTab tab, Action<bool, string> require, Action<Window, string> save, Func<int, Task> settle)
+    {
+        void F11() => tab.View.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.F11 });
+        var (before, size) = (window.WindowState, tab.Content.Bounds.Size);
+        F11();
+        await settle(1500);
+        save(window, "full-screen");
+        require(window.FullScreen == FullScreenMode.OneMonitor && window.WindowState == WindowState.FullScreen, "F11 did not make the window full screen.");
+        require(tab.Content.Bounds.Width > size.Width && tab.Content.Bounds.Width >= window.Bounds.Width - 1, "The picture does not take the whole width in full screen.");
+        require(tab.Content.TranslatePoint(default, window) is { Y: >= FullScreenRule.BarHeight }, "The bar of full screen is not above the picture.");
+        F11();
+        await settle(1500);
+        require(window.FullScreen == FullScreenMode.Off && window.WindowState == before, "F11 did not give the window back.");
+        require(Math.Abs(tab.Content.Bounds.Width - size.Width) < 2 && Math.Abs(tab.Content.Bounds.Height - size.Height) < 2, "The picture does not have its size again after full screen.");
+    }
+
     /// <summary>For made-up lists only.</summary>
     private sealed class PlainProtection : IProtection
     {
@@ -650,6 +667,7 @@ internal static class SelfTest
                 Require(longest < 400, $"The window waits {longest:0} ms while a server floods it with {name}.");
             }
             tab.Pretend("\ec$ ");
+            await FullScreens(window, tab, Require, Save, Settle);
 
             window.Find("資料");
             await Settle(400);

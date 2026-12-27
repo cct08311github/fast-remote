@@ -11,7 +11,7 @@ using FastRemote.Core;
 
 namespace FastRemote.App;
 
-internal sealed class MainWindow : Window
+internal sealed partial class MainWindow : Window
 {
     private readonly StackPanel _heads = new() { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Bottom };
     private readonly Panel _contents = new() { Background = Look.Panel };
@@ -20,6 +20,11 @@ internal sealed class MainWindow : Window
     private readonly Border _banner = new() { Background = Look.DangerPaper, Padding = new Thickness(14, 8), IsVisible = false };
     private readonly Control _empty;
     private readonly Sidebar _sidebar;
+    private const int SidebarWidth = 252;
+    private readonly Grid _grid;
+    private readonly DockPanel _top;
+    private readonly Border _foot;
+    private readonly Button _enter;
     private readonly SearchWindow _search;
     private readonly List<Tab> _tabs = [];
     private bool _closing, _frameClicked, _picking;
@@ -53,16 +58,22 @@ internal sealed class MainWindow : Window
         (_empty.HorizontalAlignment, _empty.VerticalAlignment) = (HorizontalAlignment.Center, VerticalAlignment.Center);
         _contents.Children.Add(_empty);
 
-        var top = new ScrollViewer { Content = _heads, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Height = 40, Margin = new Thickness(8, 0) };
-        var foot = new Border { Background = Look.Panel, BorderBrush = Look.Line, BorderThickness = new Thickness(0, 1, 0, 0), Height = 27, Padding = new Thickness(14, 0), Child = new DockPanel { Children = { _sharing, _status } } };
+        var heads = new ScrollViewer { Content = _heads, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Height = 40 };
+        _enter = Look.Button("全螢幕", ToggleFullScreen, "quiet");
+        (_enter.Height, _enter.Focusable, _enter.IsVisible, _enter.VerticalAlignment) = (26, false, false, VerticalAlignment.Center);
+        ToolTip.SetTip(_enter, "目前分頁全螢幕（F11）");
+        var top = _top = new DockPanel { Margin = new Thickness(8, 0), Children = { _enter, heads } };
+        DockPanel.SetDock(_enter, Dock.Right);
+        var foot = _foot = new Border { Background = Look.Panel, BorderBrush = Look.Line, BorderThickness = new Thickness(0, 1, 0, 0), Height = 27, Padding = new Thickness(14, 0), Child = new DockPanel { Children = { _sharing, _status } } };
         DockPanel.SetDock(_sharing, Dock.Right);
-        var middle = new DockPanel { Children = { _banner, _contents } };
+        var middle = new DockPanel { Children = { _bar, _banner, _contents } };
+        DockPanel.SetDock(_bar, Dock.Top);
         DockPanel.SetDock(_banner, Dock.Top);
         Place(top, 0, 1);
         Place(_sidebar, 0, 0, rows: 2);
         Place(middle, 1, 1);
         Place(foot, 2, 0, columns: 2);
-        Content = new Grid { ColumnDefinitions = [new ColumnDefinition(252, GridUnitType.Pixel), new ColumnDefinition(1, GridUnitType.Star)], RowDefinitions = [new RowDefinition(GridLength.Auto), new RowDefinition(1, GridUnitType.Star), new RowDefinition(GridLength.Auto)], Children = { top, _sidebar, middle, foot } };
+        Content = _grid = new Grid { ColumnDefinitions = [new ColumnDefinition(SidebarWidth, GridUnitType.Pixel), new ColumnDefinition(1, GridUnitType.Star)], RowDefinitions = [new RowDefinition(GridLength.Auto), new RowDefinition(1, GridUnitType.Star), new RowDefinition(GridLength.Auto)], Children = { top, _sidebar, middle, foot } };
 
         _cleaning.Tick += (_, _) => Book.Clean();
         book.Cleaned += () =>
@@ -83,6 +94,7 @@ internal sealed class MainWindow : Window
         };
         ShowBanner();
         ShowStatus();
+        WatchFullScreen();
         AddHandler(KeyDownEvent, Keys, RoutingStrategies.Tunnel);
         AddHandler(KeyDownEvent, (_, _) => _justOpened = null, RoutingStrategies.Tunnel, handledEventsToo: true);
         Deactivated += (_, _) => _justOpened = null;
@@ -261,6 +273,10 @@ internal sealed class MainWindow : Window
     private void ShowTabs()
     {
         _empty.IsVisible = Current is null;
+        _enter.IsVisible = Current is not null;
+        // The last tab went: nothing is left to be full screen.
+        if (Current is null) Show(FullScreenMode.Off);
+        ShowBar();
         _heads.Children.Clear();
         foreach (var tab in _tabs) _heads.Children.Add(Head(tab));
         ShowStatus();
@@ -286,11 +302,19 @@ internal sealed class MainWindow : Window
         // A question waits until the person comes here.
         if (tab.IsWaitingForAnswer) ((StackPanel)head.Child).Children.Insert(2, Look.Text("需要回答", Look.Danger, 11, FontWeight.SemiBold));
         ToolTip.SetTip(head, $"{Book.Now.PathOf(tab.Host)}\n{tab.Host.Address}　{tab.Detail}".Trim());
+        var full = new MenuItem { Header = "全螢幕（F11）" };
+        full.Click += (_, _) =>
+        {
+            Select(tab);
+            ToggleFullScreen();
+        };
+        var menu = new MenuFlyout { Items = { full } };
+        head.ContextFlyout = menu;
         if (OperatingSystem.IsWindows() && tab is RdpTab { State: TabState.Connected } remote)
         {
             var send = new MenuItem { Header = "送出 Ctrl+Alt+Del（鍵盤可按 Ctrl+Alt+End）", IsEnabled = current };
             send.Click += (_, _) => { if (OperatingSystem.IsWindows()) remote.SendCtrlAltDel(); };
-            head.ContextFlyout = new MenuFlyout { Items = { send } };
+            menu.Items.Add(send);
         }
         head.PointerPressed += (_, e) =>
         {
@@ -349,8 +373,9 @@ internal sealed class MainWindow : Window
     /// <summary>A shortcut that somebody pressed in a remote desktop.</summary>
     public void Shortcut(int key, bool shift)
     {
-        const int tab = 0x09, k = 0x4B;
-        if (key == k) Find();
+        const int tab = 0x09, k = 0x4B, cancel = 0x03;
+        if (key == cancel) ToggleFullScreen();
+        else if (key == k) Find();
         else if (key == tab) Next(shift ? -1 : 1);
     }
 
@@ -362,6 +387,15 @@ internal sealed class MainWindow : Window
     private void Keys(object? sender, KeyEventArgs e)
     {
         var (control, shift) = (e.KeyModifiers.HasFlag(KeyModifiers.Control), e.KeyModifiers.HasFlag(KeyModifiers.Shift));
+        // Also out of a terminal, as F11 is in a terminal of Windows. Ctrl+Alt+Break is what Remote Desktop itself uses.
+        if (e.Key == Key.F11 && e.KeyModifiers == KeyModifiers.None
+            || e.Key is Key.Pause or Key.Cancel && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Alt))
+        {
+            e.Handled = true;
+            if (OperatingSystem.IsWindows() && e.Key != Key.F11) Keyboard.ShortcutUsed(0x03);
+            ToggleFullScreen();
+            return;
+        }
         if (!control || e.KeyModifiers.HasFlag(KeyModifiers.Alt)) return;
         e.Handled = true;
         switch (e.Key)
@@ -413,7 +447,7 @@ internal sealed class MainWindow : Window
 
     public void ComeForward()
     {
-        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        if (WindowState == WindowState.Minimized) WindowState = FullScreen == FullScreenMode.OneMonitor ? WindowState.FullScreen : WindowState.Normal;
         Activate();
     }
 
