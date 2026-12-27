@@ -60,6 +60,23 @@ public class SelfTestArgumentsTests
     }
 
     [Fact]
+    public void LoopbackContainersAreOnlyForASelfTest()
+    {
+        const string loopback = "--loopback-containers";
+        Assert.Equal((SelfTestKind.Window, "made-up"), SelfTestArguments.Read(["--selftest", "made-up", loopback]));
+        Assert.Equal((SelfTestKind.Window, "made-up"), SelfTestArguments.Read(["--selftest", "made-up", "--part", "frames", loopback]));
+        Assert.Equal(SelfTestPart.Frames, SelfTestArguments.Part(["--selftest", "made-up", "--part", "frames", loopback]));
+        Assert.True(SelfTestArguments.AsksForLoopbackContainers(["--selftest", "made-up", loopback]));
+        Assert.True(SelfTestArguments.AsksForLoopbackContainers(["--selftest-silent", "made-up", "--signs-in", loopback]));
+        Assert.False(SelfTestArguments.AsksForLoopbackContainers(["--selftest", "made-up"]));
+        Assert.False(SelfTestArguments.AsksForLoopbackContainers([loopback]));
+        Assert.False(SelfTestArguments.AsksForLoopbackContainers(["made-up", loopback]));
+        Assert.False(SelfTestArguments.AsksForLoopbackContainers(["--selftest", loopback]));
+        Assert.False(SelfTestArguments.AsksForLoopbackContainers(["--selftest", "", loopback]));
+        Assert.False(SelfTestArguments.AsksForLoopbackContainers(["--selftest", "made-up", "more", loopback]));
+    }
+
+    [Fact]
     public void OnlyAWindowSelfTestHasParts()
     {
         Assert.Equal((SelfTestKind.Window, "made-up"), SelfTestArguments.Read(["--selftest", "made-up"]));

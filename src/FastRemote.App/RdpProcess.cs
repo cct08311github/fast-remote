@@ -47,22 +47,49 @@ internal sealed partial class RdpProcess : IDisposable
     /// </summary>
     public static bool ShowsErrors { get; set; }
 
+    /// <summary>For the checks: how long the last container took to make, with the read entry for it.</summary>
+    public static long LastContainerMilliseconds { get; private set; }
+
     public int Id { get; }
 
     /// <param name="open">Where the window goes.</param>
+    /// <param name="recordedHost">The host whose certificate was written for this start, or null when none was.</param>
     /// <param name="happened">Called on the thread of the main window. The last report is always "ended" or "misbehaved".</param>
-    public RdpProcess(SessionCommand open, Action<SessionEvent> happened)
+    /// <exception cref="ContainerException">No container for it. Nothing is started with less.</exception>
+    public RdpProcess(SessionCommand open, string? recordedHost, Action<SessionEvent> happened)
     {
         (_happened, _open) = (happened, open);
+        // A process of low integrity runs in a container of its own, always. Start takes the container over.
+        var container = SignsInHere ? null : Contain(recordedHost);
+        var name = container?.Name;
         _process = ConnectionProcess.Start(Environment.ProcessPath!, ForTests ? ["--rdp-session", "--for-tests"] : ["--rdp-session"],
-            errors: ForTests || ShowsErrors, level: SignsInHere ? ConnectionLevel.Medium : ConnectionLevel.Low);
+            errors: ForTests || ShowsErrors, level: container is null ? ConnectionLevel.Medium : ConnectionLevel.Low, container: container);
         Id = _process.Id;
+        if (name is not null && (ForTests || ShowsErrors)) Console.WriteLine($"container {name} made in {LastContainerMilliseconds} ms for process {Id}");
         Send(open);
         if (ForTests && AlsoSend is { } also) Send(also);
         _ = Task.Run(WriteCommands);
         new Thread(ReadReports) { IsBackground = true, Name = "Reports of a connection" }.Start();
         if (ForTests || ShowsErrors) new Thread(PassErrorsOn) { IsBackground = true, Name = "Errors of a connection" }.Start();
         Watchdog.Watch(this);
+    }
+
+    private static AppContainer Contain(string? recordedHost)
+    {
+        var clock = Stopwatch.StartNew();
+        var container = Program.LoopbackContainers ? AppContainer.CreateForLoopbackTest(Program.Containers, ControlRecord.Withdraw)
+            : AppContainer.Create(Program.Containers, Containers.NewName(), ControlRecord.Withdraw);
+        try
+        {
+            if (recordedHost is not null) ControlRecord.Allow(recordedHost, container.SidText);
+        }
+        catch
+        {
+            container.Dispose();
+            throw;
+        }
+        LastContainerMilliseconds = clock.ElapsedMilliseconds;
+        return container;
     }
 
     public void Send(SessionCommand command) => _commands.Writer.TryWrite(command);

@@ -16,7 +16,7 @@ public enum SelfTestPart { All, Connections, SignIns, Frames }
 public static class SelfTestArguments
 {
     public static (SelfTestKind Kind, string? Folder) Read(IReadOnlyList<string> arguments) =>
-        arguments switch
+        WithoutLoopback(arguments) switch
         {
             ["--selftest", { Length: > 0 } folder] => (SelfTestKind.Window, folder),
             ["--selftest", { Length: > 0 } folder, "--part", _] when Part(arguments) != SelfTestPart.All => (SelfTestKind.Window, folder),
@@ -35,7 +35,23 @@ public static class SelfTestArguments
 
     /// <summary>The part that was asked for. Only a window self-test has parts, so anything else is All.</summary>
     public static SelfTestPart Part(IReadOnlyList<string> arguments) =>
-        arguments is ["--selftest", { Length: > 0 }, "--part", var name] ? Parts.FirstOrDefault(p => p.Name == name).Part : SelfTestPart.All;
+        WithoutLoopback(arguments) is ["--selftest", { Length: > 0 }, "--part", var name] ? Parts.FirstOrDefault(p => p.Name == name).Part : SelfTestPart.All;
+
+    private const string Loopback = "--loopback-containers";
+
+    /// <summary>
+    /// Whether the connection processes get the fixed container names, which a loopback exemption of the checks can name.
+    /// Only a self-test can ask for that; anywhere else the argument means nothing.
+    /// </summary>
+    public static bool AsksForLoopbackContainers(IReadOnlyList<string> arguments)
+    {
+        var (kind, folder) = Read(arguments);
+        return IsSelfTest(kind, folder) && arguments.Skip(2).Contains(Loopback);
+    }
+
+    // It comes last and goes with any self-test, so it is not one of the parts.
+    private static IReadOnlyList<string> WithoutLoopback(IReadOnlyList<string> arguments) =>
+        arguments is [_, _, .., Loopback] ? [.. arguments.SkipLast(1)] : arguments;
 
     /// <summary>Whether this is a run of a self-test, the only kind of run that may leave a check out.</summary>
     public static bool IsSelfTest(SelfTestKind kind, string? folder) => kind is not (SelfTestKind.None or SelfTestKind.Incomplete) && folder is { Length: > 0 };

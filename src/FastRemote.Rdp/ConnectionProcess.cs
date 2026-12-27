@@ -52,7 +52,7 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
     /// <param name="level">Low in the program. Only the checks and the self-tests, with their made-up list, ask for more.</param>
     /// <param name="container">
     /// The AppContainer to start it in, only at low integrity. Everything else is as without one. From this call on it
-    /// belongs to the process, also when the start fails. The connection flow does not pass one yet: that is step 5 of
+    /// belongs to the process, also when the start fails. The program starts each connection with one of its own, see
     /// docs/design/appcontainer.md.
     /// </param>
     /// <exception cref="ContainerException">The process is not in the container as it has to be; it was ended.</exception>

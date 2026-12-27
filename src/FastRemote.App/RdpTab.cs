@@ -192,16 +192,18 @@ internal sealed partial class RdpTab : Tab
             Sharing = SettingText.Sharing(settings.Clipboard, settings.Printers, settings.SerialPorts, settings.SmartCards);
             // For the status line.
             Set(State, Detail);
+            string? recordedHost = null;
             if (_checked?.Accepted is { } accepted)
             {
                 ControlRecord.Write(settings.Host, accepted);
                 // The connection process reads it back before it connects.
                 settings = settings with { Certificate = accepted };
+                recordedHost = settings.Host;
             }
             var (width, height) = LaidOut() ?? WorkingArea();
             RdpProcess? mine = null;
             mine = new RdpProcess(new SessionCommand("open") { Parent = _view.Window, Width = width, Height = height, Scale = Scale },
-                report => { if (ReferenceEquals(mine, _process)) Happened(report); });
+                recordedHost, report => { if (ReferenceEquals(mine, _process)) Happened(report); });
             _process = mine;
             _limit = new ConnectLimit();
             _limitLook.Start();
@@ -209,6 +211,7 @@ internal sealed partial class RdpTab : Tab
             _trial!.ProcessId = mine.Id;
             mine.Send(new SessionCommand("connect") { Settings = settings });
         }
+        catch (ContainerException problem) { Fail(problem.Message + "FastRemote 不會用較少的保護連線。請重新啟動 FastRemote；如果一直出現，請確認這個 Windows 帳號的「應用程式容器」沒有被管理原則停用。"); }
         catch (Exception problem) when (problem is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException or System.Security.SecurityException) { Fail(problem.Message); }
     }
 

@@ -245,6 +245,31 @@ public sealed class AppContainerTests : IDisposable
         Assert.True(File.Exists(Record(name)));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    [InlineData(7)]
+    public void ALoopbackTestTakesTheFirstFixedNameThatIsFree(int taken)
+    {
+        var containers = new Containers(_folder, isSelfTest: true);
+        var held = Enumerable.Range(1, taken).Select(number => containers.Take(containers.TestName(number))).ToList();
+        using (var container = AppContainer.CreateForLoopbackTest(containers, new Fake(this)))
+            Assert.Equal(containers.TestName(taken + 1), container.Name);
+        held.ForEach(record => record.Dispose());
+    }
+
+    [Fact]
+    public void WithEveryFixedNameTakenALoopbackTestFails()
+    {
+        var containers = new Containers(_folder, isSelfTest: true);
+        var held = Enumerable.Range(1, Containers.TestNames).Select(number => containers.Take(containers.TestName(number))).ToList();
+        var windows = new Fake(this);
+        var failed = Assert.Throws<ContainerException>(() => AppContainer.CreateForLoopbackTest(containers, windows));
+        Assert.Equal(ContainerFailure.Record, failed.Failure);
+        Assert.Empty(windows.Calls);
+        held.ForEach(record => record.Dispose());
+    }
+
     private static ContainerToken Good => new(true, Sid, ["S-1-15-3-3", "S-1-15-3-1"], "S-1-16-4096");
 
     [Fact]

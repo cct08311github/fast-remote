@@ -30,7 +30,6 @@ public sealed class ContainerException(ContainerFailure failure, int code, strin
 /// first withdraws what was given to the container from outside, then deletes the profile and then the record. When one
 /// of these cannot be done, the record stays, for a later clean-up (<see cref="CleanUp(Containers, Func{string, bool})"/>).
 /// </summary>
-/// <remarks>The connection flow does not use a container yet: that is step 5 of the design.</remarks>
 public sealed unsafe partial class AppContainer : IDisposable
 {
     /// <summary>internetClient and privateNetworkClientServer. A connection process has these capabilities and no other.</summary>
@@ -50,7 +49,7 @@ public sealed unsafe partial class AppContainer : IDisposable
     public string Name => _record.Name;
     /// <summary>Freed by <see cref="Dispose"/>.</summary>
     internal nint Sid { get; }
-    internal string SidText { get; }
+    public string SidText { get; }
 
     /// <param name="containers">Where the record goes.</param>
     /// <param name="name">A new name, <see cref="Containers.NewName"/>; in a self-test one of <see cref="Containers.TestName"/>.</param>
@@ -60,6 +59,24 @@ public sealed unsafe partial class AppContainer : IDisposable
     /// that was there already is left as it is, and so is its record, for a later clean-up.</exception>
     public static AppContainer Create(Containers containers, string name, Func<string, bool>? withdraw = null) =>
         Create(containers, name, new WindowsProfiles(), withdraw);
+
+    /// <summary>
+    /// For the self-tests that reach their own servers on this computer: under the first of the fixed names whose record
+    /// can be taken.
+    /// </summary>
+    /// <exception cref="ContainerException">As <see cref="Create(Containers, string, Func{string, bool})"/>, also when every
+    /// fixed name is taken.</exception>
+    public static AppContainer CreateForLoopbackTest(Containers containers, Func<string, bool>? withdraw = null) =>
+        CreateForLoopbackTest(containers, new WindowsProfiles(), withdraw);
+
+    internal static AppContainer CreateForLoopbackTest(Containers containers, IContainerProfiles profiles, Func<string, bool>? withdraw = null)
+    {
+        for (var number = 1; ; number++)
+        {
+            try { return Create(containers, containers.TestName(number), profiles, withdraw); }
+            catch (ContainerException problem) when (problem.Failure == ContainerFailure.Record && number < Containers.TestNames) { }
+        }
+    }
 
     internal static AppContainer Create(Containers containers, string name, IContainerProfiles profiles, Func<string, bool>? withdraw = null)
     {

@@ -13,6 +13,10 @@ internal static partial class Program
 {
     /// <summary>Set once at the start. Without it the switches of the self-tests that leave a protection out have no effect.</summary>
     public static bool IsSelfTest { get; private set; }
+    /// <summary>The records of the containers of the connections, in the folder of the list that the program works with.</summary>
+    public static Containers Containers { get; private set; } = null!;
+    /// <summary>Only a self-test can have it, see <see cref="SelfTestArguments.AsksForLoopbackContainers"/>.</summary>
+    public static bool LoopbackContainers { get; private set; }
 
     [STAThread]
     private static int Main(string[] arguments)
@@ -40,6 +44,8 @@ internal static partial class Program
         var forSilence = kind == SelfTestKind.Silence;
         using var first = selfTest is null ? FirstInstance.Become() : null;
         if (selfTest is null && first is null) return 0;
+        Containers = new Containers(selfTest ?? HostBook.Folder, isSelfTest: selfTest is not null);
+        LoopbackContainers = SelfTestArguments.AsksForLoopbackContainers(arguments);
         return AppBuilder.Configure(() => new FastRemoteApp(selfTest, forInput, forSilence, first))
             .UsePlatformDetect()
             .With(WindowsDrawing())
@@ -103,6 +109,27 @@ internal sealed class FastRemoteApp(string? selfTest, bool forInput, bool forSil
         Styles.AddRange(Look.Styles());
     }
 
+    /// <summary>
+    /// The containers that an earlier run left behind. Only the first instance, or a self-test with a folder of its own,
+    /// gets this far. In the background, so that the window is not held up.
+    /// </summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void CleanUpOnceShown(MainWindow window)
+    {
+        window.Opened += Clean;
+
+        void Clean(object? sender, EventArgs e)
+        {
+            window.Opened -= Clean;
+            _ = Task.Run(() =>
+            {
+                // What stays is tried again at the next start.
+                try { AppContainer.CleanUp(Program.Containers, ControlRecord.Withdraw); }
+                catch (Exception problem) when (problem is not OutOfMemoryException) { }
+            });
+        }
+    }
+
     public override void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
@@ -120,6 +147,7 @@ internal sealed class FastRemoteApp(string? selfTest, bool forInput, bool forSil
                 _ = Tell(window, "發生沒有預期的錯誤", $"剛才的動作沒有完成，其他連線不受影響。錯誤類型：{e.Exception.GetType().Name}");
             };
             desktop.MainWindow = Window = window;
+            if (OperatingSystem.IsWindows()) CleanUpOnceShown(window);
             if (forSilence && OperatingSystem.IsWindows()) SilentHostTest.Run(window, desktop);
             else if (selfTest is not null && OperatingSystem.IsWindows() && Environment.GetCommandLineArgs().Contains("--selftest-low")) LowSignInTest.Run(window, desktop);
             else if (selfTest is not null && !forInput && !forSilence) SelfTest.Run(window, selfTest, desktop);
