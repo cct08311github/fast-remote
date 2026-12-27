@@ -159,14 +159,19 @@ internal static class SilentHosts
                             // Dialogs of two processes can lie exactly on top of each other.
                             fact($"silent host {i}: the button \"OK\" is under another window, so its dialog is put on top");
                             MainWindow.Raise(dialog);
+                            // What lies over what has changed for all of them.
+                            Array.Clear(reached);
+                            var raised = clock.ElapsedMilliseconds;
+                            while (!MainWindow.IsAt(button, x, y) && clock.ElapsedMilliseconds - raised < 200) Thread.Sleep(50);
                             // Waited for here: in a turn of another host its dialog could be put on top of this one, and the
                             // two would take turns without an end.
-                            var (since, isReached) = (clock.ElapsedMilliseconds, true);
+                            var (since, isReached) = (clock.ElapsedMilliseconds, MainWindow.IsAt(button, x, y));
                             while (isReached && clock.ElapsedMilliseconds - since < seen)
                             {
                                 Thread.Sleep(50);
                                 isReached = MainWindow.IsAt(button, x, y);
                             }
+                            now = clock.ElapsedMilliseconds;
                             if (!isReached)
                             {
                                 fact($"silent host {i}: the button \"OK\" is covered, so it is not clicked in this round");
