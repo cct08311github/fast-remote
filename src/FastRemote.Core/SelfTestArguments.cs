@@ -18,9 +18,10 @@ public static class SelfTestArguments
     public static (SelfTestKind Kind, string? Folder) Read(IReadOnlyList<string> arguments) =>
         arguments switch
         {
-            // A part that is not known ends the program, so that a start never runs other checks than it was asked for.
-            ["--selftest", { Length: > 0 }, "--part", ..] when Part(arguments) == SelfTestPart.All => (SelfTestKind.Incomplete, null),
-            ["--selftest", { Length: > 0 } folder, ..] => (SelfTestKind.Window, folder),
+            ["--selftest", { Length: > 0 } folder] => (SelfTestKind.Window, folder),
+            ["--selftest", { Length: > 0 } folder, "--part", _] when Part(arguments) != SelfTestPart.All => (SelfTestKind.Window, folder),
+            // Anything else behind the folder, such as a part that is not known, ends the program as the last line but one says,
+            // so that a start never runs other checks than it was asked for.
             ["--selftest-ime", { Length: > 0 } folder, ..] => (SelfTestKind.Input, folder),
             ["--selftest-silent", { Length: > 0 } folder, ..] => (SelfTestKind.Silence, folder),
             ["--selftest-low", { Length: > 0 } folder, ..] => (SelfTestKind.LowSignIn, folder),
@@ -28,15 +29,13 @@ public static class SelfTestArguments
             _ => (SelfTestKind.None, null),
         };
 
+    /// <summary>Every part that can be asked for, with its name behind --part. The Windows checks start each of them.</summary>
+    public static IReadOnlyList<(SelfTestPart Part, string Name)> Parts { get; } =
+        [(SelfTestPart.Connections, "connections"), (SelfTestPart.SignIns, "sign-ins"), (SelfTestPart.Frames, "frames")];
+
     /// <summary>The part that was asked for. Only a window self-test has parts, so anything else is All.</summary>
     public static SelfTestPart Part(IReadOnlyList<string> arguments) =>
-        arguments switch
-        {
-            ["--selftest", { Length: > 0 }, "--part", "connections"] => SelfTestPart.Connections,
-            ["--selftest", { Length: > 0 }, "--part", "sign-ins"] => SelfTestPart.SignIns,
-            ["--selftest", { Length: > 0 }, "--part", "frames"] => SelfTestPart.Frames,
-            _ => SelfTestPart.All,
-        };
+        arguments is ["--selftest", { Length: > 0 }, "--part", var name] ? Parts.FirstOrDefault(p => p.Name == name).Part : SelfTestPart.All;
 
     /// <summary>Whether this is a run of a self-test, the only kind of run that may leave a check out.</summary>
     public static bool IsSelfTest(SelfTestKind kind, string? folder) => kind is not (SelfTestKind.None or SelfTestKind.Incomplete) && folder is { Length: > 0 };

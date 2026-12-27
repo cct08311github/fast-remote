@@ -684,6 +684,7 @@ internal static class SelfTest
             await Settle(600);
             var part = SelfTestArguments.Part(Environment.GetCommandLineArgs()[1..]);
             var measured = "";
+            var isDone = false;
             // The checks of the window without a connection are in the first part only.
             if (part is SelfTestPart.All or SelfTestPart.Connections)
             {
@@ -823,11 +824,13 @@ internal static class SelfTest
                     await LiveSteps.Run(problems, "full screen and windows of their own", () => FrameLiveTest.Run(window, host, problems));
                     await LiveSteps.Run(problems, "the check of certificates", () => CertificateLiveTest.Run(window));
                 }
-                // The program that started this asks for this line: a part that was ended early does not have it.
-                Console.WriteLine($"done {part}");
+                isDone = true;
             }
             else if (part != SelfTestPart.All) problems.Add($"The part {part} did not run: there is no computer to connect to.");
             File.WriteAllText(Path.Combine(folder, "selftest.txt"), $"searchable after {Trial.SearchableAfter:0} ms\n{measured}\nsearch {Trial.Middle(Trial.Searches)}\nswitch {Trial.Middle(Trial.Switches)}\nrefused protections: {string.Join(", ", Trial.RefusedProtections)}\n{(problems.Count == 0 ? "passed" : "FAILED\n" + string.Join('\n', problems))}\n");
+            // The program that started this asks for this line, and only then reads the report. A part that was ended early
+            // does not have it.
+            if (isDone) Console.WriteLine($"done {part}");
         }
         catch (Exception problem)
         {

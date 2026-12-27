@@ -333,13 +333,18 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
 
 // The whole program in parts, each a start of its own with its own time limit and its own result. The first keeps the
 // folder "app", which the workflow takes its pictures from.
-foreach (var (part, at, name) in new[]
+// Which parts there are and what they are called is what the program itself reads.
+foreach (var (part, argument) in SelfTestArguments.Parts)
 {
-    ("connections", "app", "The whole program: connects, switches, and survives a hang and a crash"),
-    ("sign-ins", "app-sign-ins", "The whole program: certificate warnings and cards, and a host without an account"),
-    ("frames", "app-frames", "The whole program: full screen, windows of their own and the check of certificates"),
-})
-    Check(name, () => WholeProgram(part, at));
+    var (at, name) = part switch
+    {
+        SelfTestPart.Connections => ("app", "The whole program: connects, switches, and survives a hang and a crash"),
+        SelfTestPart.SignIns => ($"app-{argument}", "The whole program: certificate warnings and cards, and a host without an account"),
+        SelfTestPart.Frames => ($"app-{argument}", "The whole program: full screen, windows of their own and the check of certificates"),
+        _ => throw new InvalidOperationException($"The part {part} has no check."),
+    };
+    Check(name, () => WholeProgram(argument, at));
+}
 
 void WholeProgram(string part, string at)
 {

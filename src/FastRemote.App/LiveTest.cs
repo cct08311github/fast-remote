@@ -339,7 +339,9 @@ internal static partial class LiveTest
 
         void Require(bool good, string otherwise) { if (!good) problems.Add(otherwise); }
 
-        async Task Step(string name, Need need, Func<Task> body)
+        // signsInHere: with which rights the connections of this step start, medium (true) or low. Each step has its switches
+        // set for itself and puts back what was there, so that none depends on how the one before it ended.
+        async Task Step(string name, Need need, Func<Task> body, bool signsInHere = true)
         {
             var missing = need switch
             {
@@ -349,7 +351,15 @@ internal static partial class LiveTest
                 _ => IsOpen(remote) && remote.State == TabState.Connected && IsOpen(terminal) && terminal.State == TabState.Connected ? null : "the remote desktop or SSH is not connected",
             };
             if (missing is not null) LiveSteps.DidNotRun(problems, name, missing);
-            else if (!await LiveSteps.Run(problems, name, body)) await LiveSteps.Run(problems, $"restoring after {name}", Restore);
+            else if (!await LiveSteps.Run(problems, name, Alone)) await LiveSteps.Run(problems, $"restoring after {name}", Restore);
+
+            async Task Alone()
+            {
+                var before = (RdpProcess.SignsInHere, RdpProcess.AlsoSend, RdpTab.SkipsCertificateForTests, Keyboard.Trace);
+                (RdpProcess.SignsInHere, RdpProcess.AlsoSend, RdpTab.SkipsCertificateForTests, Keyboard.Trace) = (signsInHere, null, skipsAtStart, null);
+                try { await body(); }
+                finally { (RdpProcess.SignsInHere, RdpProcess.AlsoSend, RdpTab.SkipsCertificateForTests, Keyboard.Trace) = before; }
+            }
         }
 
         bool IsOpen(Tab? tab) => tab is not null && window.Tabs.Contains(tab);
@@ -357,7 +367,6 @@ internal static partial class LiveTest
         // Back to what the steps start from. What the failed one left open goes, and the two connections are made again.
         async Task Restore()
         {
-            (RdpProcess.AlsoSend, RdpProcess.SignsInHere, RdpTab.SkipsCertificateForTests, Keyboard.Trace) = (null, true, skipsAtStart, null);
             window.SearchBox.Hide();
             foreach (var open in desktop.Windows.OfType<SmallWindow>().ToArray()) open.Close();
             foreach (var tab in window.Tabs.Where(t => t != remote && t != terminal).ToArray()) window.Close(tab);
@@ -1040,23 +1049,20 @@ internal static partial class LiveTest
             foreach (var isMedium in new[] { true, false })
                 foreach (var accepts in new[] { false, true })
                 {
-                    RdpProcess.SignsInHere = isMedium;
-                    await Step($"the certificate warning of the control at {(isMedium ? "medium" : "low")}, {(accepts ? "accepted" : "refused")}", Need.RemoteTab, () => Warned(isMedium ? "medium" : "low", accepts));
+                    await Step($"the certificate warning of the control at {(isMedium ? "medium" : "low")}, {(accepts ? "accepted" : "refused")}", Need.RemoteTab, () => Warned(isMedium ? "medium" : "low", accepts), isMedium);
                 }
-            // With the rights that the person's connections have, as the last ones above.
-            await Step("the certificate warning with the accounts open", Need.RemoteTab, () => WarnedWhileTyping("the accounts"));
-            await Step("the certificate warning with the search open", Need.RemoteTab, () => WarnedWhileTyping("the search"));
+            // With the rights that the person's connections have, which are low.
+            await Step("the certificate warning with the accounts open", Need.RemoteTab, () => WarnedWhileTyping("the accounts"), signsInHere: false);
+            await Step("the certificate warning with the search open", Need.RemoteTab, () => WarnedWhileTyping("the search"), signsInHere: false);
             // With the check of the program, whose card comes first. After the warnings of the control: an accepted card
             // writes down the certificate for the control.
             foreach (var isMedium in new[] { true, false })
                 foreach (var accepts in new[] { false, true })
                 {
-                    RdpProcess.SignsInHere = isMedium;
-                    await Step($"the certificate card at {(isMedium ? "medium" : "low")}, {(accepts ? "accepted" : "refused")}", Need.RemoteTab, () => Carded(isMedium ? "medium" : "low", accepts));
+                    await Step($"the certificate card at {(isMedium ? "medium" : "low")}, {(accepts ? "accepted" : "refused")}", Need.RemoteTab, () => Carded(isMedium ? "medium" : "low", accepts), isMedium);
                 }
-            await Step("the certificate card with the accounts open", Need.RemoteTab, () => CardedWhileTyping("the accounts"));
-            await Step("the certificate card with the search open", Need.RemoteTab, () => CardedWhileTyping("the search"));
-            RdpProcess.SignsInHere = true;
+            await Step("the certificate card with the accounts open", Need.RemoteTab, () => CardedWhileTyping("the accounts"), signsInHere: false);
+            await Step("the certificate card with the search open", Need.RemoteTab, () => CardedWhileTyping("the search"), signsInHere: false);
         }
 
         bool IsCard(RdpTab tab) => tab.CardText.StartsWith("第一次連到這台主機", StringComparison.Ordinal);
