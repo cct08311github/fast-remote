@@ -1,0 +1,204 @@
+using System.Collections.Immutable;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using FastRemote.Core;
+
+namespace FastRemote.Rdp;
+
+/// <summary>Which part of an AppContainer did not work, for what the person is told.</summary>
+public enum ContainerFailure
+{
+    /// <summary>The record of the container could not be written.</summary>
+    Record,
+    /// <summary>Windows did not make the profile.</summary>
+    Profile,
+    /// <summary>The process that was started is not in the container as it has to be.</summary>
+    Token,
+}
+
+/// <summary>A connection in an AppContainer cannot be started. There is no way of starting it with less.</summary>
+public sealed class ContainerException(ContainerFailure failure, int code, string step)
+    : Win32Exception(code, $"無法建立連線程序的容器（{step}，錯誤 0x{code:X8}）。")
+{
+    public ContainerFailure Failure { get; } = failure;
+}
+
+/// <summary>
+/// The AppContainer of one connection, see docs/design/appcontainer.md: a profile of its own, under a name whose record
+/// (<see cref="Containers"/>) is written before the profile is made and held as long as this object lives. It is disposed
+/// after the process in it has ended and the handles to it are closed, see <see cref="ConnectionProcess.Start"/>; that
+/// deletes the profile and then the record. A profile that cannot be deleted keeps its record, for a later clean-up.
+/// </summary>
+/// <remarks>The connection flow does not use a container yet: that is step 5 of the design.</remarks>
+public sealed unsafe partial class AppContainer : IDisposable
+{
+    /// <summary>internetClient and privateNetworkClientServer. A connection process has these capabilities and no other.</summary>
+    public static readonly ImmutableArray<string> Capabilities = ["S-1-15-3-1", "S-1-15-3-3"];
+    private const string LowIntegrity = "S-1-16-4096";
+
+    private readonly ContainerRecord _record;
+    private readonly IContainerProfiles _profiles;
+    private bool _over;
+
+    private AppContainer(ContainerRecord record, IContainerProfiles profiles, nint sid, string sidText) =>
+        (_record, _profiles, Sid, SidText) = (record, profiles, sid, sidText);
+
+    public string Name => _record.Name;
+    /// <summary>Freed by <see cref="Dispose"/>.</summary>
+    internal nint Sid { get; }
+    internal string SidText { get; }
+
+    /// <param name="containers">Where the record goes.</param>
+    /// <param name="name">A new name, <see cref="Containers.NewName"/>; in a self-test one of <see cref="Containers.TestName"/>.</param>
+    /// <exception cref="ContainerException">No record or no profile. Nothing is left behind that has no record.</exception>
+    public static AppContainer Create(Containers containers, string name) => Create(containers, name, new WindowsProfiles());
+
+    internal static AppContainer Create(Containers containers, string name, IContainerProfiles profiles)
+    {
+        ContainerRecord record;
+        try { record = containers.Take(name); }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)
+        {
+            throw new ContainerException(ContainerFailure.Record, problem.HResult, "紀錄檔");
+        }
+        nint sid = 0;
+        var made = false;
+        try
+        {
+            sid = profiles.Create(name);
+            var container = new AppContainer(record, profiles, sid, profiles.Text(sid));
+            made = true;
+            return container;
+        }
+        finally
+        {
+            // Windows leaves the state of a profile open when making it failed. Deleting one that is not there succeeds.
+            if (!made)
+            {
+                if (sid != 0) profiles.Free(sid);
+                Delete(record, profiles);
+            }
+        }
+    }
+
+    /// <summary>After the process has ended and its handles are closed.</summary>
+    public void Dispose()
+    {
+        if (_over) return;
+        _over = true;
+        _profiles.Free(Sid);
+        Delete(_record, _profiles);
+    }
+
+    /// <summary>For a process that did not end: the profile and the record stay, for a later clean-up.</summary>
+    internal void Keep()
+    {
+        if (_over) return;
+        _over = true;
+        _profiles.Free(Sid);
+        _record.Dispose();
+    }
+
+    private static void Delete(ContainerRecord record, IContainerProfiles profiles)
+    {
+        if (profiles.Delete(record.Name)) record.Remove();
+        else record.Dispose();
+    }
+
+    /// <summary>Why a process with this token is not in this container as it has to be, or null when it is.</summary>
+    internal static string? Refusal(ContainerToken token, string sid)
+    {
+        if (!token.IsAppContainer) return "不在容器裡";
+        if (!string.Equals(token.Sid, sid, StringComparison.Ordinal)) return "容器的識別不符";
+        if (token.Capabilities.Count != Capabilities.Length || !Capabilities.All(token.Capabilities.Contains)) return "能力不符";
+        return token.Integrity == LowIntegrity ? null : "不是低完整性";
+    }
+
+    /// <summary>Reads the token of a process in this container back, before its first instruction.</summary>
+    /// <exception cref="ContainerException">It is not as it has to be, or cannot be read.</exception>
+    internal void Require(nint process)
+    {
+        if (Refusal(Read(process), SidText) is { } why) throw new ContainerException(ContainerFailure.Token, unchecked((int)0x80070005), why);
+    }
+
+    private static ContainerToken Read(nint process)
+    {
+        const uint query = 0x8;
+        const int integrityLevel = 25, isAppContainer = 29, capabilities = 30, appContainerSid = 31, size = 1024;
+        nint token = 0;
+        try
+        {
+            Check(OpenProcessToken(process, query, &token) != 0);
+            var data = stackalloc byte[size];
+            uint needed = 0, inside = 0;
+            Check(GetTokenInformation(token, isAppContainer, &inside, sizeof(uint), &needed) != 0);
+            // TOKEN_APPCONTAINER_INFORMATION is one pointer to the SID, null outside a container.
+            Check(GetTokenInformation(token, appContainerSid, data, size, &needed) != 0);
+            var sid = *(nint*)data;
+            var sidText = sid == 0 ? null : SidString(sid);
+            // TOKEN_GROUPS: a number, then SID_AND_ATTRIBUTES, each as wide as two pointers, aligned as a pointer.
+            Check(GetTokenInformation(token, capabilities, data, size, &needed) != 0);
+            var held = new string[*(uint*)data];
+            for (var i = 0; i < held.Length; i++) held[i] = SidString(*(nint*)(data + sizeof(nint) + i * 2 * sizeof(nint)));
+            // TOKEN_MANDATORY_LABEL starts with the pointer to the SID.
+            Check(GetTokenInformation(token, integrityLevel, data, size, &needed) != 0);
+            return new ContainerToken(inside != 0, sidText, held, SidString(*(nint*)data));
+        }
+        finally
+        {
+            if (token != 0) CloseHandle(token);
+        }
+    }
+
+    private static string SidString(nint sid)
+    {
+        char* text = null;
+        Check(ConvertSidToStringSidW(sid, &text) != 0);
+        try { return new string(text); }
+        finally { LocalFree((nint)text); }
+    }
+
+    private static void Check(bool done)
+    {
+        if (!done) throw new ContainerException(ContainerFailure.Token, Marshal.GetHRForLastWin32Error(), "讀取權限");
+    }
+
+    private sealed class WindowsProfiles : IContainerProfiles
+    {
+        // Any other answer is a failure, also that the profile is there already: a name is used once.
+        public nint Create(string name)
+        {
+            nint sid = 0;
+            var result = CreateAppContainerProfile(name, name, name, 0, 0, &sid);
+            return result == 0 ? sid : throw new ContainerException(ContainerFailure.Profile, result, "設定檔");
+        }
+
+        public string Text(nint sid) => SidString(sid);
+        public bool Delete(string name) => DeleteAppContainerProfile(name) == 0;
+        public void Free(nint sid) => FreeSid(sid);
+    }
+
+    [LibraryImport("userenv", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int CreateAppContainerProfile(string name, string displayName, string description, nint capabilities, uint count, nint* sid);
+    [LibraryImport("userenv", StringMarshalling = StringMarshalling.Utf16)] private static partial int DeleteAppContainerProfile(string name);
+    [LibraryImport("advapi32")] private static partial nint FreeSid(nint sid);
+    [LibraryImport("advapi32", SetLastError = true)] private static partial int OpenProcessToken(nint process, uint access, nint* token);
+    [LibraryImport("advapi32", SetLastError = true)] private static partial int GetTokenInformation(nint token, int kind, void* data, uint size, uint* needed);
+    [LibraryImport("advapi32", SetLastError = true)] private static partial int ConvertSidToStringSidW(nint sid, char** text);
+    [LibraryImport("kernel32")] private static partial nint LocalFree(nint memory);
+    [LibraryImport("kernel32")] private static partial int CloseHandle(nint handle);
+}
+
+/// <summary>What Windows keeps for a container, so that the order of record and profile can be tested without it.</summary>
+internal interface IContainerProfiles
+{
+    /// <summary>Makes the profile and gives its SID, which <see cref="Free"/> frees.</summary>
+    nint Create(string name);
+    string Text(nint sid);
+    /// <summary>Whether the profile is gone, also when there was none.</summary>
+    bool Delete(string name);
+    void Free(nint sid);
+}
+
+/// <summary>What the token of a started process says.</summary>
+internal sealed record ContainerToken(bool IsAppContainer, string? Sid, IReadOnlyList<string> Capabilities, string Integrity);

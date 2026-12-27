@@ -18,7 +18,12 @@ namespace FastRemote.Rdp;
 /// </remarks>
 public sealed unsafe partial class ConnectionProcess : IDisposable
 {
+    // How long the end of a process is waited for before its container is deleted.
+    private const uint EndWait = 5000;
+
     private readonly SafeProcessHandle _process;
+    // Referenced as long as the connection lives: its record is held by an open file, which finalization would let go.
+    private AppContainer? _container;
 
     public int Id { get; }
     /// <summary>For the Windows checks, to look at it from outside.</summary>
@@ -29,8 +34,9 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
     /// <summary>Only when asked for, which the program does not do.</summary>
     public Stream Errors { get; }
 
-    private ConnectionProcess(nint process, nint job, int id, nint* ours)
+    private ConnectionProcess(nint process, nint job, int id, nint* ours, AppContainer? container)
     {
+        _container = container;
         _process = new SafeProcessHandle(process, true);
         Job = new JobHandle(job);
         Id = id;
@@ -44,11 +50,17 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
     /// <param name="arguments">What it is started with.</param>
     /// <param name="errors">Also a pipe for the standard error, which the Windows checks write into their log.</param>
     /// <param name="level">Low in the program. Only the checks and the self-tests, with their made-up list, ask for more.</param>
-    public static ConnectionProcess Start(string program, string[] arguments, bool errors = false, ConnectionLevel level = ConnectionLevel.Low)
+    /// <param name="container">
+    /// The AppContainer to start it in, only at low integrity. Everything else is as without one. From this call on it
+    /// belongs to the process, also when the start fails. The connection flow does not pass one yet: that is step 5 of
+    /// docs/design/appcontainer.md.
+    /// </param>
+    /// <exception cref="ContainerException">The process is not in the container as it has to be; it was ended.</exception>
+    public static ConnectionProcess Start(string program, string[] arguments, bool errors = false, ConnectionLevel level = ConnectionLevel.Low, AppContainer? container = null)
     {
         // Detached: a console program, like the probe of the checks, does not have to reach the console of this one.
         const uint detached = 0x8, suspended = 0x4, extendedStartup = 0x00080000, useStandardHandles = 0x100;
-        const nuint handleList = 0x00020002, childProcessPolicy = 0x0002000E;
+        const nuint handleList = 0x00020002, childProcessPolicy = 0x0002000E, securityCapabilities = 0x00020009;
         const uint noChildProcesses = 1, inherit = 1;
         var pipes = errors ? 3 : 2;
         var ours = stackalloc nint[3];
@@ -58,8 +70,14 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
         var policy = noChildProcesses;
         nint job = 0, attributes = 0, token = 0;
         var made = default(ProcessInformation);
+        var attributeCount = container is null ? 2 : 3;
+        // The attribute list points to these until it is deleted.
+        var capabilities = stackalloc SidAndAttributes[AppContainer.Capabilities.Length];
+        new Span<SidAndAttributes>(capabilities, AppContainer.Capabilities.Length).Clear();
+        var security = default(SecurityCapabilities);
         try
         {
+            if (container is not null && level != ConnectionLevel.Low) throw new ArgumentException("A process in a container runs at low integrity.", nameof(level));
             token = ConnectionToken.Make(level);
             job = MakeJob();
             for (var i = 0; i < pipes; i++)
@@ -72,9 +90,9 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
             }
 
             nuint size = 0;
-            InitializeProcThreadAttributeList(0, 2, 0, &size);
+            InitializeProcThreadAttributeList(0, attributeCount, 0, &size);
             var list = (nint)NativeMemory.Alloc(size);
-            if (InitializeProcThreadAttributeList(list, 2, 0, &size) == 0)
+            if (InitializeProcThreadAttributeList(list, attributeCount, 0, &size) == 0)
             {
                 var error = Marshal.GetLastPInvokeError();
                 NativeMemory.Free((void*)list);
@@ -84,6 +102,18 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
             // Only these handles go to the new process, whatever else in this one can be inherited.
             Require(UpdateProcThreadAttribute(attributes, 0, handleList, theirs, (nuint)(pipes * sizeof(nint)), 0, 0) != 0, "handle list");
             Require(UpdateProcThreadAttribute(attributes, 0, childProcessPolicy, &policy, sizeof(uint), 0, 0) != 0, "child process policy");
+            if (container is not null)
+            {
+                for (var i = 0; i < AppContainer.Capabilities.Length; i++)
+                {
+                    const uint enabled = 0x4;
+                    nint sid;
+                    Require(ConvertStringSidToSidW(AppContainer.Capabilities[i], &sid) != 0, "ConvertStringSidToSid");
+                    capabilities[i] = new SidAndAttributes { Sid = sid, Attributes = enabled };
+                }
+                security = new SecurityCapabilities { AppContainerSid = container.Sid, Capabilities = capabilities, CapabilityCount = (uint)AppContainer.Capabilities.Length };
+                Require(UpdateProcThreadAttribute(attributes, 0, securityCapabilities, &security, (nuint)sizeof(SecurityCapabilities), 0, 0) != 0, "security capabilities");
+            }
 
             var startup = new StartupInfoEx { Attributes = attributes };
             startup.Info.Size = (uint)sizeof(StartupInfoEx);
@@ -94,19 +124,25 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
             fixed (char* application = program, commandLine = line, directory = Environment.SystemDirectory)
                 Require(CreateProcessAsUserW(token, application, commandLine, 0, 0, 1, detached | suspended | extendedStartup, 0, directory, &startup, &made) != 0, "CreateProcessAsUser");
             Require(AssignProcessToJobObject(job, made.Process) != 0, "AssignProcessToJobObject");
+            // Before its first instruction: what it got is what was asked for.
+            container?.Require(made.Process);
             Require(ResumeThread(made.Thread) != uint.MaxValue, "ResumeThread");
 
-            var result = new ConnectionProcess(made.Process, job, (int)made.ProcessId, ours);
+            var result = new ConnectionProcess(made.Process, job, (int)made.ProcessId, ours, container);
             // These belong to the result now.
             job = made.Process = 0;
+            container = null;
             new Span<nint>(ours, 3).Clear();
             return result;
         }
         finally
         {
+            // Still set when the start failed. Its profile is deleted only once no process is left in it.
+            var ended = true;
             if (made.Process != 0)
             {
                 TerminateProcess(made.Process, 1);
+                if (container is not null) ended = WaitForSingleObject(made.Process, EndWait) == 0;
                 CloseHandle(made.Process);
             }
             if (made.Thread != 0) CloseHandle(made.Thread);
@@ -123,6 +159,12 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
                 if (theirs[i] != 0) CloseHandle(theirs[i]);
                 if (ours[i] != 0) CloseHandle(ours[i]);
             }
+            for (var i = 0; i < AppContainer.Capabilities.Length; i++)
+            {
+                if (capabilities[i].Sid != 0) LocalFree(capabilities[i].Sid);
+            }
+            if (ended) container?.Dispose();
+            else container?.Keep();
         }
     }
 
@@ -170,13 +212,21 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
         catch (ObjectDisposedException) { return null; }
     }
 
+    /// <summary>
+    /// Closes everything, which ends the process. With a container this waits for that end, a few seconds at most, and then
+    /// deletes the container; one whose process did not end in that time is left for a later clean-up.
+    /// </summary>
     public void Dispose()
     {
         Input.Dispose();
         Output.Dispose();
         Errors.Dispose();
         Job.Dispose();
+        var container = Interlocked.Exchange(ref _container, null);
+        var ended = container is not null && WaitForExit((int)EndWait);
         _process.Dispose();
+        if (ended) container!.Dispose();
+        else container?.Keep();
     }
 
     private sealed class JobHandle : SafeHandleZeroOrMinusOneIsInvalid
@@ -200,6 +250,20 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
         public nint Attributes;
     }
 
+    private struct SidAndAttributes
+    {
+        public nint Sid;
+        public uint Attributes;
+    }
+
+    // SECURITY_CAPABILITIES.
+    private struct SecurityCapabilities
+    {
+        public nint AppContainerSid;
+        public SidAndAttributes* Capabilities;
+        public uint CapabilityCount, Reserved;
+    }
+
     private struct ProcessInformation
     {
         public nint Process, Thread;
@@ -218,6 +282,9 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
     [LibraryImport("kernel32", SetLastError = true)] private static partial int AssignProcessToJobObject(nint job, nint process);
     [LibraryImport("kernel32", SetLastError = true)] private static partial uint ResumeThread(nint thread);
     [LibraryImport("kernel32")] private static partial int TerminateProcess(nint process, uint code);
+    [LibraryImport("kernel32")] private static partial uint WaitForSingleObject(nint handle, uint milliseconds);
+    [LibraryImport("kernel32")] private static partial nint LocalFree(nint memory);
+    [LibraryImport("advapi32", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)] private static partial int ConvertStringSidToSidW(string text, nint* sid);
     [LibraryImport("kernel32")] private static partial int TerminateJobObject(SafeHandle job, uint code);
     [LibraryImport("kernel32")] private static partial uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
     [LibraryImport("kernel32")] private static partial int GetExitCodeProcess(SafeProcessHandle process, uint* code);
