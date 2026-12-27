@@ -34,6 +34,8 @@ internal static unsafe partial class Keyboard
     private static readonly HeldRequest<RdpProcess> Held = new();
     private static readonly GrabRule<RdpProcess> Grabs = new();
     private static readonly BarGuard<RdpProcess> OffBar = new();
+    private static readonly HeldWindow Dragged = new();
+    private static readonly LatePress Late = new();
     // The visible windows of connections, for the look at the bars.
     private static readonly List<nint> Shown = [];
     private static readonly DispatcherTimer Look = new(TimeSpan.FromMilliseconds(Often), DispatcherPriority.Input, (_, _) => Guard.During(Check));
@@ -251,10 +253,10 @@ internal static unsafe partial class Keyboard
 
     /// <summary>
     /// Moves every visible window of a connection that lies on a bar off it, see <see cref="BarRule.Off"/>. Only its
-    /// place changes: no focus, no order among the windows. Not a clicked prompt while the person holds a button, which is
-    /// how they drag it. True when a window lies on a bar.
+    /// place changes: no focus, no order among the windows. Not the one that the person holds with a button, which is how
+    /// they drag it, see <see cref="HeldWindow"/>. True when a window lies on a bar.
     /// </summary>
-    private static bool KeepOffBars(MainWindow? main, bool isButtonDown, long now)
+    private static bool KeepOffBars(MainWindow? main, nint held, long now)
     {
         if (main is null || !Watchdog.HasAny) return false;
         var bars = main.Bars.ToList();
@@ -267,23 +269,32 @@ internal static unsafe partial class Keyboard
         var isCovered = false;
         foreach (var window in Shown)
         {
-            if (GetWindowRect(window, area) == 0) continue;
-            var its = new PlaceBox(area[0], area[1], area[2], area[3]);
-            var isCloaked = IsCloaked(window);
-            var on = bars.FindIndex(bar => BarRule.Covers(its, bar, isCloaked));
-            if (on < 0) continue;
-            isCovered = true;
-            if (isButtonDown && window == Clicks.Answering || Watchdog.Find(ProcessOf(window)) is not { } connection) continue;
-            var (move, end) = OffBar.Act(connection, window, now);
-            if (move)
+            try
             {
-                var (x, y) = BarRule.Off(its, bars, MonitorOf(bars[on]));
-                Note("a window of a connection is moved off the bar");
-                // What it lay over comes out: a prompt there has to stand its time again before a press chooses it.
-                if (SetWindowPos(window, 0, x, y, 0, 0, onlyMove) != 0 && Places.Any(p => p.Window != window && its.Overlaps(new(p.Left, p.Top, p.Right, p.Bottom))))
-                    Clicks.Uncovered(now);
+                if (GetWindowRect(window, area) == 0) continue;
+                var its = new PlaceBox(area[0], area[1], area[2], area[3]);
+                var isCloaked = IsCloaked(window);
+                var on = bars.FindIndex(bar => BarRule.Covers(its, bar, isCloaked));
+                if (on < 0) continue;
+                isCovered = true;
+                if (window == held || Watchdog.Find(ProcessOf(window)) is not { } connection) continue;
+                var (move, end) = OffBar.Act(connection, window, now);
+                if (move)
+                {
+                    var (x, y) = BarRule.Off(its, bars, MonitorOf(bars[on]));
+                    Note("a window of a connection is moved off the bar");
+                    // What it lay over comes out: a prompt there has to stand its time again before a press chooses it.
+                    if (SetWindowPos(window, 0, x, y, 0, 0, onlyMove) != 0 && Places.Any(p => p.Window != window && its.Overlaps(new(p.Left, p.Top, p.Right, p.Bottom))))
+                        Clicks.Uncovered(now);
+                }
+                if (end) End(connection, RdpProcess.Covering);
             }
-            if (end) End(connection, RdpProcess.Covering);
+            // The other windows, and the rest of this look, are seen to all the same. One that cannot be moved must not stay.
+            catch (Exception problem) when (problem is not OutOfMemoryException)
+            {
+                Note($"a window of a connection could not be kept off the bar: {problem.GetType().Name}");
+                if (Watchdog.Find(ProcessOf(window)) is { } connection) End(connection, RdpProcess.Covering);
+            }
         }
         return isCovered;
     }
@@ -391,6 +402,7 @@ internal static unsafe partial class Keyboard
         // What was pressed until now is not a click elsewhere after this.
         GetAsyncKeyState(1);
         GetAsyncKeyState(2);
+        Late.Drop();
         AskForFocus(connection);
         Watch();
     }
@@ -478,6 +490,7 @@ internal static unsafe partial class Keyboard
         Rule.SearchOpened();
         GetAsyncKeyState(1);
         GetAsyncKeyState(2);
+        Late.Drop();
     }
 
     /// <summary>Whether the pointer is over this window, as it is when a click activates it.</summary>
@@ -615,7 +628,7 @@ internal static unsafe partial class Keyboard
         // Before the buttons: a press that brought a window to the front is then among what they say.
         var inFront = GetForegroundWindow();
         // Read at every look, so that a press from long ago is not counted later.
-        int left = GetAsyncKeyState(1), right = GetAsyncKeyState(2);
+        var (left, right) = Late.Start(GetAsyncKeyState(1), GetAsyncKeyState(2));
         var (down, pressed) = ((left | right) < 0, ((left | right) & 1) != 0);
         // These are the buttons of the mouse itself, whichever the person has chosen to click with.
         const int isSwapped = 23;
@@ -627,7 +640,7 @@ internal static unsafe partial class Keyboard
         if (Clicks.TakeEarly() is not 0 and var early && Watchdog.Find(ProcessOf(early)) is { } its) Grabs.Pressed(its, now);
         var main = (Application.Current as FastRemoteApp)?.Window;
         // At every look, before anything that ends it early.
-        var isOnBar = KeepOffBars(main, down, now);
+        var isOnBar = KeepOffBars(main, Dragged.Look(down, pressed, pressedOn, now), now);
         var shell = Shell;
         var box = main?.SearchBox is { IsVisible: true } shown ? shown : null;
         var isGone = _prompt != 0 && (IsWindow(_prompt) == 0 || IsWindowVisible(_prompt) == 0 || ProcessOf(_prompt) != _promptOwner);
@@ -656,7 +669,7 @@ internal static unsafe partial class Keyboard
         }
         // Prompts of Windows appear while a connection signs in, and one that was not clicked must not have the keyboard long.
         // Often while the search is open or the keyboard is held, so that the pointer is read close to where a press was.
-        var isBusy = isOnBar || IsAsking && Watchdog.HasAny || control || Shortcuts.IsWaitingForRelease || isFresh || _isStuck || hasPrompt || _hasHidden || _refused != 0 || _isWrong || box is not null || Rule.IsHeld || _hadPrompt && _connection is null || _prompt != 0 && Clicks.Answering != _prompt || main?.Tabs.Any(t => t is RdpTab { ProcessId: not 0 } tab && (tab.State == TabState.Connecting || tab.IsAsking)) == true;
+        var isBusy = isOnBar || OffBar.HasMovedRecently(now) || IsAsking && Watchdog.HasAny || control || Shortcuts.IsWaitingForRelease || isFresh || _isStuck || hasPrompt || _hasHidden || _refused != 0 || _isWrong || box is not null || Rule.IsHeld || _hadPrompt && _connection is null || _prompt != 0 && Clicks.Answering != _prompt || main?.Tabs.Any(t => t is RdpTab { ProcessId: not 0 } tab && (tab.State == TabState.Connecting || tab.IsAsking)) == true;
         LookEvery(isBusy ? Often : Rarely);
         _isWrong = false;
 
@@ -685,6 +698,15 @@ internal static unsafe partial class Keyboard
             }
         }
 
+        // A prompt that was clicked at an earlier look, now that the button is up. The keyboard may have been taken back since
+        // the click. And Windows does not give it by itself to a window that is in front already.
+        if (Clicks.TakeToFront(down, pressed) is not 0 and var waiting && IsWindowVisible(waiting) != 0 && IsWindowEnabled(waiting) != 0 && RootOf(WindowWithFocus()) != waiting)
+        {
+            Note("the clicked prompt is brought to the front");
+            SetForegroundWindow(waiting);
+            if (WindowWithFocus() == 0) SetFocus(waiting);
+        }
+
         if (Clicks.TakeClick(now) is not 0 and var clicked)
         {
             (_prompt, _promptOwner, _refused) = (clicked, ProcessOf(clicked), 0);
@@ -702,13 +724,7 @@ internal static unsafe partial class Keyboard
             }
             // Until it is answered no connection can take the keyboard from it.
             main?.AllowKeyboard();
-            // The keyboard may have been taken back since the click. And Windows does not give it by itself to a window
-            // that is in front already.
-            if (RootOf(WindowWithFocus()) != clicked)
-            {
-                SetForegroundWindow(clicked);
-                if (WindowWithFocus() == 0) SetFocus(clicked);
-            }
+            // Whether it has the keyboard is seen to when the button is up, see above.
         }
 
         if (box?.TryGetPlatformHandle()?.Handle is { } over) KeepOffPrompts(box, over, down || pressed, hasPrompt);
@@ -754,6 +770,13 @@ internal static unsafe partial class Keyboard
                 // It has the keyboard rightly. Another prompt of the same process that takes it from this one does not.
                 if (Watchdog.Find(owner) is { } answering) Grabs.Given(answering);
                 Grabs.NowWith(null);
+                return;
+            }
+            // A press that came after the buttons were read can be what gave it the keyboard: the next look knows.
+            if (Late.Wait(GetAsyncKeyState(1), GetAsyncKeyState(2), Visible.Contains(root) && UnderPointer() == root))
+            {
+                Note("a prompt has the keyboard after a press that the next look sees");
+                LookEvery(Often);
                 return;
             }
             TakenBack++;

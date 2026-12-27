@@ -112,10 +112,93 @@ public sealed class BarRuleTests
     }
 
     [Fact]
+    public void OftenForAMinuteEndsTheConnection()
+    {
+        // Every 500 ms is never more than the most of the short time.
+        var guard = new BarGuard<string>();
+        for (var i = 0; i < BarGuard<string>.MostInLong; i++) Assert.False(guard.Act(One, 1, i * 500).End);
+        Assert.True(guard.Act(One, 1, BarGuard<string>.MostInLong * 500).End);
+    }
+
+    [Fact]
     public void OldMovesDoNotCount()
     {
         var guard = new BarGuard<string>();
-        for (var i = 0; i < 100; i++) Assert.False(guard.Act(One, 1, i * (BarGuard<string>.Span / BarGuard<string>.Most)).End);
+        for (var i = 0; i < 500; i++) Assert.False(guard.Act(One, 1, i * 5000).End);
+    }
+
+    [Fact]
+    public void AfterAMoveItIsRememberedForAWhile()
+    {
+        var guard = new BarGuard<string>();
+        Assert.False(guard.HasMovedRecently(1000));
+        guard.Act(One, 1, 1000);
+        Assert.True(guard.HasMovedRecently(1000 + BarGuard<string>.Span - 1));
+        Assert.False(guard.HasMovedRecently(1000 + BarGuard<string>.Span));
+        guard.Act(Two, 2, 2000);
+        guard.Forget(Two);
+        guard.Forget(One);
+        Assert.False(guard.HasMovedRecently(2000));
+    }
+
+    [Fact]
+    public void AnyNumbersGiveAPlace()
+    {
+        var random = new Random(1);
+        int Number() => random.Next(6) switch
+        {
+            0 => int.MinValue,
+            1 => int.MaxValue,
+            2 => 0,
+            3 => random.Next(int.MinValue, int.MaxValue),
+            _ => random.Next(-2000, 2000),
+        };
+        PlaceBox Box() => new(Number(), Number(), Number(), Number());
+        for (var i = 0; i < 20_000; i++)
+        {
+            var (window, area) = (Box(), Box());
+            var bars = Enumerable.Range(0, random.Next(4)).Select(_ => Box()).ToArray();
+            var (x, y) = BarRule.Off(window, bars, area);
+            Assert.Equal(window.Left, x);
+            BarRule.Covers(window, area, false);
+            // Where the moved window can be named at all, it lies on no bar.
+            var bottom = y + ((long)window.Bottom - window.Top);
+            if (bars.Length > 0 && window.Bottom > window.Top && bottom <= int.MaxValue)
+                Assert.DoesNotContain(bars, bar => BarRule.Covers(new(x, y, window.Right, (int)bottom), bar, false));
+        }
+    }
+
+    [Fact]
+    public void TheWindowThatWasUnderThePointerAtThePressIsHeldUntilTheButtonIsUp()
+    {
+        var held = new HeldWindow();
+        Assert.Equal(0, held.Look(false, false, 0, 1000));
+        Assert.Equal(7, held.Look(true, true, 7, 1030));
+        Assert.Equal(7, held.Look(true, false, 0, 1500));
+        Assert.Equal(0, held.Look(false, false, 0, 1530));
+        Assert.Equal(0, held.Look(true, false, 0, 1560));
+    }
+
+    [Fact]
+    public void AnotherPressHoldsOnlyWhatItWasOn()
+    {
+        var held = new HeldWindow();
+        held.Look(false, false, 0, 1000);
+        held.Look(true, true, 7, 1030);
+        // Up and down again between two looks, on nothing.
+        Assert.Equal(0, held.Look(true, true, 0, 1060));
+        // A click that was over before the look.
+        Assert.Equal(0, held.Look(false, true, 9, 1090));
+    }
+
+    [Fact]
+    public void APressThatWasNotSeenInTimeHoldsNothing()
+    {
+        var held = new HeldWindow();
+        Assert.Equal(0, held.Look(true, true, 7, 1000));
+        held.Look(false, false, 0, 2000);
+        Assert.Equal(0, held.Look(true, true, 7, 2000 + HeldWindow.Seen + 1));
+        Assert.Equal(0, held.Look(true, false, 0, 2000 + HeldWindow.Seen + 30));
     }
 
     [Fact]

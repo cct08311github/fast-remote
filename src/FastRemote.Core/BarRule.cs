@@ -7,9 +7,13 @@ namespace FastRemote.Core;
 public static class BarRule
 {
     /// <summary>Whether this window lies on a part of the bar that can be seen: at least a pixel each way, and not cloaked.</summary>
-    public static bool Covers(PlaceBox window, PlaceBox bar, bool isCloaked) =>
-        !isCloaked && Math.Min(window.Right, bar.Right) - Math.Max(window.Left, bar.Left) >= 1
-        && Math.Min(window.Bottom, bar.Bottom) - Math.Max(window.Top, bar.Top) >= 1;
+    public static bool Covers(PlaceBox window, PlaceBox bar, bool isCloaked) => !isCloaked && Lies(window, window.Top, window.Bottom, bar);
+
+    // In long, so that no numbers that Windows or a test can name are too large.
+    private static bool Lies(PlaceBox window, long top, long bottom, PlaceBox bar) =>
+        Shared(window.Left, window.Right, bar.Left, bar.Right) >= 1 && Shared(top, bottom, bar.Top, bar.Bottom) >= 1;
+
+    private static long Shared(long from, long to, long otherFrom, long otherTo) => Math.Min(to, otherTo) - Math.Max(from, otherFrom);
 
     /// <summary>
     /// The new top left corner of a window that covers a bar. It is not moved sideways. It goes right below or right above
@@ -17,20 +21,22 @@ public static class BarRule
     /// bottom, else the one where the most of its height is inside. The lower of two that are equally good.
     /// </summary>
     /// <param name="window">The window as it is now.</param>
-    /// <param name="bars">All bars, at least one. Right below the lowest is always free, so there is always a place.</param>
+    /// <param name="bars">All bars. Right below the lowest is free, so there is a place.</param>
     /// <param name="area">The monitor of the covered bar.</param>
     public static (int X, int Y) Off(PlaceBox window, IReadOnlyList<PlaceBox> bars, PlaceBox area)
     {
-        var height = window.Bottom - window.Top;
-        var y = bars.SelectMany(bar => new[] { bar.Bottom, bar.Top - height })
-            .Where(y => !bars.Any(bar => Covers(new(window.Left, y, window.Right, y + height), bar, false)))
-            .OrderByDescending(y => y >= area.Top && (long)y + height <= area.Bottom)
+        var height = (long)window.Bottom - window.Top;
+        bool IsInside(long y) => y >= area.Top && y + height <= area.Bottom;
+        var place = bars.SelectMany(bar => new[] { bar.Bottom, bar.Top - height })
+            .Where(y => y is >= int.MinValue and <= int.MaxValue && !bars.Any(bar => Lies(window, y, y + height, bar)))
+            .OrderByDescending(IsInside)
             // Among those that are wholly inside, all have the same height there, and the nearest counts.
-            .ThenByDescending(y => Math.Max(0, Math.Min((long)y + height, area.Bottom) - Math.Max(y, area.Top)))
-            .ThenBy(y => y >= area.Top && (long)y + height <= area.Bottom ? Math.Abs((long)y - window.Top) : 0)
+            .ThenByDescending(y => Math.Max(0, Shared(y, y + height, area.Top, area.Bottom)))
+            .ThenBy(y => IsInside(y) ? Math.Abs(y - window.Top) : 0)
             .ThenByDescending(y => y)
-            .First();
-        return (window.Left, y);
+            .Select(y => (int?)y)
+            .FirstOrDefault();
+        return (window.Left, place ?? (bars.Count == 0 ? window.Top : bars.Max(bar => bar.Bottom)));
     }
 }
 
@@ -55,10 +61,20 @@ public sealed class BarGuard<T> where T : notnull
     /// </summary>
     public const int Most = 20;
 
+    /// <summary>A longer time over which they are counted as well, in milliseconds.</summary>
+    public const int Long = 60_000;
+
+    /// <summary>
+    /// So many moves within <see cref="Long"/> are put up with. It ends one that comes back too slowly for <see cref="Most"/>
+    /// and still is on the bar again and again.
+    /// </summary>
+    public const int MostInLong = 60;
+
     private sealed class Moves
     {
         public readonly Queue<long> Times = [];
         public readonly Dictionary<nint, long> Last = [];
+        public long MovedAt;
     }
 
     private readonly Dictionary<T, Moves> _all = [];
@@ -71,12 +87,44 @@ public sealed class BarGuard<T> where T : notnull
         // Only those that still hold a move back, so that a process which makes new windows does not fill this up.
         foreach (var (old, at) in its.Last)
             if (now - at >= Apart) its.Last.Remove(old);
-        while (its.Times.TryPeek(out var first) && now - first >= Span) its.Times.Dequeue();
+        while (its.Times.TryPeek(out var first) && now - first >= Long) its.Times.Dequeue();
         its.Times.Enqueue(now);
-        its.Last[window] = now;
-        return (true, its.Times.Count > Most);
+        (its.Last[window], its.MovedAt) = (now, now);
+        return (true, its.Times.Count > MostInLong || its.Times.Count(at => now - at < Span) > Most);
     }
+
+    /// <summary>Whether a window of any connection was moved within <see cref="Span"/>, and can so come back.</summary>
+    public bool HasMovedRecently(long now) => _all.Values.Any(its => now - its.MovedAt < Span);
 
     /// <summary>The connection has ended.</summary>
     public void Forget(T who) => _all.Remove(who);
+}
+
+/// <summary>
+/// The window that the person may be dragging: the one that was under the pointer when a button went down, for as long as
+/// it is held. It is not moved off a bar meanwhile.
+/// </summary>
+public sealed class HeldWindow
+{
+    /// <summary>
+    /// The press is seen at a look. Only when the look before was no longer ago than this, in milliseconds, is what is under
+    /// the pointer taken for what was pressed on.
+    /// </summary>
+    public const int Seen = 100;
+
+    private long? _lookedAt;
+    private nint _window;
+
+    /// <summary>At every look. The window that is held now, or 0.</summary>
+    /// <param name="isDown">Any button.</param>
+    /// <param name="wasPressed">Since the look before.</param>
+    /// <param name="pressedOn">The top window that the program finds under the pointer at a new press, else 0.</param>
+    public nint Look(bool isDown, bool wasPressed, nint pressedOn, long now)
+    {
+        var isKnown = now - _lookedAt <= Seen;
+        _lookedAt = now;
+        if (wasPressed || !isDown) _window = 0;
+        if (pressedOn != 0) _window = isDown && isKnown ? pressedOn : 0;
+        return _window;
+    }
 }

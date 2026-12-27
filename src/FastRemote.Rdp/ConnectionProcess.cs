@@ -138,13 +138,7 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
         finally
         {
             // Still set when the start failed. Its profile is deleted only once no process is left in it.
-            var ended = true;
-            if (made.Process != 0)
-            {
-                TerminateProcess(made.Process, 1);
-                if (container is not null) ended = WaitForSingleObject(made.Process, EndWait) == 0;
-                CloseHandle(made.Process);
-            }
+            if (made.Process != 0) TerminateProcess(made.Process, 1);
             if (made.Thread != 0) CloseHandle(made.Thread);
             if (job != 0) CloseHandle(job);
             if (token != 0) CloseHandle(token);
@@ -163,10 +157,26 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
             {
                 if (capabilities[i].Sid != 0) LocalFree(capabilities[i].Sid);
             }
-            if (ended) container?.Dispose();
-            else container?.Keep();
+            // Last, when this end has closed what it held. Not waited for: this is the thread of the main window, and the
+            // end of a process and what is withdrawn from a container take their time. A program that ends before that is
+            // done leaves the record, for the clean-up at the next start.
+            if (container is not null) _ = EndContainer(made.Process, container);
+            else if (made.Process != 0) CloseHandle(made.Process);
         }
     }
+
+    // Takes over the handle of the process, 0 when none was made.
+    private static Task EndContainer(nint process, AppContainer container) => Task.Run(() =>
+    {
+        var ended = true;
+        if (process != 0)
+        {
+            ended = WaitForSingleObject(process, EndWait) == 0;
+            CloseHandle(process);
+        }
+        if (ended) container.Dispose();
+        else container.Keep();
+    });
 
     private static nint MakeJob()
     {

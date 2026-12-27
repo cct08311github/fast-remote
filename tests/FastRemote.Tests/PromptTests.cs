@@ -217,6 +217,89 @@ public sealed class PromptTests
     }
 
     [Fact]
+    public void TheClickedPromptIsBroughtForwardOnlyWhenTheButtonIsUp()
+    {
+        var clicks = Seeing(Prompt);
+        Look(clicks, true, true, Prompt, 30, Prompt);
+        // Held for long while the keyboard has not come: it stays clicked.
+        for (var now = 60; now <= 2000; now += 30)
+        {
+            Look(clicks, true, false, Prompt, now, Prompt);
+            Assert.Equal(0, clicks.TakeToFront(true, false));
+            clicks.Focus(Other, now);
+        }
+        Assert.Equal(Prompt, clicks.Answering);
+        Assert.Equal(0, clicks.TakeToFront(false, true));
+        Look(clicks, false, false, Prompt, 2010, Prompt);
+        Assert.Equal(Prompt, clicks.TakeToFront(false, false));
+        Assert.Equal(0, clicks.TakeToFront(false, false));
+        // Brought forward and the keyboard still does not come.
+        clicks.Focus(Other, 2600);
+        Assert.Equal(0, clicks.Answering);
+    }
+
+    [Fact]
+    public void APressElsewhereLeavesNothingToBringForward()
+    {
+        var clicks = Seeing(Prompt);
+        Look(clicks, true, true, Prompt, 30, Prompt);
+        Look(clicks, true, true, Other, 60, Prompt);
+        Look(clicks, false, false, Other, 90, Prompt);
+        Assert.Equal(0, clicks.TakeToFront(false, false));
+    }
+
+    private const int Down = -32768;
+
+    [Fact]
+    public void APressAfterTheButtonsWereReadIsLeftForTheNextLookOnce()
+    {
+        var late = new LatePress();
+        late.Start(0, 0);
+        Assert.True(late.Wait(Down | 1, 0, true));
+        // The next look knows of the press, and does not wait again.
+        var (left, right) = late.Start(Down, 0);
+        Assert.Equal((Down | 1, 0), (left, right));
+        Assert.False(late.Wait(Down, 0, true));
+        // Nor the one after it, while the button is held.
+        Assert.Equal((Down, 0), late.Start(Down, 0));
+        Assert.False(late.Wait(Down, 0, true));
+    }
+
+    [Fact]
+    public void NeverAtTwoLooksInARow()
+    {
+        var late = new LatePress();
+        late.Start(0, 0);
+        Assert.True(late.Wait(0, 1, true));
+        Assert.Equal((0, 1), late.Start(0, 0));
+        Assert.False(late.Wait(1, 0, true));
+        Assert.Equal((1, 0), late.Start(0, 0));
+    }
+
+    [Theory]
+    [InlineData(Down)]
+    [InlineData(1)]
+    public void APressThatTheLookKnowsOfMakesNothingWait(int atStart)
+    {
+        var late = new LatePress();
+        late.Start(atStart, 0);
+        Assert.False(late.Wait(1, 0, true));
+    }
+
+    [Fact]
+    public void APressElsewhereIsKeptAndNotWaitedFor()
+    {
+        var late = new LatePress();
+        late.Start(0, 0);
+        Assert.False(late.Wait(1, 0, false));
+        Assert.Equal((1, 0), late.Start(0, 0));
+        late.Start(0, 0);
+        late.Wait(1, 0, false);
+        late.Drop();
+        Assert.Equal((0, 0), late.Start(0, 0));
+    }
+
+    [Fact]
     public void APressOnAnotherWindowEndsTheClick()
     {
         var clicks = Seeing(Prompt);

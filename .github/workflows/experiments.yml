@@ -23,8 +23,9 @@ jobs:
   experiments:
     if: github.event.label.name == 'run-experiments'
     runs-on: windows-latest
-    # Above the limits of the steps together, so that a slow step does not take the upload of what was measured with it.
-    timeout-minutes: 40
+    # The steps with a limit of their own come to 34 minutes; checking out, restore and the upload come on top. The job
+    # has room for those, so that a slow step does not take the upload of what was measured with it.
+    timeout-minutes: 50
     steps:
       # The head commit itself, not its merge with main, which can differ from one run to the next.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

@@ -78,15 +78,17 @@ internal sealed partial class RdpProcess : IDisposable
     private static AppContainer Contain(string? recordedHost)
     {
         var clock = Stopwatch.StartNew();
+        // A new name is given to one key at most, the one below. A fixed name of the self-tests can have entries from before.
         var container = Program.LoopbackContainers ? AppContainer.CreateForLoopbackTest(Program.Containers, ControlRecord.Withdraw)
-            : AppContainer.Create(Program.Containers, Containers.NewName(), ControlRecord.Withdraw);
+            : AppContainer.Create(Program.Containers, Containers.NewName(), sid => recordedHost is null || ControlRecord.Withdraw(sid, recordedHost));
         try
         {
             if (recordedHost is not null) ControlRecord.Allow(recordedHost, container.SidText);
         }
         catch
         {
-            container.Dispose();
+            // Not waited for on the thread of the main window.
+            _ = Task.Run(container.Dispose);
             throw;
         }
         LastContainerMilliseconds = clock.ElapsedMilliseconds;

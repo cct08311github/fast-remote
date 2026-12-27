@@ -45,6 +45,9 @@ internal static partial class LiveTest
         window.Book.Change(i => i with { Accounts = [.. i.Accounts, rdp, ssh, wrong], Hosts = [desk, shell, refused, twin, .. i.Hosts] });
         window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == twin.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
 
+        // In the corner of the screen, so that the made-up prompts, which have a fixed place, do not come up on the head of
+        // a tab, from where they would be moved away.
+        window.Position = default;
         var frame = window.TryGetPlatformHandle()!.Handle;
         var sizeFile = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_SIZE_FILE") ?? "";
         var skipsAtStart = RdpTab.SkipsCertificateForTests;
@@ -1329,6 +1332,9 @@ internal static partial class LiveTest
             var answer = accepts ? "Yes" : "No";
             var button = Native.Inside(prompt).FirstOrDefault(w => Native.ClassOf(w) == "Button" && Native.ReadText(w).Replace("&", "") == answer);
             Require(button != 0, $"The {about} has no button \"{answer}\".");
+            // What happens to the keyboard from before the press on, told only when the first click does not end it.
+            var traced = Keyboard.Trace;
+            Keyboard.Trace = [];
             if (button != 0)
             {
                 var (left, down) = Native.At(button, 10, 0.5);
@@ -1343,6 +1349,8 @@ internal static partial class LiveTest
             }
             var watching = Watch();
             await Until(10, IsDone, "", required: false);
+            if (button != 0 && !IsDone()) foreach (var line in Keyboard.Trace ?? []) Console.WriteLine($"fact trace {line}");
+            Keyboard.Trace = traced;
             if (button != 0 && !IsDone()) isClickedAgain = await TellWhyItStays(tab, prompt, button, level, about, IsDone);
             await watching;
             Require(button == 0 || isInTime, $"The button of the {about} did not end anything within 30 s.");

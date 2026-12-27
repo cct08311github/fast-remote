@@ -104,6 +104,8 @@ internal static class Necessary
         "full screen",
         "leaving full screen with its key",
         "a window of a connection does not stay on the bar",
+        "a window of a connection does not stay on the status line",
+        "a window of a connection does not stay on the head of its tab",
         "a prompt in full screen needs a click",
         "after a prompt without the keyboard the picture has to be pressed",
         "a prompt in full screen over the connection with the keyboard needs a click",

@@ -27,11 +27,13 @@ internal sealed class FrameBar : Border
         var right = Look.Row(8);
         right.Children.AddRange(buttons);
         DockPanel.SetDock(right, Dock.Right);
-        DockPanel.SetDock(_hint, Dock.Right);
+        _hint.HorizontalAlignment = HorizontalAlignment.Right;
+        DockPanel.SetDock(name, Dock.Left);
         name.VerticalAlignment = right.VerticalAlignment = VerticalAlignment.Center;
-        // In a bar that is too narrow the buttons get their room first, then the hint, which is cut short, then the name.
+        // In a bar that is too narrow the buttons get their room first, then the name, which tells where the person is, and
+        // the hint gets what is left and is cut short.
         name.ClipToBounds = true;
-        Child = new DockPanel { Children = { right, _hint, name } };
+        Child = new DockPanel { Children = { right, name, _hint } };
     }
 
     /// <summary>A button of the bar. It takes no keyboard focus from a terminal.</summary>

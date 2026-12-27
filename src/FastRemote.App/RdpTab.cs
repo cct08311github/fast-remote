@@ -314,6 +314,8 @@ internal sealed partial class RdpTab : Tab
                 var wasConnecting = State == TabState.Connecting;
                 EndProcess();
                 // These codes mean that there was no connection at all. A timeout is not one: it can come after the password.
+                // Unlike with a record that differs, this goes by what the process says, so that a host that cannot be reached
+                // does not stop the other tabs of its account. It decides only whether those go on to their own hosts.
                 NothingSent = !_wasIn && report.Code is (260 or 520 or 516);
                 var (title, text, wrongPassword) = RdpReasons.Explain(report.Code, report.Extended, _wasIn, _savedPassword,
                     // Asked only for the one code that it can explain.
