@@ -283,20 +283,6 @@ public sealed partial record Inventory
         }
         return written.Count == 0 ? result : result with { Hosts = [.. result.Hosts.Select(h => written.TryGetValue(h.Id, out var options) ? h with { Options = options } : h)] };
     }
-
-    /// <summary>
-    /// Makes what counts for this host the defaults for all hosts, sharing included. What nobody has said stays unsaid, so
-    /// that it keeps following the program.
-    /// </summary>
-    public Inventory WithDefaultsFrom(Host host)
-    {
-        // The host first, then its groups, then the old defaults.
-        var options = host.Options ?? new HostOptions();
-        foreach (var group in GroupsOf(host))
-            if (group.Options is { } theirs) options = options.Over(theirs);
-        if (Defaults is { } usual) options = options.Over(usual);
-        return this with { Defaults = options.IsEmpty ? null : options };
-    }
 }
 
 /// <summary>A word that this program does not know counts as not set, and does not make the whole file unreadable.</summary>

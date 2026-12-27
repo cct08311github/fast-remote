@@ -56,7 +56,6 @@ public sealed class SettingsTests : IDisposable
         var all = With(null, new() { Sound = Sound.Here }, null, null);
         all = all with { Groups = [all.Groups[0] with { Parent = Sample.Databases }, all.Groups[1]] };
         Assert.Equal(Sound.Here, all.SettingsOf(all.Hosts[0]).Sound.Value);
-        Assert.Equal(Sound.Here, all.WithDefaultsFrom(all.Hosts[0]).Defaults!.Sound);
     }
 
     [Fact]
@@ -192,18 +191,6 @@ public sealed class SettingsTests : IDisposable
         foreach (var option in Enum.GetValues<Option>()) left = left!.Without(option);
         Assert.Null(left);
         Assert.Equal(Enum.GetValues<Option>().Length, typeof(Settings).GetProperties().Length);
-    }
-
-    [Fact]
-    public void KeepsWhatCountsForAHostAsTheDefaults()
-    {
-        var all = With(new() { Themes = true, Sound = Sound.There }, new() { Sound = Sound.Here, ColorDepth = 24 }, new() { Drives = "D" }, new() { ColorDepth = 32 });
-        var next = all.WithDefaultsFrom(all.Hosts[0]);
-        // What nobody has said stays unsaid.
-        Assert.Equal(new HostOptions { Themes = true, Sound = Sound.Here, ColorDepth = 32, Drives = "D" }, next.Defaults);
-        var other = next.SettingsOf(Sample.Host("b", "b.test"));
-        Assert.Equal((Sound.Here, Layer.Defaults), (other.Sound.Value, other.Sound.Layer));
-        Assert.Null(new Inventory().WithDefaultsFrom(Sample.Host("b", "b.test")).Defaults);
     }
 
     [Fact]
