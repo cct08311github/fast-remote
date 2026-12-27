@@ -29,7 +29,7 @@ public sealed class SettingsTests : IDisposable
             (s.AdminSession.Value, s.Screen.Value, s.SmartSizing.Value, s.ColorDepth.Value, s.Sound.Value, s.WindowsKeys.Value, s.Clipboard.Value));
         Assert.Equal(("", false, false, false), (s.Drives.Value, s.Printers.Value, s.SerialPorts.Value, s.SmartCards.Value));
         Assert.Equal((true, true, true, true, true), (s.Wallpaper.Value, s.Themes.Value, s.DragContents.Value, s.MenuAnimation.Value, s.BitmapCache.Value));
-        Assert.Equal((null, true, 14, "default"), (s.Scaling.Value, s.Reconnect.Value, s.FontSize.Value, s.ColorScheme.Value));
+        Assert.Equal((null, true, 14, "default", ""), (s.Scaling.Value, s.Reconnect.Value, s.FontSize.Value, s.ColorScheme.Value, s.FontFamily.Value));
         Assert.Equal(Layer.BuiltIn, s.Sound.Layer);
     }
 
@@ -64,11 +64,12 @@ public sealed class SettingsTests : IDisposable
         Assert.True(new HostOptions
         {
             Scaling = 99, FontSize = 73, ColorDepth = 15, Size = new ScreenSize(199, 1000), Sound = (Sound)7, Screen = (ScreenMode)7,
-            WindowsKeys = (WindowsKeys)(-1), ColorScheme = "\u202e\u0001",
+            WindowsKeys = (WindowsKeys)(-1), ColorScheme = "\u202e\u0001", FontFamily = "\u202e\u0001",
         }.IsEmpty);
         Assert.Null(new HostOptions { Size = new ScreenSize(1000, 8193) }.Size);
         Assert.Equal((500, 6, 200, 8192), (new HostOptions { Scaling = 500 }.Scaling, new HostOptions { FontSize = 6 }.FontSize,
             new HostOptions { Size = new(200, 8192) }.Size!.Width, new HostOptions { Size = new(200, 8192) }.Size!.Height));
+        Assert.Equal(100, new HostOptions { FontFamily = new string('a', 300) }.FontFamily!.Length);
         Assert.Equal("CDE", new HostOptions { Drives = "cDe" }.Drives);
         // What is not such a list of letters shares no drive, also not the ones of the layer above.
         foreach (var unknown in new[] { "none", "off", "all", "C:", "C:*", "C,D", "DC", "CC", "磁碟" })
@@ -130,7 +131,7 @@ public sealed class SettingsTests : IDisposable
             AdminSession = false, Screen = ScreenMode.Fixed, Size = new(1280, 720), SmartSizing = false, ColorDepth = 32, Sound = Sound.Here,
             WindowsKeys = WindowsKeys.FullScreenOnly, Clipboard = false, Drives = "D", Printers = true, SerialPorts = true, SmartCards = false,
             Wallpaper = true, Themes = true, DragContents = true, MenuAnimation = true, BitmapCache = false, Scaling = 0, Reconnect = false,
-            FontSize = 20, ColorScheme = "Solar",
+            FontSize = 20, ColorScheme = "Solar", FontFamily = "細明體",
         };
         Store().Save(With(mine, mine, null, mine));
         var (back, trust) = Store().Load();
@@ -185,7 +186,7 @@ public sealed class SettingsTests : IDisposable
             AdminSession = false, Screen = ScreenMode.Fixed, Size = new(1280, 720), SmartSizing = false, ColorDepth = 32, Sound = Sound.Here,
             WindowsKeys = WindowsKeys.RemoteComputer, Clipboard = false, Drives = "D", Printers = true, SerialPorts = true, SmartCards = true,
             Wallpaper = true, Themes = true, DragContents = true, MenuAnimation = true, BitmapCache = false, Scaling = 100, Reconnect = false,
-            FontSize = 20, ColorScheme = "x",
+            FontSize = 20, ColorScheme = "x", FontFamily = "auto",
         };
         HostOptions? left = all;
         foreach (var option in Enum.GetValues<Option>()) left = left!.Without(option);

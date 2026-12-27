@@ -1,15 +1,23 @@
 namespace FastRemote.Terminal;
 
 [Flags]
-public enum Style : byte { None = 0, Bold = 1, Faint = 2, Italic = 4, Underline = 8, Inverse = 16, Hidden = 32, Strike = 64 }
+public enum Style : byte
+{
+    None = 0, Bold = 1, Faint = 2, Italic = 4, Underline = 8, Inverse = 16, Hidden = 32, Strike = 64,
+    /// <summary>Only on the last place of a line: the line was full and the text goes on in the next one. It draws nothing.</summary>
+    Wrapped = 128,
+}
 
 /// <summary>
 /// One place on the screen. A color is 0 for the usual one, 0x01000000 + index for the palette and 0x02RRGGBB for any other.
-/// A wide character has its text in the first place, and the second one has <see cref="Tail"/>.
+/// A wide character has its text in the first place, and the second one has <see cref="Tail"/>. <see cref="Filler"/> is a place
+/// that a wide character left empty because it did not fit; it shows nothing and is not part of any copy.
 /// </summary>
 public record struct Cell(int Text, uint Front, uint Back, Style Style)
 {
     public const int Tail = -1;
+    /// <summary>A control character, which no server can put in a cell, and blank for everything that looks for blanks.</summary>
+    public const int Filler = '\v';
     public const uint Palette = 0x01000000, Exact = 0x02000000;
     public static readonly Cell Empty = new(' ', 0, 0, Style.None);
 }

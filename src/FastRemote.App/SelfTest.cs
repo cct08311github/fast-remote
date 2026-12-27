@@ -747,6 +747,8 @@ internal static class SelfTest
                 await AllMonitors(window, tab, Require, Settle);
                 await OwnWindow(window, tab, other, Require, Save, Settle);
 
+                await TerminalSelfTest.Run(window, tab, other, Require, Save, Settle);
+
                 window.Find("資料");
                 await Settle(400);
                 Save(window.SearchBox, "search");

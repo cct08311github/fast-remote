@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Input;
 using Avalonia.Controls.Primitives;
+using Avalonia.VisualTree;
 using Avalonia.Layout;
 using Avalonia.Threading;
 using FastRemote.Core;
@@ -21,6 +22,11 @@ internal sealed class SshTab : Tab
     private readonly TerminalView _view;
     private readonly DockPanel _screen;
     private readonly Parser _parser;
+    private readonly FindBar _find;
+    private readonly SnippetList _snippets;
+    private readonly Control[] _tools;
+    // The keyboard was last in the search or the list of commands, not in the terminal.
+    private bool _inBox;
     private Link? _link;
     private CancellationTokenSource? _stop;
     private Trial.Connection? _trial;
@@ -60,8 +66,130 @@ internal sealed class SshTab : Tab
         bar.ValueChanged += (_, e) => { if (!following) _view.ScrollTo((int)Math.Round(bar.Maximum - e.NewValue)); };
         _view.SizeInTextChanged += SizeChanged;
         DockPanel.SetDock(bar, Dock.Right);
-        _screen = new DockPanel { Children = { bar, _view } };
+        _find = new FindBar(_view, CloseFind);
+        _snippets = new SnippetList(() => Book.Now.SnippetsFor(Listed), Use, EditSnippets, CloseSnippets);
+        // Both lie over the terminal, so that its size in characters stays while they are open.
+        _screen = new DockPanel { Children = { bar, new Panel { ClipToBounds = true, Children = { _view, _find, _snippets } } } };
         Content.Children.Insert(0, _screen);
+        _find.GotFocus += (_, _) => _inBox = true;
+        _snippets.GotFocus += (_, _) => _inBox = true;
+        _view.GotFocus += (_, _) => _inBox = false;
+        _screen.AddHandler(InputElement.KeyDownEvent, (_, e) =>
+        {
+            if (e.KeyModifiers != (KeyModifiers.Control | KeyModifiers.Shift) || e.Key is not (Key.F or Key.P)) return;
+            e.Handled = true;
+            if (e.Key == Key.F) OpenFind();
+            else OpenSnippets();
+        }, RoutingStrategies.Tunnel);
+        _tools = [Tool("尋找", "尋找（Ctrl+Shift+F）", OpenFind), Tool("常用指令", "常用指令（Ctrl+Shift+P）", OpenSnippets)];
+        // Only while the terminal is shown, and what lies over it goes with it.
+        _screen.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != Visual.IsVisibleProperty) return;
+            foreach (var tool in _tools) tool.IsVisible = _screen.IsVisible;
+            if (_screen.IsVisible) return;
+            _find.Close();
+            _snippets.Close();
+            _inBox = false;
+        };
+        Appearance();
+    }
+
+    private static Button Tool(string text, string tip, Action click)
+    {
+        var button = Look.Button(text, click);
+        (button.Height, button.Focusable, button.VerticalAlignment, button.Margin) = (26, false, VerticalAlignment.Center, new Thickness(0, 0, 6, 0));
+        ToolTip.SetTip(button, tip);
+        return button;
+    }
+
+    public override IReadOnlyList<Control> Tools => _tools;
+    public bool ShowsTerminal => _screen.IsVisible;
+    /// <summary>For the self-test.</summary>
+    public FindBar Finder => _find;
+    public SnippetList Snippets => _snippets;
+
+    /// <summary>The host as the list has it now.</summary>
+    private Host Listed => Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) ?? Host;
+
+    private void Appearance()
+    {
+        var settings = Book.Now.SettingsOf(Listed);
+        var scheme = ColorScheme.Named(settings.ColorScheme.Value);
+        _view.Appearance(TerminalLooks.Family(settings.FontFamily.Value), settings.FontSize.Value, scheme);
+        _screen.Background = Look.Rgb(scheme.Back);
+    }
+
+    protected override void AfterListChanged()
+    {
+        Appearance();
+        _snippets.Refresh();
+    }
+
+    public void OpenFind()
+    {
+        if (!_screen.IsVisible) return;
+        _snippets.Close();
+        var selected = _view.SelectedText();
+        Window.TakeKeyboardBack();
+        _find.Open(selected.Length > 0 && !selected.Contains('\n') ? selected : null);
+    }
+
+    private void CloseFind()
+    {
+        _find.Close();
+        _inBox = false;
+        TakeKeyboard();
+    }
+
+    public void OpenSnippets()
+    {
+        if (!_screen.IsVisible) return;
+        if (_find.IsVisible) _find.Close();
+        Window.TakeKeyboardBack();
+        _snippets.Open();
+    }
+
+    private void CloseSnippets()
+    {
+        _snippets.Close();
+        _inBox = false;
+        TakeKeyboard();
+    }
+
+    private async void EditSnippets()
+    {
+        CloseSnippets();
+        await Window.ShowSnippets();
+    }
+
+    /// <summary>A saved command goes the way of a paste. Only one that says so runs by itself, and in production after a question.</summary>
+    private async void Use(Snippet snippet)
+    {
+        var link = _link;
+        if (State != TabState.Connected)
+        {
+            _snippets.Say("目前沒有連線，指令不會送出。");
+            return;
+        }
+        CloseSnippets();
+        if (snippet.RunNow && Book.Now.PlaceOf(Listed) == Place.Production)
+        {
+            var whole = new ScrollViewer { MaxHeight = 170, Content = new SelectableTextBlock { Text = snippet.Text, FontFamily = Look.Fixed, TextWrapping = Avalonia.Media.TextWrapping.Wrap } };
+            if (Window.Current != this || !await Ask.Show(Window.Front, $"在「{Host.Name}」直接執行「{snippet.Name}」？", "這是正式環境。指令送出後會立刻執行。", "執行", danger: true, more: whole)) return;
+        }
+        else if (Paste.Lines(snippet.Text) > 1)
+        {
+            bool before;
+            using (_view.Enter()) before = _view.Text.BracketedPaste;
+            if (!await MayPaste(snippet.Text, before, careful: true)) return;
+        }
+        // After a question this can be another tab, or another connection, or none.
+        if (Window.Current != this || State != TabState.Connected || !ReferenceEquals(link, _link)) return;
+        bool bracketed;
+        using (_view.Enter()) bracketed = _view.Text.BracketedPaste;
+        _view.ScrollTo(0);
+        _view.Send(Paste.Prepare(snippet.Text, bracketed) + (snippet.RunNow ? "\r" : ""));
     }
 
     private bool MayType() => !OperatingSystem.IsWindows() || !Window.SearchBox.IsVisible && !Keyboard.IsHeld;
@@ -73,6 +201,7 @@ internal sealed class SshTab : Tab
     public void Pretend(string output)
     {
         using (_view.Enter()) _parser.Take(Encoding.UTF8.GetBytes(output));
+        _find.Stale();
         ShowScreen();
         Set(TabState.Connected, "已連線");
         _view.Redraw();
@@ -265,6 +394,7 @@ internal sealed class SshTab : Tab
         while (output.Length > 0)
         {
             output = output[_view.Take(_parser, output)..];
+            _find.Stale();
             _view.Redraw();
         }
     }
@@ -323,7 +453,10 @@ internal sealed class SshTab : Tab
         link.Out.Writer.TryWrite(bytes);
     }
 
-    private Task<bool> MayPaste(string text, bool bracketed)
+    private Task<bool> MayPaste(string text, bool bracketed) => MayPaste(text, bracketed, careful: false);
+
+    /// <param name="careful">After an Enter that chose something: the same Enter held a moment must not say yes.</param>
+    private Task<bool> MayPaste(string text, bool bracketed, bool careful)
     {
         var production = Book.Now.PlaceOf(Host) == Place.Production;
         // The clipboard is read a moment after the key, and the person can have gone to another tab since.
@@ -331,7 +464,7 @@ internal sealed class SshTab : Tab
         if (bracketed && !production) return Task.FromResult(true);
         var lines = Paste.Lines(text);
         var preview = new SelectableTextBlock { Text = string.Join('\n', Paste.Prepare(text, false).Split('\r').Take(8)), FontFamily = Look.Fixed, MaxHeight = 170 };
-        return Ask.Show(Window.Front, $"貼上 {lines} 行到「{Host.Name}」？", production ? "這是正式環境。每一行都可能立刻執行。" : "每一行都可能立刻執行。", "貼上", danger: production, more: preview);
+        return Ask.Show(Window.Front, $"貼上 {lines} 行到「{Host.Name}」？", production ? "這是正式環境。每一行都可能立刻執行。" : "每一行都可能立刻執行。", "貼上", danger: production, careful: careful, more: preview);
     }
 
     /// <summary>While a window edge is dragged the server hears only about the last size.</summary>
@@ -358,6 +491,9 @@ internal sealed class SshTab : Tab
         Window.TakeKeyboardBack();
         // Not by itself after a search that ended without the person going back.
         if (OperatingSystem.IsWindows() && Keyboard.IsHeld) Window.KeepToFrame();
+        // What was being typed into a box over the terminal must not go to the server after a look at another window.
+        else if (_inBox && _find.IsVisible) _find.FocusBox();
+        else if (_inBox && _snippets.IsVisible) _snippets.FocusBox();
         else _view.Focus();
     }
 
@@ -378,5 +514,9 @@ internal sealed class SshTab : Tab
         if (_trial is not null) _trial.End = "已取消";
     }
 
-    public override void Close() => End();
+    public override void Close()
+    {
+        _find.Close();
+        End();
+    }
 }

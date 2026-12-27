@@ -198,12 +198,12 @@ public sealed partial class Store(string folder, IProtection protection)
 
     /// <summary>
     /// Takes out everything that decides where a password goes: the passwords, the addresses that were approved for them, the
-    /// SSH servers that were accepted, and the key files. Also every option that shares something with a server, in all three
+    /// SSH servers that were accepted, and the key files. Also the saved commands, which would run on servers, and every option that shares something with a server, in all three
     /// layers, and the clipboard is turned off.
     /// </summary>
     private static Inventory Doubt(Inventory inventory) => inventory with
     {
-        Accounts = [.. inventory.Accounts.Select(a => a with { Secret = null })], Servers = [],
+        Accounts = [.. inventory.Accounts.Select(a => a with { Secret = null })], Servers = [], Snippets = [],
         Hosts = [.. inventory.Hosts.Select(h => h with { Allowed = null, KeyFile = null, Options = h.Options?.WithoutSharing() })],
         Groups = [.. inventory.Groups.Select(g => g with { Options = g.Options?.WithoutSharing() })],
         Defaults = (inventory.Defaults?.WithoutSharing() ?? new HostOptions()) with { Clipboard = false }, Doubted = true,
@@ -216,6 +216,7 @@ public sealed partial class Store(string folder, IProtection protection)
         && i.Groups.All(g => g is { Name: not null } && Enum.IsDefined(g.Place))
         && i.Accounts.All(a => a is { Name: not null, User: not null, Domain: not null } && Enum.IsDefined(a.Protocol))
         && i.SmartGroups.All(g => g is { Name: not null } && (g.Protocol is not { } p || Enum.IsDefined(p)) && (g.Place is not { } place || Enum.IsDefined(place)))
+        && i.Snippets.All(s => s is { Name: not null, Text: not null })
         && i.Servers.All(s => s is { Host: not null, Kind: not null, Fingerprint: not null });
 
     private bool IsSigned(ReadOnlySpan<byte> signature, ReadOnlySpan<byte> json)
