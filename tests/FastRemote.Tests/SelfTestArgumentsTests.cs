@@ -17,6 +17,18 @@ public class SelfTestArgumentsTests
         Assert.Equal((SelfTestKind.Incomplete, null), SelfTestArguments.Read([name, ""]));
     }
 
+    [Theory]
+    [InlineData(SelfTestKind.Window, "made-up", true)]
+    [InlineData(SelfTestKind.Input, "made-up", true)]
+    [InlineData(SelfTestKind.Silence, "made-up", true)]
+    [InlineData(SelfTestKind.LowSignIn, "made-up", true)]
+    [InlineData(SelfTestKind.Window, null, false)]
+    [InlineData(SelfTestKind.Silence, "", false)]
+    [InlineData(SelfTestKind.None, "made-up", false)]
+    [InlineData(SelfTestKind.Incomplete, "made-up", false)]
+    public void OnlyASelfTestMayLeaveACheckOut(SelfTestKind kind, string? folder, bool may) =>
+        Assert.Equal(may, SelfTestArguments.IsSelfTest(kind, folder));
+
     [Fact]
     public void AnythingElseIsNoSelfTest()
     {

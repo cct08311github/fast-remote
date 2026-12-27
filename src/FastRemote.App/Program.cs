@@ -11,6 +11,9 @@ namespace FastRemote.App;
 
 internal static partial class Program
 {
+    /// <summary>Set once at the start. Without it the switches of the self-tests that leave a protection out have no effect.</summary>
+    public static bool IsSelfTest { get; private set; }
+
     [STAThread]
     private static int Main(string[] arguments)
     {
@@ -24,6 +27,7 @@ internal static partial class Program
         var (kind, folder) = SelfTestArguments.Read(arguments);
         // Before the list, the single instance and any window.
         if (kind == SelfTestKind.Incomplete) return 2;
+        IsSelfTest = SelfTestArguments.IsSelfTest(kind, folder);
         // Before anything secret is in memory: the connection processes cannot read this process.
         if (OperatingSystem.IsWindows()) HostBook.ProcessProtected = Labels.ProtectProcess();
 

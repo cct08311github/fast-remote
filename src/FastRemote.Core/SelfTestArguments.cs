@@ -19,4 +19,7 @@ public static class SelfTestArguments
             [var name, ..] when name.StartsWith("--selftest", StringComparison.Ordinal) => (SelfTestKind.Incomplete, null),
             _ => (SelfTestKind.None, null),
         };
+
+    /// <summary>Whether this is a run of a self-test, the only kind of run that may leave a check out.</summary>
+    public static bool IsSelfTest(SelfTestKind kind, string? folder) => kind is not (SelfTestKind.None or SelfTestKind.Incomplete) && folder is { Length: > 0 };
 }
