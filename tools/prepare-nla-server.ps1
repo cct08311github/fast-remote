@@ -1,6 +1,6 @@
 # Sets up, on a throwaway machine of GitHub only, a Remote Desktop server inside WSL that does not share the accounts of
-# Windows, and trusts its certificate, as prepare-loopback.ps1 does for the machine's own. For the check of a sign-in at
-# low integrity, tests/FastRemote.WindowsCheck/LowSignIn.cs.
+# Windows. Its certificate is not trusted, so the program asks about it, as for a person's server. For the check of a
+# sign-in at low integrity, tests/FastRemote.WindowsCheck/LowSignIn.cs.
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This changes the settings of the computer. It only runs on GitHub.' }
 $env:WSL_UTF8 = '1'
@@ -33,7 +33,11 @@ $env:WSLENV = 'TARGET_PASSWORD'
 Copy-Item "$PSScriptRoot\nla-server.sh" "$dir\target.sh"
 wsl -d target -u root -- bash -c "tr -d '\r' < /mnt/c/target/target.sh > /root/target.sh && bash /root/target.sh"
 if ($LASTEXITCODE) { throw "the target was not set up: $LASTEXITCODE" }
-Import-Certificate -FilePath "$dir\target.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+# The check is about a certificate that Windows does not trust.
+$thumbprint = [Security.Cryptography.X509Certificates.X509Certificate2]::new("$dir\target.cer").Thumbprint
+foreach ($store in 'Cert:\LocalMachine\Root', 'Cert:\CurrentUser\Root') {
+    if (Test-Path "$store\$thumbprint") { throw "the server's certificate is already trusted in $store" }
+}
 
 $address = '127.0.0.1'
 if ($version -eq 2) { $address = ((wsl -d target -u root -- hostname -I) -split '\s+')[0] }
@@ -55,3 +59,4 @@ if (-not $listening) { Get-Content "$dir\server.log" | Where-Object { $_ -notmat
 "FASTREMOTE_NLA_SERVER=${address}:3390" >> $env:GITHUB_ENV
 "FASTREMOTE_NLA_EVENTS=$dir\events.txt" >> $env:GITHUB_ENV
 "FASTREMOTE_NLA_LOG=$dir\server.log" >> $env:GITHUB_ENV
+"FASTREMOTE_NLA_CERTIFICATE=$dir\target.cer" >> $env:GITHUB_ENV

@@ -1334,7 +1334,20 @@ internal static partial class LiveTest
                 var (left, down) = Native.At(button, 10, 0.5);
                 await Stage($"click {left} {down}");
             }
-            await Until(30, () => accepts && level == "medium" ? tab.State != TabState.Connecting : tab.State == TabState.Ended, "", required: false);
+            bool IsDone() => accepts && level == "medium" ? tab.State != TabState.Connecting : tab.State == TabState.Ended;
+            // Watched beside what follows, so that telling why it stays does not give it more time.
+            var (sinceClick, isInTime, isClickedAgain) = (Stopwatch.StartNew(), false, false);
+            async Task Watch()
+            {
+                while (!(isInTime = IsDone()) && sinceClick.Elapsed.TotalSeconds <= 30) await Task.Delay(20);
+            }
+            var watching = Watch();
+            await Until(10, IsDone, "", required: false);
+            if (button != 0 && !IsDone()) isClickedAgain = await TellWhyItStays(tab, prompt, button, level, about, IsDone);
+            await watching;
+            Require(button == 0 || isInTime, $"The button of the {about} did not end anything within 30 s.");
+            // What the second click does is only told.
+            Require(!isClickedAgain, $"The first click on the button of the {about} did not end it.");
             await Task.Delay(1000);
             var isAsking = Native.PromptOf(tab.ProcessId) != 0;
             Console.WriteLine($"fact {about}: after the button the connection is {tab.State}, {(connected ? "it was signed in" : "never signed in")}, {(isAsking ? "a window is still there" : "no window")}, card \"{tab.CardText.ReplaceLineEndings(" | ")}\", front {Native.ClassOf(Native.GetForegroundWindow())} of {Native.ProcessNumber(Native.GetForegroundWindow())}");
@@ -1348,6 +1361,40 @@ internal static partial class LiveTest
             window.Close(tab);
             await Task.Delay(500);
             if (accepts && level == "medium") await BringBack(about);
+        }
+
+        // For a warning that stays after its button was clicked: whether the click missed, another window took the place,
+        // or the connection process stopped answering. True when the button was clicked a second time.
+        async Task<bool> TellWhyItStays(RdpTab tab, nint prompt, nint button, string level, string about, Func<bool> isDone)
+        {
+            var process = tab.ProcessId;
+            var connection = Watchdog.Find(process);
+            void Tell(string what) => Console.WriteLine($"fact {about}: {what.ReplaceLineEndings(" ")}");
+            string Of(nint window) => window == 0 ? "no window" : $"0x{window:X} {Native.ClassOf(window)} of {Native.ProcessNumber(window)}{(window == prompt ? " (the warning)" : window == button ? " (the button)" : "")}";
+            bool Responds() => Native.IsHungAppWindow(prompt) == 0 && Native.Answers(prompt);
+            Tell($"10 s after the button the connection is {tab.State}, the clicked warning is {Of(prompt)}");
+            // Not on this thread: a message to a window that has stopped waits, and the watchdog would take that for a stop here.
+            var lines = await Task.Run(() => Native.Shown().Where(w => Native.ProcessNumber(w) == (uint)process).Select(w =>
+                $"a window of the connection: {Of(w)}, title \"{Native.TextOf(w)}\", at {Native.Area(w)}, {(w == prompt ? "the original warning" : "not the original warning")}, "
+                + $"parts: {string.Join(", ", Native.Inside(w).Select(part => $"{Native.ClassOf(part)} \"{Native.ReadText(part)}\""))}").ToArray());
+            foreach (var line in lines) Tell(line);
+            var told = await Task.Run(() => $"the warning is {(Native.IsHungAppWindow(prompt) != 0 ? "HUNG" : "not hung")} and {(Native.Answers(prompt) ? "answers" : "does NOT answer")} a message");
+            Tell($"{told}; {(connection is null ? "the process is not watched any more" : $"{Volatile.Read(ref connection.Unanswered)} questions to the process are without an answer")}");
+            Tell($"the button is {(Native.IsWindowEnabled(button) != 0 ? "enabled" : "disabled")}, the focus is on {Of(Keyboard.WindowWithFocus())}, keys go to {Of(Keyboard.WindowWithKeyboard())}, in front is {Of(Native.GetForegroundWindow())}");
+            await Stage($"certificate-{level}-after");
+            await Stage($"stacks {process}");
+            var mayClick = await Task.Run(() => Responds() && Native.IsShown(prompt) && Native.ProcessNumber(prompt) == (uint)process && Native.Inside(prompt).Contains(button) && Native.IsShown(button));
+            if (isDone() || !mayClick)
+            {
+                Tell($"no second click: {(isDone() ? "it has ended meanwhile" : "the warning or its button is gone, or it does not respond")}");
+                return false;
+            }
+            var (left, down) = Native.At(button, 10, 0.5);
+            Tell($"a second click at {left},{down}, on {Of(Native.WindowAt(left, down))}");
+            await Stage($"click {left} {down}");
+            await Until(10, isDone, "", required: false);
+            Tell($"a second click {(isDone() ? "ended it" : "did not end it")}: the connection is {tab.State}");
+            return true;
         }
 
         async Task BringBack(string about)
@@ -1609,6 +1656,14 @@ internal static partial class LiveTest
             return new string(text, 0, (int)length);
         }
 
+        /// <summary>Whether the thread of a window takes a message within a second.</summary>
+        public static bool Answers(nint window)
+        {
+            nint result = 0;
+            const uint nothing = 0, abortIfHung = 2;
+            return SendMessageTimeoutW(window, nothing, 0, 0, abortIfHung, 1000, &result) != 0;
+        }
+
         /// <summary>The integrity level of a process, such as 0x2000 for medium, or 0.</summary>
         public static int Integrity(int process)
         {
@@ -1682,6 +1737,7 @@ internal static partial class LiveTest
         [LibraryImport("user32")] private static partial uint GetWindowThreadProcessId(nint window, uint* process);
         [LibraryImport("user32")] private static partial int IsWindowVisible(nint window);
         [LibraryImport("user32")] public static partial int IsWindowEnabled(nint window);
+        [LibraryImport("user32")] public static partial int IsHungAppWindow(nint window);
         [LibraryImport("user32")] private static partial nint GetAncestor(nint window, uint flags);
         [LibraryImport("user32")] public static partial nint GetWindow(nint window, uint which);
         [LibraryImport("user32")] public static partial nint GetForegroundWindow();

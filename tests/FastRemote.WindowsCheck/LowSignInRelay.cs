@@ -7,7 +7,8 @@ namespace FastRemote.WindowsCheck;
 /// Stands between the program and the server of the check at low integrity, and counts the connections. The server wants
 /// the X.224 negotiation first, and the product starts with TLS (PutNegotiateSecurity false). So for a client that starts
 /// with TLS the relay can do that one exchange with the server itself, asking for CredSSP, and then passes every byte on
-/// untouched. It reads nothing else.
+/// untouched. It reads nothing else. The program's own look at the certificate asks for TLS with an X.224 request of its
+/// own, so it is passed on as it is and sets neither of the two properties below; it does count as a connection.
 /// </summary>
 internal sealed class LowSignInRelay
 {

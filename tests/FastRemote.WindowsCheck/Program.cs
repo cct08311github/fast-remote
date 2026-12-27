@@ -411,6 +411,7 @@ void WholeProgram(string part, string at)
         else if (line.Split(' ') is ["stage", "other-at", var fromLeft, var fromTop]) other = MainWindow.ShowOther(int.Parse(fromLeft), int.Parse(fromTop));
         else if (line == "stage other-gone") other?.Dispose();
         else if (line.Split(' ') is ["stage", "click", var x, var y]) MainWindow.Click(int.Parse(x), int.Parse(y));
+        else if (line.Split(' ') is ["stage", "stacks", var id]) Stacks(id, app.Id, 480_000 - clock.ElapsedMilliseconds);
         else Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/{at}-{line[6..]}.png");
         app.StandardInput.WriteLine();
     }
@@ -433,6 +434,53 @@ void WholeProgram(string part, string at)
     Require(containment.Of(read) is not null, "The connection with the written certificate was not seen in a container without a warning.");
     Require(containment.Of(missing) is not null, "The connection without a written certificate was not seen in a container with a warning.");
     ran.Add("the control reads the certificate record in the container");
+}
+
+// The names of the functions that the threads of a connection process are in, for one that does not go on. Only told:
+// nothing here changes a result. No arguments and no memory are printed, and the symbols are kept out of the results.
+void Stacks(string id, int main, long left)
+{
+    try
+    {
+        using var target = Process.GetProcessById(int.Parse(id));
+        if (target.Id == main || target.ProcessName != Path.GetFileNameWithoutExtension(program))
+        {
+            Console.WriteLine($"    stacks: {id} is no connection process of this program");
+            return;
+        }
+        var debugger = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"Windows Kits\10\Debuggers\x64\cdb.exe");
+        if (!File.Exists(debugger))
+        {
+            Console.WriteLine($"    stacks: there is no {debugger}");
+            return;
+        }
+        // The 90 s of the debugger, and as much again and more for what the part still has to do.
+        if (left < 210_000)
+        {
+            Console.WriteLine($"    stacks: not taken, only {left / 1000} s are left of the time of this part");
+            return;
+        }
+        var symbols = Path.Combine(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(results))!, "symbols");
+        var start = new ProcessStartInfo(debugger, ["-p", id, "-pv", "-y", $"srv*{symbols}*https://msdl.microsoft.com/download/symbols", "-c", "~*kc 40;qd"])
+        {
+            RedirectStandardInput = true, RedirectStandardOutput = true,
+        };
+        using var debugging = Process.Start(start)!;
+        debugging.StandardInput.Close();
+        var output = debugging.StandardOutput.ReadToEndAsync();
+        if (!debugging.WaitForExit(90_000))
+        {
+            Console.WriteLine("    stacks: the debugger was ended after 90 s");
+            debugging.Kill(true);
+        }
+        if (!output.Wait(5000)) return;
+        // A thread, the heading of its frames, and the frames.
+        var lines = output.Result.Split('\n').Select(l => l.TrimEnd('\r'))
+            .Where(l => System.Text.RegularExpressions.Regex.IsMatch(l, @"^([.#\s]*\d+\s+Id: |\s*#\s+Call Site|[0-9a-f]{2}\s)")).Take(200).ToArray();
+        if (lines.Length == 0) Console.WriteLine("    stacks: the debugger showed none");
+        foreach (var line in lines) Console.WriteLine($"    stack: {line}");
+    }
+    catch (Exception problem) when (problem is not OutOfMemoryException) { Console.WriteLine($"    stacks: {problem.GetType().Name}: {problem.Message}"); }
 }
 
 // Of every container of all the starts of the program above.

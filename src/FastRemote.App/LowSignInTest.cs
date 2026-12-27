@@ -80,8 +80,6 @@ internal static class LowSignInTest
             (user, address, port, password) = (told[0], told[1], int.Parse(told[2]), told[3]);
         }
         RdpProcess.ShowsErrors = true;
-        // The relay of these checks is to count the connections of the control only.
-        RdpTab.SkipsCertificateForTests = true;
         Account Make(string name, string secret)
         {
             var id = Guid.NewGuid();
@@ -119,6 +117,8 @@ internal static class LowSignInTest
         window.Open(desk);
         var remote = (RdpTab)window.Current!;
         var reports = Hear(remote, "the first connection");
+        // The certificate first, as a person gets it: nothing trusts the server's one, so the program asks.
+        if (!await TrustCertificate()) return 1;
         if (!await Answer("question")) return 1;
         if (isShort) return await Short();
         await SignedIn(remote, reports);
@@ -130,6 +130,9 @@ internal static class LowSignInTest
             return remote.State == TabState.Ended && reports.Contains("disconnected") ? 3 : 1;
         }
         await Stage("activated signin");
+        NoWarning(remote, reports, "the first connection");
+        // The program that started this looks at what was written for the control.
+        await Stage($"certificate-record {address}");
         await Stage($"integrity integrity {remote.ProcessId}");
 
         // Up 15 s later, and the process answers what it is asked all the time.
@@ -244,8 +247,10 @@ internal static class LowSignInTest
         await Stage("mark");
         window.Open(window.Book.Now.Hosts.Single(h => h.Id == desk.Id));
         remote = (RdpTab)window.Current!;
-        await SignedIn(remote, Hear(remote, "the second connection"));
+        var heardAgain = Hear(remote, "the second connection");
+        await SignedIn(remote, heardAgain);
         Result("again", remote.State == TabState.Connected, $"the tab is {remote.State}: {remote.Detail}");
+        NoWarning(remote, heardAgain, "the second connection");
         await Stage("activated again");
         await Stage($"integrity again {remote.ProcessId}");
 
@@ -253,19 +258,23 @@ internal static class LowSignInTest
         await Stage("wrong-mark");
         window.Open(refused);
         var bad = (RdpTab)window.Current!;
-        Hear(bad, "the connection with a wrong password");
+        var heardWrong = Hear(bad, "the connection with a wrong password");
         if (await Answer("wrong"))
         {
             await Until(90, () => bad.State != TabState.Connecting);
             await Task.Delay(15_000);
             Result("wrong", bad.State == TabState.Ended && bad.Detail == "登入被拒絕" && window.Book.Now.Accounts.Single(a => a.Id == wrong.Id).Refused,
                 $"15 s later the tab is {bad.State}: \"{bad.Detail}\"");
-            await Stage("wrong-once");
+            NoWarning(bad, heardWrong, "the connection with a wrong password");
+            // Each Connect() looks at the certificate once, over a connection of its own, before it asks for anything:
+            // RdpTab.ConnectNow. Once so far.
+            await Stage("wrong-once 1");
             // Asking again opens the account instead of sending the same password.
             bad.Connect();
             Result("wrong", await Until(5, () => desktop.Windows.Any(w => w is AccountWindow)), "connecting once more asks for a new password");
             await Task.Delay(3000);
-            await Stage("wrong-once");
+            // Twice by now: connecting once more looked again, and then only asked.
+            await Stage("wrong-once 2");
             foreach (var open in desktop.Windows.OfType<AccountWindow>().ToArray()) open.Close();
         }
         window.Close(bad);
@@ -294,6 +303,8 @@ internal static class LowSignInTest
             await SignedIn(remote, reports);
             Result("control", reports.Contains("ready"), $"the connection reported: {string.Join(", ", reports.Distinct())}");
             var isIn = remote.State == TabState.Connected;
+            // What was written is in that user's own registry, which is not compared from outside.
+            if (isIn) NoWarning(remote, reports, "the connection");
             Result("signin", isIn, $"the tab is {remote.State}: \"{remote.Detail}\" {(isIn ? "" : remote.CardText)}");
             if (isIn) await Stage("activated signin");
             else await Stage("look signin");
@@ -315,12 +326,50 @@ internal static class LowSignInTest
             typeof(RdpTab).GetMethod("Happened", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(tab, [new SessionEvent("signed in")]);
         }
 
+        static bool IsCertificateCard(RdpTab tab) =>
+            tab.CardText.StartsWith("第一次連到這台主機", StringComparison.Ordinal) || tab.CardText.StartsWith("警告：", StringComparison.Ordinal);
+
+        // The card of the first connection to this place: nothing has started without it, and a real click says yes. The
+        // card stays behind the question about the password, which comes next.
+        async Task<bool> TrustCertificate()
+        {
+            Button? Yes() => remote.Content.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => b.Content as string == "連線並記住");
+            if (!await Until(15, () => IsCertificateCard(remote) && Yes() is { IsEffectivelyVisible: true, Bounds.Width: > 0 }))
+            {
+                await Stage("look certificate");
+                Result("certificate", false, $"no card about the certificate: the tab is {remote.State}, {remote.CardText}");
+                return false;
+            }
+            var isFirst = remote.ProcessId == 0 && !desktop.Windows.OfType<SmallWindow>().Any() && window.Book.Now.CertificateAt(address, port) is null;
+            // A yes in the first moment does not count, see QuestionRule.
+            await Task.Delay(1500);
+            var button = Yes()!;
+            var middle = button.PointToScreen(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2));
+            await Stage($"click {middle.X} {middle.Y}");
+            var isKept = await Until(5, () => window.Book.Now.CertificateAt(address, port) is { Length: > 0 });
+            if (!isKept) await Stage("look certificate");
+            Result("certificate", isFirst && isKept, $"the card came {(isFirst ? "before any process and any question" : "NOT before everything else")}, "
+                + $"and after a real click on its button the list {(isKept ? "has" : "does NOT have")} the certificate");
+            return isKept;
+        }
+
+        // With the certificate written down, neither the program nor the control asks or warns.
+        void NoWarning(RdpTab tab, List<string> heard, string which)
+        {
+            var isKept = window.Book.Now.CertificateAt(address, port) is { Length: > 0 };
+            Result("certificate", isKept && !IsCertificateCard(tab) && !heard.Contains("dialog shown"),
+                $"{which}: {(IsCertificateCard(tab) ? "a card about the certificate" : "no card")}, "
+                + $"{(heard.Contains("dialog shown") ? "A WARNING of the control" : "no warning of the control")}, the certificate {(isKept ? "is" : "is NOT")} in the list");
+        }
+
         // The question about a saved password: it is there, nothing has happened without it, and a real click says yes.
         async Task<bool> Answer(string item)
         {
             Button? Yes() => desktop.Windows.OfType<SmallWindow>().SelectMany(w => w.GetVisualDescendants()).OfType<Button>().FirstOrDefault(b => b.Content as string == "送出並連線");
             if (!await Until(15, () => Yes() is { Bounds.Width: > 0 })) { Result(item, false, "the question about sending the saved password did not appear"); return false; }
             var time = Stopwatch.StartNew();
+            // The certificate is accepted and no password has gone out: what the server noted until here is not the sign-in's.
+            if (item == "question") await Stage("checked");
             // A question of this kind takes no click in its first moment.
             await Task.Delay(1500);
             var yes = Yes()!;

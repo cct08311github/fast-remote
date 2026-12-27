@@ -17,7 +17,7 @@ namespace FastRemote.WindowsCheck;
 /// </summary>
 internal static unsafe partial class LowSignIn
 {
-    private static readonly string[] ForAUser = ["token", "question", "control", "connecting", "connection", "signin", "close", "nothing-left"];
+    private static readonly string[] ForAUser = ["token", "certificate", "question", "control", "connecting", "connection", "signin", "close", "nothing-left"];
     private const string Prefix = "standard-user ";
 
     public static int RunAsStandardUser(string program, string results, bool isChanged)
@@ -148,7 +148,8 @@ internal static unsafe partial class LowSignIn
                 catch (Exception problem) when (problem is not OutOfMemoryException) { Result(stage[1], false, $"{problem.GetType().Name}: {problem.Message}"); }
                 app.StandardInput.WriteLine(answer);
             }
-            set("connecting", relay.Connections > 0, $"{relay.Connections} connection(s) of the program arrived at the relay");
+            // The first is the look at the certificate; one more has to come from the connection itself.
+            set("connecting", relay.Connections > 1, $"{relay.Connections} connection(s) of the program arrived at the relay");
             var exit = app.WaitForExit(20_000) ? app.ExitCode : -1;
             var left = () => ProcessesOf(program).Except(already).Count();
             // Its exit code tells of the sign-in, which has a line of its own; -1 says that the program itself did not end.

@@ -1,8 +1,11 @@
 using System.Diagnostics;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Win32;
 
 namespace FastRemote.WindowsCheck;
 
@@ -25,7 +28,9 @@ internal static unsafe partial class LowSignIn
     [
         "question", "signin", "integrity", "up", "picture", "keys-reach", "keys-main", "keys-search", "keys-box", "switches",
         "keys-after", "up-after-resize", "close", "again", "wrong", "crash", "low-as-the-person", "nothing-left",
+        "certificate", "container",
     ];
+    private const string Servers = @"Software\Microsoft\Terminal Server Client\Servers";
     private const string Note = "note this program differs from the product in one value";
 
     public static int Run(string program, string results, bool isChanged)
@@ -65,12 +70,20 @@ internal static unsafe partial class LowSignIn
             if (!passed && list.Count(s => !s.Passed) == 1) Scene(results, item, appId, lastClick);
         }
 
+        // So that a certificate found there afterwards was written by this run.
+        Registry.CurrentUser.DeleteSubKeyTree($@"{Servers}\{Setting("FASTREMOTE_TEST_HOST")}", throwOnMissingSubKey: false);
+        // Looks at each connection process when the program says that it made a container for it.
+        using var containment = new Containment(text => Console.WriteLine($"  = {text}"));
+        // The server starts CredSSP as soon as TLS is up. The program's look at the certificate closes there without
+        // sending any of it, so the server notes this line for each look too, not only for a wrong password.
         const string refusal = "client authentication failure";
+        // Noted only for a password that does not fit.
+        const string wrongSecret = "Message Integrity Check (MIC) verification failed!";
         // The server writes one log for every run of this job.
         var activations = Count(serverLog, Activation);
         var (mark, neverTold) = (activations, false);
         var sawNote = false;
-        var (connectionsBefore, refusalsBefore) = (0, 0);
+        var (connectionsBefore, refusalsBefore, wrongSecretsBefore) = (0, 0, 0);
         (int Width, int Height) screenBefore = default;
         Process? watched = null;
         var folder = Directory.CreateDirectory($"{results}/app").FullName;
@@ -89,6 +102,7 @@ internal static unsafe partial class LowSignIn
             Console.WriteLine($"    {clock.ElapsedMilliseconds,6} ms: {line}");
             if (line.StartsWith(Note, StringComparison.Ordinal)) sawNote = true;
             if (line.StartsWith(NeverTold, StringComparison.Ordinal)) neverTold = true;
+            containment.Line(line);
             if (line.Split('\t') is ["result", var item, var verdict, var facts]) Set(item, verdict == "pass", facts);
             if (!line.StartsWith("stage ", StringComparison.Ordinal)) continue;
             var stage = line.Split(' ');
@@ -103,6 +117,7 @@ internal static unsafe partial class LowSignIn
             app.Input.Flush();
         }
         var exit = process.WaitForExit(20_000) ? process.ExitCode : -1;
+        if (containment.Problems.Length > 0) Set("container", false, string.Join("; ", containment.Problems));
 
         void Stage(string[] stage)
         {
@@ -123,6 +138,18 @@ internal static unsafe partial class LowSignIn
                     // A connection process gets no label of its own now, so what it has is only told.
                     Set(item, integrity == 0x1000 && Isolation.OnlyEveryonesPrivilege(privileges),
                         $"the connection process {connection} has integrity 0x{integrity:X}, the label \"{label}\" and the privileges {string.Join(" ", privileges)}");
+                    var inside = containment.Of(connection);
+                    Set("container", inside is not null && containment.Problems.Length == 0, inside is not null
+                        ? $"the connection process {connection} is in the AppContainer of its name {inside.Name}, with the two capabilities"
+                        : $"the connection process {connection} was not found in a container as it has to be: {string.Join("; ", containment.Problems)}");
+                    break;
+                case ["stage", "certificate-record", var host]:
+                    using (var key = Registry.CurrentUser.OpenSubKey($@"{Servers}\{host}"))
+                    using (var accepted = X509CertificateLoader.LoadCertificateFromFile(Setting("FASTREMOTE_NLA_CERTIFICATE")))
+                    {
+                        var isSame = key?.GetValue("CertHash") is byte[] stored && stored.AsSpan().SequenceEqual(SHA256.HashData(accepted.RawData));
+                        Set("certificate", isSame, $"CertHash for {host} {(isSame ? "is" : "is NOT")} the SHA-256 of the server's certificate");
+                    }
                     break;
                 case ["stage", "picture", var handle]:
                     var holder = (nint)long.Parse(handle);
@@ -169,11 +196,26 @@ internal static unsafe partial class LowSignIn
                     break;
                 case ["stage", "wrong-mark"]:
                     Thread.Sleep(1000);
-                    (connectionsBefore, refusalsBefore) = (relay.Connections, Count(serverLog, refusal));
+                    (connectionsBefore, refusalsBefore, wrongSecretsBefore) = (relay.Connections, Count(serverLog, refusal), Count(serverLog, wrongSecret));
                     break;
-                case ["stage", "wrong-once"]:
-                    var (connections, refusals) = (relay.Connections - connectionsBefore, Count(serverLog, refusal) - refusalsBefore);
-                    Set("wrong", connections == 1 && refusals == 1, $"the wrong password made {connections} connection(s), and the server refused {refusals} time(s)");
+                case ["stage", "wrong-once", var checks]:
+                    // One connection for each look at the certificate, and one that carries the password, once.
+                    var expected = int.Parse(checks) + 1;
+                    // The server writes a little later. Read once more after that, so that a line too many is seen.
+                    Until(5000, () => Count(serverLog, refusal) - refusalsBefore >= expected);
+                    Thread.Sleep(1000);
+                    var (connections, refusals, wrongSecrets) =
+                        (relay.Connections - connectionsBefore, Count(serverLog, refusal) - refusalsBefore, Count(serverLog, wrongSecret) - wrongSecretsBefore);
+                    Set("wrong", connections == expected && refusals == expected && wrongSecrets <= 1,
+                        $"the wrong password and {checks} look(s) at the certificate made {connections} connection(s), "
+                        + $"{refusals} line(s) of a failed authentication and {wrongSecrets} of a password that does not fit");
+                    break;
+                case ["stage", "checked"]:
+                    // What the server says about the look at the certificate is no part of the sign-in that is judged below.
+                    if (!Until(5000, () => Shared(serverLog) is var all && all[Math.Min(logBefore, all.Length)..].Contains(refusal, StringComparison.Ordinal)))
+                        Console.WriteLine("    the server has noted nothing of the look at the certificate");
+                    Thread.Sleep(500);
+                    logBefore = Shared(serverLog).Length;
                     break;
                 case ["stage", "kill", var id]:
                     using (var dying = Process.GetProcessById(int.Parse(id))) dying.Kill();
