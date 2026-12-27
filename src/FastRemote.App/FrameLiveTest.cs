@@ -254,13 +254,20 @@ internal static partial class FrameLiveTest
                 return;
             }
             var its = (nint)long.Parse(remote.TestPrompt!.Text!);
-            // Still there, not moved sideways, right above or below a place that is kept free, and on none of them.
+            // Where it may be put: all of the screen beside a full screen, else what the taskbar leaves.
+            PixelRect? Area() => window.Screens.ScreenFromWindow(window) is not { } screen ? null
+                : window.FullScreen != FullScreenMode.Off || window.WindowState == Avalonia.Controls.WindowState.FullScreen ? screen.Bounds : screen.WorkingArea;
+            // Still there, not moved sideways, wholly inside that from top to bottom, and on no place that is kept free. Right
+            // above or below one of them, or at the bottom of the area when the covered one reaches below that, as a status
+            // line behind the taskbar does.
             bool IsMoved() => IsWindowVisible(its) != 0 && BoxOf(its) is var box && box.Left == left && Bars().Append(bar).ToArray() is var kept
-                && kept.Any(b => box.Top == b.Bottom || box.Bottom == b.Top) && !kept.Any(b => BarRule.Covers(box, b, false));
+                && Area() is { } area && box.Top >= area.Y && box.Bottom <= area.Bottom
+                && (kept.Any(b => box.Top == b.Bottom || box.Bottom == b.Top) || box.Bottom == area.Bottom && bar.Bottom > area.Bottom)
+                && !kept.Any(b => BarRule.Covers(box, b, false));
             while (!IsMoved() && time.ElapsedMilliseconds < 1500) await Task.Delay(20);
             var took = time.ElapsedMilliseconds;
             var isOff = IsMoved();
-            Console.WriteLine($"fact frames: {step}: the window was {(isOff ? "" : "NOT ")}moved off after {took} ms");
+            Console.WriteLine($"fact frames: {step}: the window was {(isOff ? "" : "NOT ")}moved off after {took} ms; bar {bar}, window {BoxOf(its)}, area {Area()}");
             await Task.Delay(500);
             var isKept = remote.State == TabState.Connected && remote.ProcessId == process && Keyboard.Owner() == had;
             Require(isOff && IsMoved(), $"not so: {step}");
