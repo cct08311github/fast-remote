@@ -51,6 +51,9 @@ public sealed class KeyboardRule
     /// <summary>The person chose a tab or a host, pressed on a picture, or closed the search with Escape.</summary>
     public void Release() => IsHeld = false;
 
+    /// <summary>Another tab came to the front without the person choosing it. It stays until <see cref="Release"/>.</summary>
+    public void Hold() => IsHeld = true;
+
     /// <summary>The search was closed, for whatever reason. With a prompt open the person has not gone back to a connection.</summary>
     public void SearchClosed(bool hasPrompt)
     {

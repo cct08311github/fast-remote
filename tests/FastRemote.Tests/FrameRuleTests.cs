@@ -6,12 +6,25 @@ namespace FastRemote.Tests;
 public sealed class FrameRuleTests
 {
     [Theory]
-    [InlineData(false, false, FrameActivation.AsBefore)]
-    [InlineData(false, true, FrameActivation.AsBefore)]
-    [InlineData(true, true, FrameActivation.Choose)]
-    [InlineData(true, false, FrameActivation.Wait)]
-    public void Only_a_press_on_its_picture_chooses_the_tab_of_another_window(bool isAnotherTab, bool isPress, FrameActivation expected) =>
-        Assert.Equal(expected, FrameRule.OnActivation(isAnotherTab, isPress));
+    [InlineData(false, FrameActivation.AsBefore)]
+    [InlineData(true, FrameActivation.Wait)]
+    public void An_activation_alone_never_chooses(bool isAnotherTab, FrameActivation expected) =>
+        Assert.Equal(expected, FrameRule.OnActivation(isAnotherTab));
+
+    [Fact]
+    public void A_held_keyboard_stays_held_however_long_until_the_person_chooses()
+    {
+        var rule = new KeyboardRule();
+        Assert.True(rule.MayGive(false, false));
+        rule.Hold();
+        // Neither time nor an activation releases it.
+        Assert.False(rule.MayGive(false, false));
+        Assert.False(rule.MayOpen(false, false));
+        Assert.False(rule.MayTakeOnActivation(long.MaxValue));
+        rule.Release();
+        Assert.True(rule.MayGive(false, false));
+        Assert.True(rule.MayTakeOnActivation(long.MaxValue));
+    }
 
     [Theory]
     [InlineData(5, false, true, true)]

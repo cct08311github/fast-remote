@@ -1,13 +1,14 @@
 namespace FastRemote.Core;
 
-/// <summary>What an activation of one of the windows of the program means for the keyboard.</summary>
+/// <summary>What an activation of one of the windows of the program means for the tab in front.</summary>
 public enum FrameActivation
 {
     /// <summary>The tab in front stays the same, so everything is as with one window.</summary>
     AsBefore,
-    /// <summary>A press on a picture brought its window up: that chooses its tab.</summary>
-    Choose,
-    /// <summary>Another tab is in front now, and nothing gives its connection the keyboard until the person clicks it.</summary>
+    /// <summary>
+    /// The tab of that window is in front now, and the keyboard is held: no connection gets it until the program sees the
+    /// person press on the picture or choose a tab.
+    /// </summary>
     Wait,
 }
 
@@ -18,11 +19,11 @@ public enum FrameActivation
 public static class FrameRule
 {
     /// <summary>
-    /// Windows also activates a window by itself, when another one or a question goes away. What is typed then was meant for
-    /// another computer, so a change of the tab in front alone gives nobody the keyboard.
+    /// A window can become active without the person: Windows does it when another one goes away, and a connection can cause
+    /// it for the window that it is in. So an activation never gives anybody the keyboard.
     /// </summary>
-    public static FrameActivation OnActivation(bool isAnotherTab, bool isPressOnPicture) =>
-        !isAnotherTab ? FrameActivation.AsBefore : isPressOnPicture ? FrameActivation.Choose : FrameActivation.Wait;
+    /// <param name="isAnotherTab">The tab of that window is not the one in front.</param>
+    public static FrameActivation OnActivation(bool isAnotherTab) => isAnotherTab ? FrameActivation.Wait : FrameActivation.AsBefore;
 
     /// <summary>
     /// Whether the keys are with a window of a connection that is inside none of the windows of the program. Such a window is

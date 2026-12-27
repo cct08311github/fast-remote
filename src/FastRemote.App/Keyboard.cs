@@ -88,6 +88,18 @@ internal static unsafe partial class Keyboard
     /// <summary>The person chose a tab, or closed the search.</summary>
     public static void Release() => Rule.Release();
 
+    /// <summary>
+    /// Another window of the program has the tab in front now, without the person choosing it. No connection gets the
+    /// keyboard until a press on a picture or a chosen tab, and nothing seen before counts as such a press.
+    /// </summary>
+    public static void Hold()
+    {
+        Rule.Hold();
+        (_connection, _return, _isInPicture, _onPicture, _wasOnPicture) = (null, null, false, false, false);
+        Held.Drop();
+    }
+
+
     /// <summary>Whether the window of a connection may be open to input: not while the search or a prompt is open.</summary>
     public static bool MayOpen()
     {
@@ -399,25 +411,6 @@ internal static unsafe partial class Keyboard
 
     /// <summary>Whether the pointer is over this window, as it is when a click activates it.</summary>
     public static bool IsPointerOn(TopLevel window) => UnderPointer() is not 0 and var under && under == window.TryGetPlatformHandle()?.Handle;
-
-    /// <summary>
-    /// Whether the main button is down on the picture in this window: then a press brought the window up. Asked while the
-    /// window is activated, when the tab in front may still be that of another window.
-    /// </summary>
-    public static bool IsPressOnPicture(Window window)
-    {
-        const int isSwapped = 23;
-        if (!IsDown(GetSystemMetrics(isSwapped) != 0 ? 2 : 1) || !IsPointerOn(window)) return false;
-        var main = (Application.Current as FastRemoteApp)?.Window;
-        var its = window is TabWindow apart ? apart.Tab : null;
-        Point point;
-        if (main is null || GetCursorPos(&point) == 0) return false;
-        var area = stackalloc int[4];
-        foreach (var tab in main.Tabs)
-            if (tab is RdpTab { Holder: not 0 and var holder } && (its is null ? !main.IsApart(tab) : tab == its) && IsWindowVisible(holder) != 0 && GetWindowRect(holder, area) != 0
-                && point.X >= area[0] && point.X < area[2] && point.Y >= area[1] && point.Y < area[3]) return true;
-        return false;
-    }
 
     /// <summary>Another window is active now than the search. The looks that follow decide what that means.</summary>
     public static void SearchLeft()

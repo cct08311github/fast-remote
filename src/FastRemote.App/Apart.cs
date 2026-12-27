@@ -169,21 +169,25 @@ internal sealed partial class MainWindow
             if (!_apart.ContainsKey(other)) other.Content.IsVisible = other == tab;
     }
 
+    private Tab? ItsTab(Window frame) => frame is TabWindow apart ? apart.Tab : _shown;
+
     /// <summary>
-    /// The window that the person is at now has the tab in front. True when that is another tab than before. No hold on the
-    /// keyboard is released by this.
+    /// The window that was activated or pressed has the tab in front, The keyboard is held with
+    /// that: what was seen is no choice of a connection.
     /// </summary>
-    private bool Came(Window frame)
+    private FrameActivation Came(Window frame)
     {
-        var its = frame is TabWindow apart ? apart.Tab : _shown;
-        if (_selecting || its == Current) return false;
+        var its = ItsTab(frame);
+        var activation = FrameRule.OnActivation(!_selecting && its != Current);
+        if (activation == FrameActivation.AsBefore) return activation;
+        if (OperatingSystem.IsWindows()) Keyboard.Hold();
         Current = its;
         _justOpened = null;
         KeepToFrame();
         TakeKeyboardBack();
         AllowKeyboard();
         ShowTabs();
-        return true;
+        return activation;
     }
 
     /// <summary>What every window with tabs does with keys, presses and activations.</summary>
@@ -210,9 +214,7 @@ internal sealed partial class MainWindow
     private void Activation(Window frame)
     {
         _frameClicked = false;
-        // Read at once: the press that brought the window up is still down.
-        var isPress = OperatingSystem.IsWindows() && Keyboard.IsPressOnPicture(frame);
-        var activation = FrameRule.OnActivation(Came(frame), isPress);
+        var activation = Came(frame);
         if (OperatingSystem.IsWindows())
         {
             Keyboard.Note($"a window with tabs was activated: {activation}");
@@ -224,14 +226,12 @@ internal sealed partial class MainWindow
                 // to it, and give the search the keyboard back if it was neither.
                 if (!Keyboard.IsPointerOn(frame)) _search.Activate();
             }
-            else if (Keyboard.IsHeld && activation != FrameActivation.Choose) KeepToFrame();
+            else if (Keyboard.IsHeld) KeepToFrame();
         }
-        if (activation == FrameActivation.Wait) return;
+        if (activation != FrameActivation.AsBefore) return;
         Dispatcher.UIThread.Post(() =>
         {
-            if (!FrontIsActive || Front != frame || _search.IsVisible || Current is not { } tab) return;
-            if (activation == FrameActivation.Choose) { Select(tab); return; }
-            if (_frameClicked || tab.State != TabState.Connected) return;
+            if (_frameClicked || !FrontIsActive || Front != frame || _search.IsVisible || Current is not { State: TabState.Connected } tab) return;
             if (OperatingSystem.IsWindows())
             {
                 if (!Keyboard.MayTakeOnActivation())
