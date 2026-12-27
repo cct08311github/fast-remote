@@ -55,6 +55,8 @@ internal static class SilentHosts
         // The keyboard is with the dialog because of the click here, until it is seen somewhere else.
         var clicked = new bool[targets.Length];
         var notBefore = new long[targets.Length];
+        // The button "OK" of a dialog that a click reaches, and since when it has been so without a break.
+        var reached = new (nint Button, long Since)[targets.Length];
         // The first dialog stays open for longer than the time limit.
         var held = -1;
         var wrong = new List<string>();
@@ -109,7 +111,7 @@ internal static class SilentHosts
                         // Still set, so nothing here has closed it yet.
                         if (pressed[i] != 0)
                             wrong.Add(entered[i] && clock.ElapsedMilliseconds - pressed[i] <= 1000 ? $"host {i}: Enter answered the dialog" : $"host {i}: the dialog went away by itself");
-                        (shownAt[i], pressed[i], clicked[i]) = (0, 0, false);
+                        (shownAt[i], pressed[i], clicked[i], reached[i]) = (0, 0, false, default);
                         continue;
                     }
                     if (!mayAsk) { visible[i] = true; continue; }
@@ -117,6 +119,14 @@ internal static class SilentHosts
                     // Whether it has the keyboard without a click is seen by the watch, which looks far more often.
                     if ((int)MainWindow.Focus().Process != processes[i]) clicked[i] = false;
                     var now = clock.ElapsedMilliseconds;
+                    // Only a button that is the one button of its dialog and says "OK" is ever clicked.
+                    nint dialog = 0, button = 0;
+                    foreach (var window in shown)
+                        if (MainWindow.Buttons(window) is [var only] && MainWindow.ReadText(only).Replace("&", "") == "OK") (dialog, button) = (window, only);
+                    var (x, y) = button == 0 ? default : MainWindow.Middle(button);
+                    // Looked at every time, so that it is known also when a dialog came up from under another by itself.
+                    if (button == 0 || !MainWindow.IsAt(button, x, y)) reached[i] = default;
+                    else if (reached[i].Button != button) reached[i] = (button, now);
                     if (shownAt[i] == 0) shownAt[i] = now;
                     // A moment to fill itself, then one look and Enter, which is meant for the window of the program.
                     else if (pressed[i] == 0 && now - shownAt[i] > 1500)
@@ -140,25 +150,26 @@ internal static class SilentHosts
                     }
                     else if (pressed[i] != 0 && now - pressed[i] > (held == i && closed[i] == 0 ? ConnectLimit.Milliseconds + 5000 : 1000) && now >= notBefore[i] && closed[i] < 3)
                     {
-                        // Only a button that is the one button of its dialog and says "OK" is ever clicked.
-                        nint dialog = 0, button = 0;
-                        foreach (var window in shown)
-                            if (!asksPassword[i] && MainWindow.Buttons(window) is [var only] && MainWindow.ReadText(only).Replace("&", "") == "OK") (dialog, button) = (window, only);
-                        var (x, y) = button == 0 ? default : MainWindow.Middle(button);
+                        if (asksPassword[i]) (dialog, button) = (0, 0);
                         if (button != 0 && !MainWindow.IsAt(button, x, y))
                         {
                             // Dialogs of two processes can lie exactly on top of each other.
                             fact($"silent host {i}: the button \"OK\" is under another window, so its dialog is put on top");
                             MainWindow.Raise(dialog);
-                            // The program counts no press on a prompt that has just come up from under another window, and
-                            // takes the keyboard from it. A person has to see it first too.
-                            Thread.Sleep(PromptClicks.Stands + 300);
+                            Thread.Sleep(200);
                             if (!MainWindow.IsAt(button, x, y))
                             {
                                 fact($"silent host {i}: the button \"OK\" is covered, so it is not clicked in this round");
                                 notBefore[i] = clock.ElapsedMilliseconds + 1000;
                                 continue;
                             }
+                        }
+                        // The program counts no press on a prompt that has just come up from under another window, however it
+                        // came up, and takes the keyboard from it. A person has to see it first too.
+                        if (button != 0 && (reached[i].Button != button || clock.ElapsedMilliseconds - reached[i].Since < PromptClicks.Stands + 300))
+                        {
+                            if (reached[i].Button != button) reached[i] = (button, clock.ElapsedMilliseconds);
+                            continue;
                         }
                         if (!prompts[i]) wrong.Add($"host {i}: the program did not see the dialog as a prompt");
                         if (held == i && closed[i] == 0) fact($"silent host {i}: after {now - shownAt[i]} ms with the dialog the connection {(ends[i] is null ? "was still waiting" : "had ended")}");
@@ -170,8 +181,12 @@ internal static class SilentHosts
                             clicked[i] = true;
                             MainWindow.Click(x, y);
                             WatchKeyboard(i, dialog);
+                            var (isReached, front) = (MainWindow.IsAt(button, x, y), MainWindow.Front());
+                            // Looked at last: a dialog that has gone by now is not one that stayed.
                             if (MainWindow.IsShown(dialog))
-                                fact($"silent host {i}: after that click a click there {(MainWindow.IsAt(button, x, y) ? "still reaches \"OK\"" : "reaches another window")}, in front {MainWindow.Front()}");
+                                fact($"silent host {i}: after that click a click there {(isReached ? "still reaches \"OK\"" : "reaches another window")}, in front {front}");
+                            // What lies over what can have changed while nothing looked.
+                            Array.Clear(reached);
                         }
                         closed[i]++;
                         // The time limit goes on after a dialog, so the time allowed starts again.
