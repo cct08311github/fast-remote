@@ -41,7 +41,7 @@ internal sealed class SshTab : Tab
         // A press in the terminal is the person going back to it. With the search open the looks see to that.
         _view.AddHandler(InputElement.PointerPressedEvent, (_, _) =>
         {
-            if (!OperatingSystem.IsWindows() || Window.SearchBox.IsVisible || !Keyboard.IsHeld) return;
+            if (!OperatingSystem.IsWindows() || !Keyboard.IsHeld || !KeyboardRule.IsPressBack(Window.SearchBox.IsVisible, Window.IsAsking, Window.Current == this)) return;
             Keyboard.Release();
             Window.AllowKeyboard();
         }, RoutingStrategies.Tunnel, handledEventsToo: true);

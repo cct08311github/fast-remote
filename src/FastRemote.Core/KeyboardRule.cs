@@ -115,6 +115,12 @@ public sealed class KeyboardRule
     public static KeyboardGoes BackTo(bool isSearchOpen, bool hasConnection) =>
         isSearchOpen ? KeyboardGoes.ToSearch : hasConnection ? KeyboardGoes.ToConnection : KeyboardGoes.ToWindow;
 
+    /// <summary>
+    /// Whether a press that a terminal saw ends the hold. Not with the search open, where the looks see to it, not while
+    /// something is asked, and not for a tab that did not come to the front with its window.
+    /// </summary>
+    public static bool IsPressBack(bool isSearchOpen, bool isAsking, bool isInFront) => !isSearchOpen && !isAsking && isInFront;
+
     /// <summary>Whether a connection may be given the keyboard now.</summary>
     /// <param name="isSearchOpen">The search is open.</param>
     /// <param name="hasPrompt">A prompt of Windows waits.</param>

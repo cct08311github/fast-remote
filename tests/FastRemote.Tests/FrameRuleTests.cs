@@ -37,6 +37,14 @@ public sealed class FrameRuleTests
     }
 
     [Theory]
+    [InlineData(false, false, true, true)]
+    [InlineData(true, false, true, false)]
+    [InlineData(false, true, true, false)]
+    [InlineData(false, false, false, false)]
+    public void A_press_ends_the_hold_only_for_the_tab_in_front_with_nothing_asked(bool isSearchOpen, bool isAsking, bool isInFront, bool is_) =>
+        Assert.Equal(is_, KeyboardRule.IsPressBack(isSearchOpen, isAsking, isInFront));
+
+    [Theory]
     [InlineData(5, false, true, true)]
     // A connection in the picture of any window of the program is not a prompt.
     [InlineData(5, true, true, false)]
