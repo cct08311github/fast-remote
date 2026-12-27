@@ -1,0 +1,99 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using FastRemote.Core;
+
+namespace FastRemote.App;
+
+/// <summary>
+/// For the Windows checks, with a real connection: what only Windows can show of full screen and of a tab in a window of its
+/// own. The bar is not covered, the connection follows the size and is not made anew, and the keyboard protection neither
+/// lets a connection keep the keyboard from the frame nor takes one in its own window for a prompt.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal static partial class FrameLiveTest
+{
+    public static async Task Run(MainWindow window, string address, List<string> problems)
+    {
+        var id = Guid.NewGuid();
+        var account = new Account { Id = id, Name = "測試 視窗", User = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_USER") ?? "", Domain = Environment.MachineName, Secret = Secrets.Protect(Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? "", id.ToString()) };
+        var host = new Host { Id = Guid.NewGuid(), Name = "視窗測試", Address = address, Account = id };
+        window.Book.Change(i => i with { Accounts = [.. i.Accounts, account], Hosts = [.. i.Hosts, host] });
+        window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == host.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
+        foreach (var open in window.Tabs.ToArray()) window.Close(open);
+        window.WindowState = Avalonia.Controls.WindowState.Normal;
+        window.Activate();
+        window.Open(host);
+        var remote = (RdpTab)window.Current!;
+        if (!await Until(90, () => remote.State == TabState.Connected))
+        {
+            problems.Add($"frames: no connection ({remote.Detail}).");
+            return;
+        }
+        await Task.Delay(4000);
+        var (process, size) = (remote.ProcessId, remote.HolderSize);
+        bool HasKeys() => Keyboard.Owner() == remote.ProcessId;
+
+        window.ToggleFullScreen();
+        Require(await Until(10, () => remote.HolderSize.Width > size.Width && remote.HolderSize.Height > size.Height), "the picture does not grow in full screen");
+        await Task.Delay(1500);
+        Require(IsOursAbove(remote.Holder, (int)(FullScreenRule.BarHeight * window.RenderScaling / 2)), "something of another process covers the bar of full screen");
+        remote.TakeKeyboard();
+        Require(await Until(10, HasKeys), "the connection does not get the keyboard in full screen");
+        window.TakeKeyboardBack();
+        Require(await Until(5, () => Keyboard.Owner() == Environment.ProcessId), "the frame does not get the keyboard back in full screen");
+        window.ToggleFullScreen();
+        Require(await Until(10, () => remote.HolderSize == size), "the picture does not have its size again after full screen");
+
+        window.Detach(remote);
+        await Task.Delay(2000);
+        Require(remote.ProcessId == process && remote.State == TabState.Connected, "moving to a window of its own ended the connection");
+        Require(window.Front != window && window.IsFrame(GetAncestor(remote.Holder, 2)), "the picture is not inside the new window");
+        remote.TakeKeyboard();
+        Require(await Until(10, HasKeys), "the connection does not get the keyboard in its own window");
+        await Task.Delay(3000);
+        Require(HasKeys() && Keyboard.GrabsOf(process) == 0, "the protection takes a connection in its own window for one that grabs");
+        window.Activate();
+        Require(await Until(5, () => !HasKeys()), "a connection in another window keeps the keyboard when the main window is used");
+        await Task.Delay(1500);
+        Require(!HasKeys(), "activating the main window gave the keyboard to the connection of another window");
+
+        window.Return(remote);
+        await Task.Delay(2000);
+        Require(remote.ProcessId == process && remote.State == TabState.Connected && window.Front == window, "coming back ended the connection");
+        Require(window.IsFrame(GetAncestor(remote.Holder, 2)), "the picture is not back inside the main window");
+        window.Close(remote);
+        window.Book.Change(i => i with { Hosts = [.. i.Hosts.Where(h => h.Id != host.Id)], Accounts = [.. i.Accounts.Where(a => a.Id != id)] });
+        Console.WriteLine("fact frames: full screen and a window of its own checked");
+
+        void Require(bool good, string otherwise)
+        {
+            if (!good) problems.Add($"frames: {otherwise}.");
+        }
+        static async Task<bool> Until(int seconds, Func<bool> done)
+        {
+            var time = Stopwatch.StartNew();
+            while (!done())
+            {
+                if (time.Elapsed.TotalSeconds > seconds) return false;
+                await Task.Delay(50);
+            }
+            return true;
+        }
+    }
+
+    /// <summary>Whether the window in the middle of the bar, this far above the picture, is one of this program.</summary>
+    private static unsafe bool IsOursAbove(nint picture, int up)
+    {
+        var area = stackalloc int[4];
+        if (GetWindowRect(picture, area) == 0) return false;
+        uint owner = 0;
+        GetWindowThreadProcessId(WindowFromPoint((uint)((area[0] + area[2]) / 2) | (long)(area[1] - up) << 32), &owner);
+        return owner == Environment.ProcessId;
+    }
+
+    [LibraryImport("user32")] private static unsafe partial int GetWindowRect(nint window, int* area);
+    [LibraryImport("user32")] private static partial nint WindowFromPoint(long point);
+    [LibraryImport("user32")] private static unsafe partial uint GetWindowThreadProcessId(nint window, uint* process);
+    [LibraryImport("user32")] private static partial nint GetAncestor(nint window, uint which);
+}
