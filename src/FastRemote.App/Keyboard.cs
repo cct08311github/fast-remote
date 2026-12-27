@@ -807,8 +807,9 @@ internal static unsafe partial class Keyboard
     /// <summary>
     /// A prompt under the search can be neither seen nor reached, so the search moves off it. Only its place changes: it is
     /// not activated, keeps its place among the windows, and the keyboard stays where it is. A prompt that it uncovers has to
-    /// stand again before a press chooses it, see <see cref="PromptClicks.Saw"/>. Not while the pointer is on the search or a
-    /// button is down: a click meant for the search would go to what it uncovers. It is not moved back.
+    /// stand again before a press chooses it, see <see cref="PromptClicks.Uncovered"/>. Not while the pointer is on the search
+    /// or a button is down: a click meant for the search would go to what it uncovers. It does not go under the pointer, and
+    /// not more often than <see cref="SearchPlace.Moves"/> while it is open. It is not moved back.
     /// </summary>
     private static void KeepOffPrompts(SearchWindow box, nint search, bool isButtonDown, bool hasPrompt)
     {
@@ -819,18 +820,22 @@ internal static unsafe partial class Keyboard
             return;
         }
         var its = new PlaceBox(area[0], area[1], area[2], area[3]);
-        // Not one under a window of another program: that one hides it, wherever the search is.
-        var prompts = Places.Where(p => p.Over.All(w => ProcessOf(w) == Environment.ProcessId)).Select(p => new PlaceBox(p.Left, p.Top, p.Right, p.Bottom)).ToList();
+        var prompts = Places.Where(p => PromptRule.KeepsSearchOff(p.Over.Select(ProcessOf), Environment.ProcessId, Watchdog.Has)).Select(p => new PlaceBox(p.Left, p.Top, p.Right, p.Bottom)).ToList();
         Point pointer;
         var monitor = new MonitorInfo { Size = (uint)sizeof(MonitorInfo) };
         const uint nearest = 2;
-        if (!isButtonDown && GetCursorPos(&pointer) != 0 && !its.Contains(pointer.X, pointer.Y)
+        if (box.Moved < SearchPlace.Moves && !isButtonDown && GetCursorPos(&pointer) != 0 && !its.Contains(pointer.X, pointer.Y)
             && MonitorFromRect(area, nearest) is not 0 and var on && GetMonitorInfoW(on, &monitor) != 0
-            && SearchPlace.Away(its, prompts, new(monitor.WorkLeft, monitor.WorkTop, monitor.WorkRight, monitor.WorkBottom)) is var (x, y))
+            && SearchPlace.Away(its, prompts, new(monitor.WorkLeft, monitor.WorkTop, monitor.WorkRight, monitor.WorkBottom), (pointer.X, pointer.Y)) is var (x, y))
         {
             const uint onlyMove = 0x1 | 0x4 | 0x10;
             Note("the search moves off a prompt");
-            if (SetWindowPos(search, 0, x, y, 0, 0, onlyMove) != 0) its = new(x, y, x + its.Right - its.Left, y + its.Bottom - its.Top);
+            if (SetWindowPos(search, 0, x, y, 0, 0, onlyMove) != 0)
+            {
+                Clicks.Uncovered(Environment.TickCount64);
+                box.Moved++;
+                its = new(x, y, x + its.Right - its.Left, y + its.Bottom - its.Top);
+            }
         }
         box.SaysPrompt = prompts.Any(its.Overlaps);
     }

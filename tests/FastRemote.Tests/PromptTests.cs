@@ -52,6 +52,36 @@ public sealed class PromptTests
     }
 
     [Fact]
+    public void AfterTheSearchMovedThePointerOnAVisiblePartIsNotEnough()
+    {
+        const nint search = 99;
+        var clicks = new PromptClicks();
+        SeenPrompt partly = new(Prompt, 200, 200, 620, 420, [search]), free = new(Prompt, 200, 200, 620, 420, []);
+        foreach (var at in new long[] { 0, 500, 1000 }) Look(clicks, false, false, Prompt, at, [partly]);
+        clicks.Uncovered(1000);
+        Assert.Equal(0, Look(clicks, true, true, Prompt, 1030, [free]));
+        foreach (var at in new long[] { 1060, 1300, 1600 }) Look(clicks, false, false, Prompt, at, [free]);
+        Assert.Equal(Prompt, Look(clicks, true, true, Prompt, 1630, [free]));
+    }
+
+    [Fact]
+    public void AnAnsweredPromptStaysChosenWhenItIsUncovered()
+    {
+        var clicks = Seeing(Prompt);
+        Look(clicks, true, true, Prompt, 30, Prompt);
+        clicks.Uncovered(60);
+        Assert.Equal(Prompt, clicks.Answering);
+    }
+
+    [Theory]
+    [InlineData(new int[0], true)]
+    [InlineData(new[] { 1, 2, 3 }, true)]
+    [InlineData(new[] { 4 }, false)]
+    [InlineData(new[] { 1, 2, 4 }, false)]
+    public void TheSearchKeepsOffAPromptUnderThisProgramAndItsConnections(int[] over, bool keeps) =>
+        Assert.Equal(keeps, PromptRule.KeepsSearchOff(over, 1, process => process is 2 or 3));
+
+    [Fact]
     public void APromptThatWasThereBeforeIsClickedAtOnce()
     {
         var clicks = Seeing(Prompt);

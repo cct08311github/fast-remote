@@ -70,11 +70,15 @@ internal sealed class SearchWindow : Window
         set => (_waits.IsVisible, _keys.IsVisible) = (value, !value);
     }
 
+    /// <summary>How often it moved off a prompt since it was opened.</summary>
+    public int Moved { get; set; }
+
     /// <summary>For the self-test.</summary>
     public string Typed => _text.Text ?? "";
 
     public void Open(string start)
     {
+        if (!IsOpen) Moved = 0;
         // Over the window that the person is at.
         var front = _main.Front;
         // Over all monitors the middle of the window can be where no monitor is.

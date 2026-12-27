@@ -8,6 +8,13 @@ public enum PromptStep { Leave, TakeBack, Escalate }
 /// </summary>
 public static class PromptRule
 {
+    /// <summary>
+    /// Whether the search has to keep off this prompt: every window over it is of this program or of a connection of it.
+    /// Under one of another program it is hidden, wherever the search is.
+    /// </summary>
+    public static bool KeepsSearchOff(IEnumerable<int> over, int program, Func<int, bool> isConnection) =>
+        over.All(process => process == program || isConnection(process));
+
     /// <summary>What to do while a prompt has the keyboard. Escalate is for when taking it back did not work.</summary>
     public static PromptStep Next(bool wasClicked, bool wasTakenBack) => wasClicked ? PromptStep.Leave : wasTakenBack ? PromptStep.Escalate : PromptStep.TakeBack;
 
@@ -171,6 +178,16 @@ public sealed class PromptClicks
         else if (now - (_coveredAt ??= now) >= Behind) (Answering, _coveredAt) = (0, null);
         (_before, _seen) = (_seen, seen);
         (_lookedBefore, _lookedAt) = (_lookedAt, now);
+    }
+
+    /// <summary>
+    /// The program has just moved a window of its own off a prompt. Each one has to stand its time again, also for the next
+    /// look, before a press chooses it. An answered one stays chosen.
+    /// </summary>
+    public void Uncovered(long now)
+    {
+        foreach (var seen in (ReadOnlySpan<Dictionary<nint, (SeenPrompt Prompt, long Since, long Placed)>>)[_seen, _before])
+            foreach (var (window, its) in seen.ToArray()) seen[window] = (its.Prompt, now, its.Placed);
     }
 
     /// <summary>
