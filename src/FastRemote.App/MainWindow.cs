@@ -142,6 +142,8 @@ internal sealed partial class MainWindow : Window
         {
             if (open.State != TabState.Ended) { Select(open); await Ask.Tell(this, "這台主機已經有開著的分頁", "請先關閉那個分頁，再用其他帳號連線。"); return; }
             Close(open);
+            // It stays where it asks something, and a host gets no second tab.
+            if (TabOf(host) is not null) return;
         }
         var tab = Make(host);
         tab.Another = true;

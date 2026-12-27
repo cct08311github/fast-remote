@@ -152,6 +152,12 @@ internal sealed partial class MainWindow
     public void Return(Tab tab)
     {
         if (!_apart.TryGetValue(tab, out var window) || IsKeptByQuestion(tab)) return;
+        // Nor while the main window asks something, which the tab would come in under.
+        if (Question(this) is { } asked)
+        {
+            ShowQuestion(asked);
+            return;
+        }
         KeepToFrame();
         TakeKeyboardBack();
         // It can belong to the window that goes.
@@ -211,9 +217,10 @@ internal sealed partial class MainWindow
 
     private Window? Question(Window frame) => frame.OwnedWindows.FirstOrDefault(w => w != _search && w.IsVisible);
 
-    private void ShowQuestion()
+    private void ShowQuestion() => ShowQuestion(Frames.Select(Question).FirstOrDefault(w => w is not null));
+
+    private void ShowQuestion(Window? question)
     {
-        var question = Frames.Select(Question).FirstOrDefault(w => w is not null);
         var frame = question?.Owner as Window ?? Front;
         if (frame.WindowState == WindowState.Minimized) frame.WindowState = _unminimised.GetValueOrDefault(frame, WindowState.Normal);
         (question ?? frame).Activate();
@@ -222,8 +229,8 @@ internal sealed partial class MainWindow
     /// <summary>A window of one tab that asks something stays until that is answered: the question would go with it.</summary>
     private bool IsKeptByQuestion(Tab tab)
     {
-        if (!_apart.TryGetValue(tab, out var window) || Question(window) is null) return false;
-        ShowQuestion();
+        if (!_apart.TryGetValue(tab, out var window) || Question(window) is not { } question) return false;
+        ShowQuestion(question);
         return true;
     }
 
