@@ -17,7 +17,7 @@ public sealed class AppContainerTests : IDisposable
     private sealed class Fake(AppContainerTests test) : IContainerProfiles
     {
         public List<string> Calls { get; } = [];
-        public bool CreateFails, TextFails, DeleteFails;
+        public bool CreateFails, TextFails, DeleteFails, IsThere;
 
         private void Note(string what, string name) => Calls.Add($"{what}, record {(!File.Exists(test.Record(name)) ? "none" : test.Containers.Ownerless().Any(Let) ? "free" : "held")}");
 
@@ -30,6 +30,7 @@ public sealed class AppContainerTests : IDisposable
         public nint Create(string name)
         {
             Note("create", name);
+            if (IsThere) throw new ContainerException(ContainerFailure.Profile, unchecked((int)0x800700B7), "made up");
             return CreateFails ? throw new ContainerException(ContainerFailure.Profile, 5, "made up") : 7;
         }
 
@@ -100,6 +101,19 @@ public sealed class AppContainerTests : IDisposable
         Assert.Equal(afterTheProfile ? ContainerFailure.Token : ContainerFailure.Profile, failed.Failure);
         Assert.Equal(afterTheProfile ? ["create, record held", "free 7", "delete, record held"] : ["create, record held", "delete, record held"], windows.Calls);
         Assert.Equal(!canDelete, File.Exists(Record(name)));
+    }
+
+    [Fact]
+    public void AProfileThatWasThereAlreadyIsNotDeleted()
+    {
+        var windows = new Fake(this) { IsThere = true };
+        var name = Containers.NewName();
+        var failed = Assert.Throws<ContainerException>(() => AppContainer.Create(Containers, name, windows));
+        Assert.Equal(ContainerFailure.Profile, failed.Failure);
+        Assert.Equal(["create, record held"], windows.Calls);
+        var left = Assert.Single(Containers.Ownerless().ToList());
+        Assert.Equal(name, left.Name);
+        left.Dispose();
     }
 
     [Fact]

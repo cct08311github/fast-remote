@@ -35,6 +35,8 @@ public sealed unsafe partial class AppContainer : IDisposable
     /// <summary>internetClient and privateNetworkClientServer. A connection process has these capabilities and no other.</summary>
     public static readonly ImmutableArray<string> Capabilities = ["S-1-15-3-1", "S-1-15-3-3"];
     private const string LowIntegrity = "S-1-16-4096";
+    // HRESULT of ERROR_ALREADY_EXISTS.
+    internal const int AlreadyExists = unchecked((int)0x800700B7);
 
     private readonly ContainerRecord _record;
     private readonly IContainerProfiles _profiles;
@@ -50,7 +52,8 @@ public sealed unsafe partial class AppContainer : IDisposable
 
     /// <param name="containers">Where the record goes.</param>
     /// <param name="name">A new name, <see cref="Containers.NewName"/>; in a self-test one of <see cref="Containers.TestName"/>.</param>
-    /// <exception cref="ContainerException">No record or no profile. Nothing is left behind that has no record.</exception>
+    /// <exception cref="ContainerException">No record or no profile. Nothing is left behind that has no record. A profile
+    /// that was there already is left as it is, and so is its record, for a later clean-up.</exception>
     public static AppContainer Create(Containers containers, string name) => Create(containers, name, new WindowsProfiles());
 
     internal static AppContainer Create(Containers containers, string name, IContainerProfiles profiles)
@@ -63,6 +66,7 @@ public sealed unsafe partial class AppContainer : IDisposable
         }
         nint sid = 0;
         var made = false;
+        var wasThere = false;
         try
         {
             sid = profiles.Create(name);
@@ -70,13 +74,20 @@ public sealed unsafe partial class AppContainer : IDisposable
             made = true;
             return container;
         }
+        catch (ContainerException problem) when (problem.NativeErrorCode == AlreadyExists)
+        {
+            wasThere = true;
+            throw;
+        }
         finally
         {
             // Windows leaves the state of a profile open when making it failed. Deleting one that is not there succeeds.
             if (!made)
             {
                 if (sid != 0) profiles.Free(sid);
-                Delete(record, profiles);
+                // A process may live in a profile that was there already.
+                if (wasThere) record.Dispose();
+                else Delete(record, profiles);
             }
         }
     }
