@@ -9,7 +9,8 @@
 - 0.1.2 已交付（`5b354be`）。0.1.1 有安全問題，請改用 0.1.2。
 - **1.0 還不能交付。** 鍵盤保護、憑證先核對、清單新格式、連線設定、一次加入多台、整理主機、全螢幕與獨立視窗都已接上工作分支。
 - Windows 檢查 `check` 在 `be7d87c` 全部通過（run 52096641528）。`ime`、`ssh`、`low-sign-in` 在 `5b354be` 之後還沒跑。
-- 每條連線一個 AppContainer：第 1 到 4 步完成，其中第 3 步實測後不需要（run 52097180239）；第 5 步進行中。之後的提交**未在 Windows 驗證**。設計見 [design/appcontainer.md](design/appcontainer.md)。
+- 每條連線一個 AppContainer：第 1、2、4、5 步與第 6 步的說明已完成（`d07c1ea`），第 3 步實測後不需要。本機 991 項測試通過；內部安全審查到 `09a9355` 放行，之後的修正由主代理讀過差異。設計見 [design/appcontainer.md](design/appcontainer.md)。
+- 第 7 步的 Windows 檢查已寫（`dc11bb5`、`c1da6a6`），第一次執行是 run 52100874462，**結果未看，隔離尚未在 Windows 驗證**。
 
 | 審查 | 範圍 |
 |---|---|
@@ -18,8 +19,8 @@
 
 ## 下一步
 
-1. 完成隔離第 5 到 7 步。必量：遠端桌面元件在容器裡能否讀到 `CertHash`；讀不到時停下，不讓容器可寫，也不關掉憑證警告。
-2. 處理 Fable 提出的項目。
+1. 看 run 52100874462。必看「the control reads the certificate record in the container」：遠端桌面元件讀不到 `CertHash` 時停下回報，不讓容器可寫，也不關掉憑證警告。
+2. 處理 Fable 提出的項目，再看建立容器的時間（中位數 200 ms、最長 1000 ms 以內），超過就移到背景。
 3. 本機全部通過後，一次貼 `check-release`；通過後才貼 `run-low-sign-in`。
 4. 請 Fable 複查這個階段並修正，再換手。SSH 與 SFTP、批次指令、VNC、總覽、外觀由下一棒做，見 [plan.md](plan.md)。
 5. 出版前：原版程式登入一台真實 Windows 主機的證據；Fable 與 Gemini 完整審查；移除 `--selftest` 與 `--for-tests`。
