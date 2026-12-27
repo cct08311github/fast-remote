@@ -3,9 +3,12 @@ namespace FastRemote.Core;
 /// <summary>The size of a remote desktop in pixels, and the scaling of its text in percent.</summary>
 public readonly record struct DesktopSize(int Width, int Height, int Scale)
 {
+    /// <summary>The most pixels that a server takes in either direction.</summary>
+    public const int Largest = 8192;
+
     /// <summary>What a server takes: 200 to 8192 pixels with an even width, and 100 to 500 percent.</summary>
     public static DesktopSize Fit(int width, int height, int scale = 100) =>
-        new(Math.Clamp(width, 200, 8192) & ~1, Math.Clamp(height, 200, 8192), Math.Clamp(scale, 100, 500));
+        new(Math.Clamp(width, 200, Largest) & ~1, Math.Clamp(height, 200, Largest), Math.Clamp(scale, 100, 500));
 
     /// <summary>The second number that goes with the scaling. Windows knows only three.</summary>
     public int DeviceScale => Scale >= 180 ? 180 : Scale >= 140 ? 140 : 100;

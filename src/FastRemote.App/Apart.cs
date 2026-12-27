@@ -22,6 +22,7 @@ internal sealed class TabWindow : Window
         (Width, Height, MinWidth, MinHeight, Background, Icon) = (1024, 700, 480, 320, Look.Frame, main.Icon);
         DockPanel.SetDock(_bar, Dock.Top);
         Content = new DockPanel { Children = { _bar, Pictures } };
+        PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty) ShowBar(_place); };
         Closing += (_, e) =>
         {
             // With the whole program it simply goes.
@@ -35,6 +36,20 @@ internal sealed class TabWindow : Window
     public Tab Tab { get; }
     public Panel Pictures { get; } = new() { Background = Look.Panel };
 
+    private Place _place;
+    private WindowState _before;
+
+    /// <summary>Full screen on the monitor that this window is on. Its bar stays.</summary>
+    public void ToggleFullScreen()
+    {
+        if (WindowState == WindowState.FullScreen) WindowState = _before;
+        else
+        {
+            _before = WindowState == WindowState.Maximized ? WindowState.Maximized : WindowState.Normal;
+            WindowState = WindowState.FullScreen;
+        }
+    }
+
     public void Done()
     {
         _isDone = true;
@@ -43,6 +58,7 @@ internal sealed class TabWindow : Window
 
     public void ShowBar(Place place)
     {
+        _place = place;
         Title = $"{Tab.Host.Name} - FastRemote";
         var name = Look.Row(8, Look.Square(place), Look.Text(Tab.Host.Name, weight: FontWeight.SemiBold));
         if (place != Place.None) name.Children.Add(Look.Text(Look.Name(place), Look.Of(place), 12, FontWeight.SemiBold));
@@ -50,7 +66,9 @@ internal sealed class TabWindow : Window
         if (Tab.Sharing.Length > 0) name.Children.Add(Look.Text(Tab.Sharing, Look.Quiet, 12));
         var back = Look.Button("收回主視窗", () => _main.Return(Tab), "quiet");
         (back.Height, back.Focusable) = (24, false);
-        var right = Look.Row(8, Look.Text("Ctrl+Shift+K 搜尋、Ctrl+Tab 切換", Look.Quiet, 12), back);
+        var full = Look.Button(WindowState == WindowState.FullScreen ? "離開全螢幕" : "全螢幕", ToggleFullScreen, "quiet");
+        (full.Height, full.Focusable) = (24, false);
+        var right = Look.Row(8, Look.Text("F11 全螢幕、Ctrl+Shift+K 搜尋、Ctrl+Tab 切換", Look.Quiet, 12), full, back);
         // The menu of the tab strip is in the main window, and a press there puts another tab in front.
         if (OperatingSystem.IsWindows() && Tab is RdpTab { State: TabState.Connected } remote)
         {
@@ -97,11 +115,11 @@ internal sealed partial class MainWindow
     public void Detach(Tab tab)
     {
         if (!_tabs.Contains(tab) || _apart.ContainsKey(tab)) return;
-        // Shown first, so that the content goes from one window to the other in one step and nothing in it is made anew.
         var window = new TabWindow(this, tab);
         Wire(window);
         // Nothing is chosen by the activation of a window that has nothing in it yet.
         _selecting = true;
+        // Shown first, so that the content goes from one window to the other in one step and nothing in it is made anew.
         window.Show();
         // No connection has the keyboard while its window is moved.
         KeepToFrame();

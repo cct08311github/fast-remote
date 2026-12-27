@@ -108,9 +108,13 @@ internal static class SelfTest
             require(other.Content.IsVisible && TopLevel.GetTopLevel(other.Content) == window, "The main window does not show another tab.");
             if (apart is null) return;
             if (!byClosing) save(apart, "own-window");
-            // F11 there is for the terminal, not for full screen.
-            tab.View.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.F11 });
-            require(window.FullScreen == FullScreenMode.Off, "F11 in a window of one tab made the main window full screen.");
+            // F11 there is for that window alone.
+            foreach (var full in new[] { true, false })
+            {
+                tab.View.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.F11 });
+                await settle(1500);
+                require(apart.WindowState == WindowState.FullScreen == full && window.FullScreen == FullScreenMode.Off, "F11 in a window of one tab did not toggle the full screen of that window alone.");
+            }
             window.Select(other);
             require(window.Current == other && window.Front == window && TopLevel.GetTopLevel(tab.Content) == apart, "Choosing a tab of the main window does not put it in front.");
             if (byClosing) apart.Close();
@@ -118,6 +122,24 @@ internal static class SelfTest
             await settle(600);
             require(TopLevel.GetTopLevel(tab.Content) == window && window.Current == tab && tab.Content.IsVisible && !apart.IsVisible, "The tab did not come back into the main window.");
         }
+    }
+
+    /// <summary>The window over all monitors and back. A computer with one monitor is not offered it.</summary>
+    private static async Task AllMonitors(MainWindow window, SshTab tab, Action<bool, string> require, Func<int, Task> settle)
+    {
+        var (state, size) = (window.WindowState, tab.Content.Bounds.Size);
+        if (window.Screens.All.Count < 2)
+        {
+            window.SpreadOverAll();
+            require(window.FullScreen == FullScreenMode.Off, "One monitor was spread over.");
+        }
+        window.SpreadForChecks();
+        await settle(1500);
+        require(window.FullScreen == FullScreenMode.AllMonitors && window.WindowState == WindowState.Normal && tab.Content.Bounds.Width > size.Width, "The window was not spread over the monitors.");
+        window.ToggleFullScreen();
+        await settle(1500);
+        require(window.FullScreen == FullScreenMode.Off && window.WindowState == state && window.WindowDecorations == WindowDecorations.Full
+            && Math.Abs(tab.Content.Bounds.Width - size.Width) < 2 && Math.Abs(tab.Content.Bounds.Height - size.Height) < 2, "The window does not have its old place again after all monitors.");
     }
 
     /// <summary>For made-up lists only.</summary>
@@ -694,6 +716,7 @@ internal static class SelfTest
             }
             tab.Pretend("\ec$ ");
             await FullScreens(window, tab, Require, Save, Settle);
+            await AllMonitors(window, tab, Require, Settle);
             await OwnWindow(window, tab, other, Require, Save, Settle);
 
             window.Find("資料");

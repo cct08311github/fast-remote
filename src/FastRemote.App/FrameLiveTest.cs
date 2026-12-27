@@ -45,6 +45,16 @@ internal static partial class FrameLiveTest
         window.ToggleFullScreen();
         Require(await Until(10, () => remote.HolderSize == size), "the picture does not have its size again after full screen");
 
+        // Over all monitors. With one monitor the window has to be as large as the desktop that Windows names, without a frame.
+        window.SpreadForChecks();
+        await Task.Delay(2000);
+        Require(window.FullScreen == FullScreenMode.AllMonitors && IsVirtualScreen(window.TryGetPlatformHandle()!.Handle), "the window over all monitors does not have the bounds of the virtual screen");
+        Require(remote.ProcessId == process && remote.HolderSize.Width > size.Width, "the picture over all monitors was connected anew or did not grow");
+        window.ToggleFullScreen();
+        Require(await Until(10, () => remote.HolderSize == size), "the picture does not have its size again after all monitors");
+        var two = window.Screens.All.Count > 1;
+        Console.WriteLine($"fact frames: NOT MEASURED{(two ? "" : ", needs two monitors: the area around them, negative coordinates, different heights")}; different scalings, a monitor going away, the taskbar on a second monitor");
+
         window.Detach(remote);
         await Task.Delay(2000);
         Require(remote.ProcessId == process && remote.State == TabState.Connected, "moving to a window of its own ended the connection");
@@ -92,6 +102,15 @@ internal static partial class FrameLiveTest
         return owner == Environment.ProcessId;
     }
 
+    private static unsafe bool IsVirtualScreen(nint window)
+    {
+        const int left = 76, top = 77, width = 78, height = 79;
+        var area = stackalloc int[4];
+        return GetWindowRect(window, area) != 0 && area[0] == GetSystemMetrics(left) && area[1] == GetSystemMetrics(top)
+            && area[2] - area[0] == GetSystemMetrics(width) && area[3] - area[1] == GetSystemMetrics(height);
+    }
+
+    [LibraryImport("user32")] private static partial int GetSystemMetrics(int index);
     [LibraryImport("user32")] private static unsafe partial int GetWindowRect(nint window, int* area);
     [LibraryImport("user32")] private static partial nint WindowFromPoint(long point);
     [LibraryImport("user32")] private static unsafe partial uint GetWindowThreadProcessId(nint window, uint* process);

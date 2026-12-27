@@ -66,7 +66,9 @@ internal sealed class SearchWindow : Window
     {
         // Over the window that the person is at.
         var front = _main.Front;
-        var corner = front.PointToScreen(new Point(Math.Max(0, (front.Bounds.Width - Width) / 2), 90));
+        // Over all monitors the middle of the window can be where no monitor is.
+        var corner = front == _main && _main.FullScreen == FullScreenMode.AllMonitors ? _main.OverHome(Width, 90)
+            : front.PointToScreen(new Point(Math.Max(0, (front.Bounds.Width - Width) / 2), 90));
         _text.Text = start;
         _text.CaretIndex = start.Length;
         Find();

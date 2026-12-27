@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -62,7 +62,9 @@ internal sealed partial class MainWindow : Window
         _enter = Look.Button("全螢幕", ToggleFullScreen, "quiet");
         (_enter.Height, _enter.Focusable, _enter.IsVisible, _enter.VerticalAlignment) = (26, false, false, VerticalAlignment.Center);
         ToolTip.SetTip(_enter, "目前分頁全螢幕（F11）");
-        var top = _top = new DockPanel { Margin = new Thickness(8, 0), Children = { _enter, heads } };
+        var top = _top = new DockPanel { Margin = new Thickness(8, 0), Children = { _enterAll, _enter, heads } };
+        (_enterAll.Height, _enterAll.Focusable, _enterAll.IsVisible, _enterAll.VerticalAlignment) = (26, false, false, VerticalAlignment.Center);
+        DockPanel.SetDock(_enterAll, Dock.Right);
         DockPanel.SetDock(_enter, Dock.Right);
         var foot = _foot = new Border { Background = Look.Panel, BorderBrush = Look.Line, BorderThickness = new Thickness(0, 1, 0, 0), Height = 27, Padding = new Thickness(14, 0), Child = new DockPanel { Children = { _sharing, _status } } };
         DockPanel.SetDock(_sharing, Dock.Right);
@@ -251,6 +253,7 @@ internal sealed partial class MainWindow : Window
     {
         _empty.IsVisible = _shown is null;
         _enter.IsVisible = _shown is not null;
+        ShowAllButton();
         // Nothing is left to be full screen.
         if (_shown is null) Show(FullScreenMode.Off);
         ShowBar();
@@ -289,8 +292,8 @@ internal sealed partial class MainWindow : Window
         };
         var apart = new MenuItem { Header = IsApart(tab) ? "收回主視窗" : "移到獨立視窗" };
         apart.Click += (_, _) => { if (IsApart(tab)) Return(tab); else Detach(tab); };
-        full.IsEnabled = !IsApart(tab);
-        var menu = new MenuFlyout { Items = { full, apart } };
+                var menu = new MenuFlyout { Items = { full, apart } };
+        if (AllMonitorsItem(tab) is { } all) menu.Items.Insert(1, all);
         head.ContextFlyout = menu;
         if (OperatingSystem.IsWindows() && tab is RdpTab { State: TabState.Connected } remote)
         {
@@ -370,9 +373,8 @@ internal sealed partial class MainWindow : Window
     {
         var (control, shift) = (e.KeyModifiers.HasFlag(KeyModifiers.Control), e.KeyModifiers.HasFlag(KeyModifiers.Shift));
         // Also out of a terminal, as F11 is in a terminal of Windows. Ctrl+Alt+Break is what Remote Desktop itself uses.
-        // Not in a window with one tab, where these keys stay with the terminal.
-        if (Front == this && (e.Key == Key.F11 && e.KeyModifiers == KeyModifiers.None
-            || e.Key is Key.Pause or Key.Cancel && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Alt)))
+        if (e.Key == Key.F11 && e.KeyModifiers == KeyModifiers.None
+            || e.Key is Key.Pause or Key.Cancel && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Alt))
         {
             e.Handled = true;
             if (OperatingSystem.IsWindows() && e.Key != Key.F11) Keyboard.ShortcutUsed(0x03);
