@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Experiment for issues 10 and 23, see docs/design/appcontainer.md: a read entry on the program's files only, and on
+       one key of the registry. Not part of the program and not in the solution. One program that is the parent and, copied
+       into a folder of its own, the probe inside the container. Published as one file, so that the probe needs no other. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/FastRemote.Core/FastRemote.Core.csproj" />
+    <!-- The token and the pipe of a connection process as the product has them. -->
+    <Compile Include="../../src/FastRemote.Rdp/ConnectionToken.cs" />
+    <Compile Include="../../src/FastRemote.Rdp/Protocol.cs" />
+    <Compile Include="../../src/FastRemote.Rdp/CommandLine.cs" />
+  </ItemGroup>
+</Project>
