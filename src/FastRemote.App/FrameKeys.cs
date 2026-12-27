@@ -17,6 +17,8 @@ internal sealed partial class MainWindow
     // The key that switched full screen last and is still held down.
     private Key _held;
 
+    public void ForgetHeldKey() => _held = Key.None;
+
     private void WireKeys(Window frame)
     {
         frame.AddHandler(KeyUpEvent, (_, e) => { if (e.Key == _held) _held = Key.None; }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);

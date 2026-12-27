@@ -317,6 +317,8 @@ internal static unsafe partial class Keyboard
             return;
         }
         Note("There");
+        // Its release goes to the connection and is not seen here.
+        (Application.Current as FastRemoteApp)?.Window?.ForgetHeldKey();
         (_connection, _return) = (connection, null);
         (_asked, _isNotGot, _isElsewhere) = (0, false, false);
         // What was pressed until now is not a click elsewhere after this.

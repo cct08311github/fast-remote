@@ -220,7 +220,8 @@ internal sealed partial class MainWindow : Window
         // Away from the last connection in any case, so that nothing typed now still goes there.
         TakeKeyboardBack();
         AllowKeyboard();
-        if (tab.State == TabState.Connected && Front.WindowState != WindowState.Minimized)
+        // A connection only with the program in front, which it may not be after a window has just gone.
+        if (tab.State == TabState.Connected && Front.WindowState != WindowState.Minimized && (tab is not RdpTab || FrontIsActive))
         {
             if (OperatingSystem.IsWindows()) Keyboard.Note("TakeKeyboard, called for a chosen tab");
             tab.TakeKeyboard();

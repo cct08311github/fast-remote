@@ -156,13 +156,21 @@ internal sealed partial class MainWindow
         TakeKeyboardBack();
         // It can belong to the window that goes.
         if (_search.IsVisible) _search.Hide();
-        window.Pictures.Children.Remove(tab.Content);
-        _contents.Children.Add(tab.Content);
-        _apart.Remove(tab);
+        // Nothing is chosen by the activations that the moving causes.
+        _selecting = true;
+        try
+        {
+            window.Pictures.Children.Remove(tab.Content);
+            tab.Content.IsVisible = false;
+            _contents.Children.Add(tab.Content);
+            _apart.Remove(tab);
+            window.Done();
+            // The person asked for it here.
+            if (WindowState == WindowState.Minimized) WindowState = _unminimised.GetValueOrDefault(this, WindowState.Normal);
+            Activate();
+        }
+        finally { _selecting = false; }
         Select(tab);
-        window.Done();
-        // The person asked for it here.
-        Activate();
     }
 
     private void ShowInMain(Tab? tab)
