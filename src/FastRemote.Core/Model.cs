@@ -90,9 +90,12 @@ public sealed partial record Inventory
     /// <summary>The account that signs in at this host. An account for another protocol is never used.</summary>
     public Account? AccountOf(Host host)
     {
-        var id = host.Account ?? GroupsOf(host).Select(g => g.Account).FirstOrDefault(a => a is not null);
+        var id = AccountIdOf(host);
         return Accounts.FirstOrDefault(a => a.Id == id && a.Protocol == host.Protocol);
     }
+
+    /// <summary>The account that the host or a group around it names, whether or not there is such an account.</summary>
+    public Guid? AccountIdOf(Host host) => host.Account ?? GroupsOf(host).Select(g => g.Account).FirstOrDefault(a => a is not null);
 
     /// <summary>
     /// A saved password only goes to an address that the person has seen together with the account. When either changes,
@@ -185,6 +188,9 @@ public sealed partial record Inventory
         var once = Servers.DistinctBy(s => (s.Host.ToLowerInvariant(), s.Port, s.Kind, s.Fingerprint)).ToArray();
         return once.Length == Servers.Count ? this : this with { Servers = once };
     }
+
+    /// <summary>Whether the account still has this saved password. A result about another one says nothing about it.</summary>
+    public bool IsStillSaved(Guid account, byte[]? secret) => Accounts.FirstOrDefault(a => a.Id == account) is { } now && now.Secret.AsSpan().SequenceEqual(secret);
 
     /// <summary>
     /// Whether the saved password of <paramref name="account"/> may still go out for a host as it was when the attempt

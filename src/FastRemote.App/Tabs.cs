@@ -115,17 +115,10 @@ internal abstract class Tab : ISigningIn
     }
 
     /// <summary>A server has refused the password of this attempt. One that was typed since is not the refused one.</summary>
-    protected void Refuse(Account tried)
-    {
-        if (!IsStillSaved(tried.Id, tried.Secret)) return;
-        // Marked first, so that nothing starts with it in between.
-        Window.Refuse(tried.Id);
-        foreach (var other in Window.Tabs.ToArray())
-            if (other != this) other.StopRefused(tried);
-    }
+    protected void Refuse(Account tried) => Window.RefuseEverywhere(tried, this);
 
     /// <summary>Another host has refused <paramref name="refused"/>. An attempt that is under way with it is cancelled.</summary>
-    private void StopRefused(Account refused)
+    internal void StopRefused(Account refused)
     {
         if (State != TabState.Connecting || _sent is not { } sent || !FirstSignIns.IsStoppedBy(sent.Account, sent.Secret, refused.Id, refused.Secret)) return;
         _attempt = null;
@@ -135,7 +128,7 @@ internal abstract class Tab : ISigningIn
         Set(TabState.Ended, NothingSent ? "沒有送出密碼" : "已停止連線");
     }
 
-    private bool IsStillSaved(Guid account, byte[]? secret) => Book.Now.Accounts.FirstOrDefault(a => a.Id == account) is { } now && now.Secret.AsSpan().SequenceEqual(secret);
+    private bool IsStillSaved(Guid account, byte[]? secret) => Book.Now.IsStillSaved(account, secret);
 
     /// <summary>
     /// False, with a card that says why, when the saved password of this account must not be sent any more: a wait or a

@@ -194,7 +194,7 @@ internal sealed partial class MainWindow : Window
     public bool MayAskForKeyboard(Tab tab) => _justOpened == tab && Current == tab && FrontIsActive && !_search.IsVisible;
 
     /// <summary>Whether a window of this program other than the search is open, like a question or the choice of a file.</summary>
-    public bool HasOtherWindow => _picking || Frames.Any(f => f.OwnedWindows.Any(w => w != _search && w.IsVisible));
+    public bool HasOtherWindow => _picking || Frames.Any(f => f.OwnedWindows.Any(IsQuestion));
 
     /// <summary>Whether this tab may open a question in a window of its own now.</summary>
     public bool MayAsk(Tab tab) => QuestionRule.MayAsk(Current == tab, FrontIsActive, _search.IsOpen, HasOtherWindow,
@@ -548,11 +548,12 @@ internal sealed partial class MainWindow : Window
         base.OnClosing(e);
         var open = _tabs.Count(t => t.State == TabState.Connected);
         var busy = _tabs.Any(t => t.IsBusy);
-        if (!_closing && (open > 0 || busy) && e.CloseReason != WindowCloseReason.OSShutdown)
+        var unfinished = _commands?.Unfinished ?? 0;
+        if (!_closing && (open > 0 || busy || unfinished > 0) && e.CloseReason != WindowCloseReason.OSShutdown)
         {
             e.Cancel = true;
-            if (!await Ask.Show(this, busy ? "傳輸還沒完成" : $"關閉並中斷 {open} 條連線？",
-                (busy ? "關閉 FastRemote 會停止傳輸，未完成的暫存檔會清除。" : "") + "遠端桌面上開著的程式會留在主機上。SSH 裡正在執行的指令可能會停止。", "關閉", danger: busy)) return;
+            var (title, text) = CloseQuestion(open, unfinished, busy);
+            if (!await Ask.Show(this, title, text, "關閉", danger: busy)) return;
             _closing = true;
             // The unfinished files are removed while the connections are still there, but a server that is gone is not waited for long.
             await Task.WhenAny(Task.WhenAll(_tabs.Select(t => t.Finish())), Task.Delay(TimeSpan.FromSeconds(8)));

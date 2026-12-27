@@ -124,7 +124,7 @@ internal sealed class Sidebar : Border
         }, RoutingStrategies.Tunnel);
 
         var more = Look.IconButton(Look.MoreIcon, "更多", () => { });
-        more.Flyout = Menu(("新增群組…", () => window.Edit((Group?)null)), ("帳號…", window.ShowAccounts), ("常用指令…", window.ShowSnippets), ("匯入主機…", () => window.AddMany(from: ManyWindow.From.File)), ("匯出清單…", window.ExportHosts), ("新增規則群組…", () => window.EditRule(null)), ("試用結果…", window.ShowTrial));
+        more.Flyout = Menu(("新增群組…", () => window.Edit((Group?)null)), ("帳號…", window.ShowAccounts), ("常用指令…", window.ShowSnippets), ("匯入主機…", () => window.AddMany(from: ManyWindow.From.File)), ("匯出清單…", window.ExportHosts), ("在多台執行指令…", () => window.RunCommands(null)), ("新增規則群組…", () => window.EditRule(null)), ("試用結果…", window.ShowTrial));
         var undo = new MenuItem();
         undo.Click += async (_, _) => await ListCommands.TakeBack(window);
         var menu = (MenuFlyout)more.Flyout;
@@ -349,9 +349,9 @@ internal sealed class Sidebar : Border
     {
         var chosen = Chosen;
         if (line.Host is { } target && chosen.Count > 1 && chosen.Contains(target.Id))
-            return Menu(($"搬到群組…（{chosen.Count} 台）", () => ListCommands.Move(_window, chosen)), ("加上標籤…", () => ListCommands.Tag(_window, chosen, add: true)), ("移除標籤…", () => ListCommands.Tag(_window, chosen, add: false)),
+            return WithCommands(_window.SshAmong(chosen), "執行指令…", Menu(($"搬到群組…（{chosen.Count} 台）", () => ListCommands.Move(_window, chosen)), ("加上標籤…", () => ListCommands.Tag(_window, chosen, add: true)), ("移除標籤…", () => ListCommands.Tag(_window, chosen, add: false)),
                 ("放進常用", () => ListCommands.Set(_window, chosen, favorite: true)), ("移出常用", () => ListCommands.Set(_window, chosen, favorite: false)),
-                ($"刪除 {chosen.Count} 台…", () => ListCommands.Delete(_window, chosen)));
+                ($"刪除 {chosen.Count} 台…", () => ListCommands.Delete(_window, chosen))));
         if (line.Host is { } host)
             return Menu([("連線", () => { _window.Open(Latest(host)); return Task.CompletedTask; }),
                 .. host.Protocol is Protocol.Rdp or Protocol.Ssh ? new (string, Func<Task>)[] { ("用其他帳號連線…", () => _window.OpenAs(Latest(host))) } : [],
@@ -362,7 +362,7 @@ internal sealed class Sidebar : Border
         if (line.Host is null && _window.Book.Now.SmartGroups.FirstOrDefault(r => r.Id == line.Id) is { } rule)
             return Menu(("編輯規則…", () => _window.EditRule(rule)));
         if (line.Group is { } group)
-            return Menu(("在這裡新增主機…", () => _window.Edit((Host?)null, group.Id)), ("在這裡加入多台主機…", () => _window.AddMany(group.Id)), ("在這裡新增群組…", () => _window.Edit((Group?)null, group.Id)), ("編輯…", () => _window.Edit(group)), ("連線設定…", () => _window.EditOptions(group)), ("搬到群組…", () => ListCommands.Move(_window, [], group.Id)), ("刪除…", () => _window.Remove(group)));
+            return WithCommands(_window.SshInside(group.Id), "在這個群組執行指令…", Menu(("在這裡新增主機…", () => _window.Edit((Host?)null, group.Id)), ("在這裡加入多台主機…", () => _window.AddMany(group.Id)), ("在這裡新增群組…", () => _window.Edit((Group?)null, group.Id)), ("編輯…", () => _window.Edit(group)), ("連線設定…", () => _window.EditOptions(group)), ("搬到群組…", () => ListCommands.Move(_window, [], group.Id)), ("刪除…", () => _window.Remove(group))));
         return null;
     }
 
@@ -373,6 +373,15 @@ internal sealed class Sidebar : Border
         if (line.Host is { } host) { _window.Open(Latest(host)); return; }
         if (!_shut.Remove(line.Id)) _shut.Add(line.Id);
         Fill();
+    }
+
+    private MenuFlyout WithCommands(IReadOnlyList<Guid> hosts, string name, MenuFlyout menu)
+    {
+        if (hosts.Count == 0) return menu;
+        var item = new MenuItem { Header = $"{name}（SSH {hosts.Count} 台）" };
+        item.Click += async (_, _) => await _window.RunCommands(hosts);
+        menu.Items.Insert(0, item);
+        return menu;
     }
 
     private static MenuFlyout Menu(params (string Name, Func<Task> Do)[] items)
