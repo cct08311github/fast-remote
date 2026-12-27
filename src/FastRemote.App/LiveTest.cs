@@ -780,9 +780,7 @@ internal static partial class LiveTest
                 kept = await KeyStaysHere();
                 if (way == "a click on its tab")
                 {
-                    var heads = (Panel)((Grid)window.Content!).Children.OfType<ScrollViewer>().Single().Content!;
-                    var head = heads.Children[window.Tabs.ToList().IndexOf(remote)];
-                    var place = head.PointToScreen(new Avalonia.Point(30, head.Bounds.Height / 2));
+                    var place = CheckPlaces.OnHead(window, remote);
                     await ClickAt((place.X, place.Y));
                 }
                 else if (way == "Ctrl+Tab")
