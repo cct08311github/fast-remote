@@ -271,7 +271,7 @@ internal sealed partial class RdpTab : Tab
                 IsAsking = false;
                 Set(State, State == TabState.Connected ? "已連線" : "連線中");
                 break;
-            case "prompt shown" or "prompt answered" or "prompt closed" or "prompt keys" or "ime window": TestPrompt = report; break;
+            case "prompt shown" or "prompt answered" or "prompt closed" or "prompt keys" or "ime window" or "fronted": TestPrompt = report; break;
             case "focus":
                 if (OperatingSystem.IsWindows() && _process is { } asked) Keyboard.FocusReported(asked, report.Code != 0, report.Text);
                 break;

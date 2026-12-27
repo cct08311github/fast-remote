@@ -158,6 +158,12 @@ public static unsafe class SessionHost
             // A connection that will not give the keyboard up: it takes it again as soon as it is taken from it. With a
             // window of its own in the picture, or with the made-up prompt.
             case "cling" when _forTests && _cling == 0: Cling(); break;
+            // The same after it has put the window that it is in in front. Says whether Windows let it do each of the two.
+            case "front-cling" when _forTests && _cling == 0:
+                var isFronted = Win32.SetForegroundWindow(Win32.GetAncestor(_window, 2)) != 0;
+                Cling();
+                Report("fronted", isFronted ? 1 : 0, Win32.GetFocus() == _cling ? 1 : 0);
+                break;
             case "cling-prompt" when _forTests && _prompt == 0: ShowPrompt(); _cling = _prompt; Win32.SetFocus(_cling); break;
             // The same with a window of its own that is there for Windows, but that nobody can see.
             case "cling-hidden" when _forTests && _prompt == 0: ClingHidden(); break;

@@ -51,6 +51,8 @@ internal static unsafe partial class Win32
     [LibraryImport("user32")] public static partial int GetCursorPos(int* point);
     [LibraryImport("user32")] public static partial int ShowWindow(nint window, int how);
     [LibraryImport("user32", SetLastError = true)] public static partial nint SetFocus(nint window);
+    [LibraryImport("user32")] public static partial nint GetFocus();
+    [LibraryImport("user32")] public static partial nint GetAncestor(nint window, uint which);
     [LibraryImport("user32")] public static partial nint SetActiveWindow(nint window);
     [LibraryImport("user32")] public static partial nint GetParent(nint window);
     [LibraryImport("user32")] public static partial int IsWindowEnabled(nint window);

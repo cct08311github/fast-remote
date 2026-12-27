@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using Avalonia.Controls;
 using FastRemote.Core;
 
 namespace FastRemote.App;
@@ -93,6 +94,9 @@ internal static partial class FrameLiveTest
             window.Detach(remote);
             await Task.Delay(1500);
             window.Open(other);
+            // The main window is in front, so that the other one has to come up.
+            window.Activate();
+            await Task.Delay(500);
             Task? question = null;
             if (scene == "a password card open")
             {
@@ -106,10 +110,21 @@ internal static partial class FrameLiveTest
             }
             var front = window.Current;
             await Task.Delay(1500);
-            remote.Send(new FastRemote.Rdp.SessionCommand("cling"));
+            var frame = GetAncestor(remote.Holder, 2);
+            var (wasBehind, cameUp) = (GetForegroundWindow() != frame, false);
+            var apart = window.Frames.First(w => w.TryGetPlatformHandle()?.Handle == frame);
+            apart.Activated += (_, _) => cameUp = true;
+            // Windows lets another process put a window in front only if the one in front allows it.
+            AllowSetForegroundWindow(its);
+            remote.Send(new FastRemote.Rdp.SessionCommand("front-cling"));
+            var isDone = await Until(5, () => remote.TestPrompt is { Kind: "fronted" });
+            var did = remote.TestPrompt;
             // Time for it to be taken back, and for one that goes on to be ended. One that is left with the keyboard as
             // if it had a right to it is not ended, and is seen below.
             await Until(8, () => remote.State != TabState.Connected);
+            // Without the activation the scene did not happen, and what follows says nothing.
+            var happened = wasBehind && cameUp && isDone && did is { Code: 1 } && (scene != "another tab in use" || window.Current == remote);
+            Require(happened, $"NOT MEASURED with {scene}: the window of the connection was not activated (behind {wasBehind}, came up {cameUp}, Windows {did?.Code}, focus {did?.Extended})");
             var time = Stopwatch.StartNew();
             var had = 0;
             while (time.ElapsedMilliseconds < 4000)
@@ -162,6 +177,8 @@ internal static partial class FrameLiveTest
     }
 
     [LibraryImport("user32")] private static partial int GetSystemMetrics(int index);
+    [LibraryImport("user32")] private static partial nint GetForegroundWindow();
+    [LibraryImport("user32")] private static partial int AllowSetForegroundWindow(int process);
     [LibraryImport("user32")] private static unsafe partial int GetWindowRect(nint window, int* area);
     [LibraryImport("user32")] private static partial nint WindowFromPoint(long point);
     [LibraryImport("user32")] private static unsafe partial uint GetWindowThreadProcessId(nint window, uint* process);
