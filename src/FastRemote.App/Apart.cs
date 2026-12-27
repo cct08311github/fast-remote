@@ -10,6 +10,9 @@ using FastRemote.Core;
 
 namespace FastRemote.App;
 
+/// <summary>Where a bar is on the screen, whether its window covers the whole of it, and the handle of that window, or 0.</summary>
+internal readonly record struct BarPlace(PlaceBox Box, bool IsFullScreen, nint Frame);
+
 /// <summary>A window of its own for one tab. Closing it puts the tab back into the main window; the connection stays.</summary>
 internal sealed class TabWindow : Window
 {
@@ -24,7 +27,7 @@ internal sealed class TabWindow : Window
         (Width, Height, MinWidth, MinHeight, Background, Icon) = (1024, 700, 480, 320, Look.Frame, main.Icon);
         _full = FrameBar.Action("全螢幕", ToggleFullScreen);
         _send = FrameBar.Action("送出 Ctrl+Alt+Del", () => { if (OperatingSystem.IsWindows() && Tab is RdpTab remote) remote.SendCtrlAltDel(); });
-        _bar = new FrameBar("F11 全螢幕、Ctrl+Shift+K 搜尋、Ctrl+Tab 切換", _send, _full, FrameBar.Action("收回主視窗", () => _main.Return(Tab)));
+        _bar = new FrameBar(Usual, _send, _full, FrameBar.Action("收回主視窗", () => _main.Return(Tab)));
         DockPanel.SetDock(_bar, Dock.Top);
         Content = new DockPanel { Children = { _bar, Pictures } };
         PropertyChanged += (_, e) =>
@@ -44,8 +47,10 @@ internal sealed class TabWindow : Window
     }
 
     public Tab Tab { get; }
+    public Control Bar => _bar;
     public Panel Pictures { get; } = new() { Background = Look.Panel };
 
+    private const string Usual = "F11 全螢幕、Ctrl+Shift+K 搜尋、Ctrl+Tab 切換";
     private WindowState _before;
 
     /// <summary>Full screen on the monitor that this window is on. Its bar stays.</summary>
@@ -75,10 +80,13 @@ internal sealed class TabWindow : Window
         _send.IsVisible = OperatingSystem.IsWindows() && Tab is RdpTab { State: TabState.Connected };
     }
 
-    private void ShowFull()
+    /// <summary>What the bar says about full screen: the button, and the hint when its key could not be had.</summary>
+    public void ShowFull()
     {
-        var text = WindowState == WindowState.FullScreen ? "離開全螢幕" : "全螢幕";
+        var isFull = WindowState == WindowState.FullScreen;
+        var text = isFull ? "離開全螢幕" : "全螢幕";
         if (_full.Content as string != text) _full.Content = text;
+        _bar.Hint(FullScreenRule.Hint(isFull && _main.IsHotKeyRefused, Usual));
     }
 }
 
@@ -102,6 +110,46 @@ internal sealed partial class MainWindow
     public Window Front => Current is { } tab && _apart.TryGetValue(tab, out var window) ? window : this;
     public bool FrontIsActive => Front.IsActive;
     public IEnumerable<Window> Frames => [this, .. _apart.Values];
+    /// <summary>
+    /// The places on the screen now that tell the person which host they are at, in pixels of the desktop: the bars over
+    /// pictures, and out of full screen the strip of the tabs and the status line, whichever tab is in front. One that cannot
+    /// be read does not keep the others from being read, and <c>IsAll</c> then says that some are missing.
+    /// </summary>
+    public (IReadOnlyList<BarPlace> Read, bool IsAll) ReadBars()
+    {
+        List<BarPlace> read = [];
+        var isAll = true;
+        Add(this, () => _bar);
+        foreach (var window in _apart.Values) Add(window, () => window.Bar);
+        // In full screen neither of the two is shown. Only the part of the strip that shows.
+        Add(this, () => _headsView);
+        Add(this, () => _foot);
+        return (read, isAll);
+
+        void Add(Window window, Func<Control?> bar)
+        {
+            try
+            {
+                if (bar() is not { } its || BoxOf(window, its) is not { } box) return;
+                var isFull = window.WindowState == WindowState.FullScreen || window == this && FullScreen != FullScreenMode.Off;
+                read.Add(new(box, isFull, window.TryGetPlatformHandle()?.Handle ?? 0));
+            }
+            catch (Exception problem) when (problem is not OutOfMemoryException)
+            {
+                isAll = false;
+                if (OperatingSystem.IsWindows()) Keyboard.Note($"the places of the bars are not known: {problem.GetType().Name}");
+            }
+        }
+    }
+
+    private static PlaceBox? BoxOf(Window window, Control bar)
+    {
+        if (window.WindowState == WindowState.Minimized || !window.IsVisible || !bar.IsEffectivelyVisible || bar.Bounds.Width <= 0 || bar.Bounds.Height <= 0) return null;
+        var from = bar.PointToScreen(default);
+        var to = bar.PointToScreen(new Point(bar.Bounds.Width, bar.Bounds.Height));
+        return new(from.X, from.Y, to.X, to.Y);
+    }
+
     public bool IsApart(Tab tab) => _apart.ContainsKey(tab);
 
     /// <summary>Whether this is one of the windows of the program that a connection can be inside of.</summary>

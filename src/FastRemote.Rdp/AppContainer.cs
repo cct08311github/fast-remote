@@ -124,14 +124,19 @@ public sealed unsafe partial class AppContainer : IDisposable
     {
         if (_over) return;
         _over = true;
-        _profiles.Free(Sid);
-        if (_withdraw is null || Withdrawn(_withdraw, SidText)) Delete(_record, _profiles);
-        else
+        // This runs where nobody sees what it throws. The record is let go, so that a later clean-up takes it.
+        try
         {
-            // The profile goes; the record stays, so that the rest is tried again.
-            _profiles.Delete(_record.Name);
-            _record.Dispose();
+            _profiles.Free(Sid);
+            if (_withdraw is null || Withdrawn(_withdraw, SidText)) Delete(_record, _profiles);
+            else
+            {
+                // The profile goes; the record stays, so that the rest is tried again.
+                _profiles.Delete(_record.Name);
+                _record.Dispose();
+            }
         }
+        catch (Exception problem) when (problem is not OutOfMemoryException) { _record.Dispose(); }
     }
 
     private static bool Withdrawn(Func<string, bool> withdraw, string sid)

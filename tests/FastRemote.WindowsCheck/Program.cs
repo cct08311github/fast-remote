@@ -115,6 +115,16 @@ Check("A connection process is refused the list, the key, the program's memory a
 
 Check("What a connection process can open of another is told", () => Probe.Siblings(program, Fact));
 
+// The same in a container as the program starts each connection: under a new name of the product, made and removed as the
+// product does it. The keys, hooks and other attacks that are not measured are left out.
+var containers = new Containers(Path.Combine(results, "check-containers"));
+
+Check("In a container, a connection process gets no handle of this program but its pipes", () => Isolation.Handles(program, Fact, containers));
+
+Check("In a container, a connection process cannot start a process", () => Isolation.NoChildren(program, Fact, containers));
+
+Check("In a container, a connection process is refused the list, the key, the program's memory and the person's folders", () => Probe.Check(program, results, Fact, containers));
+
 Check("A low process does not see the keys of the main window", () => KeysCheck.Run(Fact));
 
 Check("A low process gets no hook into a program of ordinary rights", () => KeysCheck.Reach(Fact));
@@ -376,12 +386,14 @@ void WholeProgram(string part, string at)
     using var containment = new Containment(Fact);
     // The connection processes of the two certificate scenes at low, see LiveTest.
     var (read, missing) = (0, 0);
+    // The same watch for a warning as the low sign-in uses, on connections whose warning is certain: it has to see them.
+    List<(WarningWatch Watch, nint Prompt)> warned = [];
     while (app.StandardOutput.ReadLine() is { } line)
     {
         Console.WriteLine($"    {clock.ElapsedMilliseconds,6} ms: {line}");
         containment.Line(line);
         if (line.Split(' ') is ["record-read", var withIt]) read = int.Parse(withIt);
-        if (line.Split(' ') is ["record-missing", var without]) missing = int.Parse(without);
+        if (line.Split(' ') is ["record-missing", var without, var prompt]) warned.Add((new WarningWatch(missing = int.Parse(without)), (nint)long.Parse(prompt)));
         if (line.StartsWith("fact ", StringComparison.Ordinal)) Fact(line[5..]);
         // The names of the program, such as SignIns, not those of its argument.
         if (line.StartsWith("done ", StringComparison.Ordinal)) isDone = line[5..].Equals(part.Replace("-", ""), StringComparison.OrdinalIgnoreCase);
@@ -411,10 +423,14 @@ void WholeProgram(string part, string at)
         else if (line.Split(' ') is ["stage", "other-at", var fromLeft, var fromTop]) other = MainWindow.ShowOther(int.Parse(fromLeft), int.Parse(fromTop));
         else if (line == "stage other-gone") other?.Dispose();
         else if (line.Split(' ') is ["stage", "click", var x, var y]) MainWindow.Click(int.Parse(x), int.Parse(y));
+        else if (line.Split(' ') is ["stage", "stacks", var id]) Stacks(id, app.Id, 480_000 - clock.ElapsedMilliseconds);
         else Screen.Save(Screen.Take(0, 0, 1024, 768), $"{results}/{at}-{line[6..]}.png");
         app.StandardInput.WriteLine();
     }
     app.WaitForExit();
+    // Stopped first: a watch holds a handle to its process, which is let go before the look for what is left.
+    var seen = warned.Select(one => (one.Watch.Stop().Facts, one.Watch, one.Prompt)).ToArray();
+    foreach (var (facts, _, _) in seen) Fact(facts);
     // At once, before the rest here takes its time.
     var left = LeftProcesses.After(app, Fact);
     done.Cancel();
@@ -433,10 +449,61 @@ void WholeProgram(string part, string at)
     Require(containment.Of(read) is not null, "The connection with the written certificate was not seen in a container without a warning.");
     Require(containment.Of(missing) is not null, "The connection without a written certificate was not seen in a container with a warning.");
     ran.Add("the control reads the certificate record in the container");
+    Require(seen.Length > 0 && seen.All(s => s.Watch.IsComplete && s.Watch.Saw(s.Prompt)), "The watch from outside did not see the certificate warning of the control, so its seeing none elsewhere says nothing.");
+    ran.Add("the watch from outside sees the certificate warning of the control");
+}
+
+// The names of the functions that the threads of a connection process are in, for one that does not go on. Only told:
+// nothing here changes a result. No arguments and no memory are printed, and the symbols are kept out of the results.
+void Stacks(string id, int main, long left)
+{
+    try
+    {
+        using var target = Process.GetProcessById(int.Parse(id));
+        if (target.Id == main || target.ProcessName != Path.GetFileNameWithoutExtension(program))
+        {
+            Console.WriteLine($"    stacks: {id} is no connection process of this program");
+            return;
+        }
+        var debugger = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"Windows Kits\10\Debuggers\x64\cdb.exe");
+        if (!File.Exists(debugger))
+        {
+            Console.WriteLine($"    stacks: there is no {debugger}");
+            return;
+        }
+        // The 90 s of the debugger, and as much again and more for what the part still has to do.
+        if (left < 210_000)
+        {
+            Console.WriteLine($"    stacks: not taken, only {left / 1000} s are left of the time of this part");
+            return;
+        }
+        // -pvr: looks without suspending the target, so that a debugger which is ended by force does not leave it stopped.
+        var symbols = Path.Combine(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(results))!, "symbols");
+        var start = new ProcessStartInfo(debugger, ["-p", id, "-pvr", "-y", $"srv*{symbols}*https://msdl.microsoft.com/download/symbols", "-c", "~*kc 40;qd"])
+        {
+            RedirectStandardInput = true, RedirectStandardOutput = true,
+        };
+        using var debugging = Process.Start(start)!;
+        debugging.StandardInput.Close();
+        var output = debugging.StandardOutput.ReadToEndAsync();
+        if (!debugging.WaitForExit(90_000))
+        {
+            Console.WriteLine("    stacks: the debugger was ended after 90 s");
+            debugging.Kill(true);
+        }
+        if (!output.Wait(5000)) return;
+        // A thread, the heading of its frames, and the frames.
+        var lines = output.Result.Split('\n').Select(l => l.TrimEnd('\r'))
+            .Where(l => System.Text.RegularExpressions.Regex.IsMatch(l, @"^([.#\s]*\d+\s+Id: |\s*#\s+Call Site|[0-9a-f]{2}\s)")).Take(200).ToArray();
+        if (lines.Length == 0) Console.WriteLine("    stacks: the debugger showed none");
+        foreach (var line in lines) Console.WriteLine($"    stack: {line}");
+    }
+    catch (Exception problem) when (problem is not OutOfMemoryException) { Console.WriteLine($"    stacks: {problem.GetType().Name}: {problem.Message}"); }
 }
 
 // Of every container of all the starts of the program above.
-Check("the time a container costs", () =>
+// Only the making of the container, timed by the program itself. It is not the time from the click to "ready".
+Check("the time to make a container, as the program reports it", () =>
 {
     int[] times = [.. Containment.Times];
     Require(times.Length > 0, "No container was made.");

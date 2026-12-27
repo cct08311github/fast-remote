@@ -30,5 +30,5 @@ public sealed class ReportLimit
         or "dialog closed" or "sign-in error" or "fatal" or "problem" or "focus" or "shortcut" or "pong" or "ctrl-alt-del failed"
         or "certificate differs"
         // Only when the program tests itself.
-        or "listening" or "prompt shown" or "prompt answered" or "prompt closed" or "prompt keys" or "ime window" or "fronted";
+        or "listening" or "prompt shown" or "prompt answered" or "prompt closed" or "prompt keys" or "ime window" or "fronted" or "bar window";
 }

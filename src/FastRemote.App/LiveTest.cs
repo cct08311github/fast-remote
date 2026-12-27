@@ -45,6 +45,9 @@ internal static partial class LiveTest
         window.Book.Change(i => i with { Accounts = [.. i.Accounts, rdp, ssh, wrong], Hosts = [desk, shell, refused, twin, .. i.Hosts] });
         window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == twin.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
 
+        // In the corner of the screen, so that the made-up prompts, which have a fixed place, do not come up on the head of
+        // a tab, from where they would be moved away.
+        window.Position = default;
         var frame = window.TryGetPlatformHandle()!.Handle;
         var sizeFile = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_SIZE_FILE") ?? "";
         var skipsAtStart = RdpTab.SkipsCertificateForTests;
@@ -1132,6 +1135,9 @@ internal static partial class LiveTest
             var tab = OpenOdd($"憑證卡 {level} {accepts}");
             var connected = false;
             tab.Changed += () => connected |= tab.State == TabState.Connected;
+            // Heard from the start: nothing is connected before the answer.
+            List<SessionEvent> heard = [];
+            tab.Reported = heard.Add;
             await Until(20, () => IsCard(tab), "", required: false);
             var isAsked = IsCard(tab) && tab.ProcessId == 0 && tab.NothingSent;
             Require(isAsked, $"No {about} before a connection process: the connection is {tab.State}, \"{tab.CardText.ReplaceLineEndings(" | ")}\".");
@@ -1155,7 +1161,7 @@ internal static partial class LiveTest
                     nint prompt = 0;
                     await Until(40, () => (prompt = Native.PromptOf(process)) != 0 || tab.State != TabState.Connecting, "", required: false);
                     Console.WriteLine($"fact {about}: with its certificate written down the control {(prompt != 0 ? $"STILL warns, \"{Native.TextOf(prompt)}\"" : "shows no warning of its own")}, the connection is {tab.State}, \"{tab.CardText.ReplaceLineEndings(" | ")}\"");
-                    Require(tab.Detail is not ("停止運作" or "行為異常"), $"After the {about} the connection did not end well.");
+                    Require(!BadEnd.Is(tab.Detail), $"After the {about} the connection did not end well.");
                     // At low the connection is in a container, and the control reads the record that was written for it.
                     if (level == "low")
                     {
@@ -1163,8 +1169,13 @@ internal static partial class LiveTest
                         var isPast = tab.State == TabState.Connected || tab.State == TabState.Ended && !tab.NothingSent;
                         Require(prompt == 0, "the control does not read the certificate record in the container");
                         Require(prompt != 0 || isPast, $"After the {about} no sign-in was tried, so the missing warning says nothing.");
+                        // The control got as far as the server and ended there by itself, and the connection process did not
+                        // stop before it because of the record.
+                        var isRead = heard.Exists(r => r.Kind == "connecting") && heard.Exists(r => r is { Kind: "disconnected", Code: 2308, Extended: 7 })
+                            && !heard.Exists(r => r.Kind == "certificate differs") && tab.TrialEnd != "憑證紀錄不符";
+                        Require(isRead, $"After the {about} the control did not end by itself after it had connected: {string.Join(", ", heard.Select(r => $"{r.Kind} {r.Code}/{r.Extended}"))}.");
                         // The check looks whether this process was in a container.
-                        if (prompt == 0 && isPast) Console.WriteLine($"record-read {process}");
+                        if (prompt == 0 && isRead) Console.WriteLine($"record-read {process}");
                     }
                     // At low Windows lets nobody sign in to this computer.
                     if (prompt == 0 && level == "medium") Require(tab.State == TabState.Connected, $"After the {about} there is no sign-in.");
@@ -1271,12 +1282,14 @@ internal static partial class LiveTest
             var about = $"certificate warning at {level}, {(accepts ? "accepted" : "refused")}";
             var takenBack = Keyboard.TakenBack;
             var connected = false;
+            List<(string Kind, long At, long Told)> heard = [];
             var (tab, prompt) = await OpenUnchecked($"憑證不符 {level} {accepts}", opened =>
             {
                 opened.Changed += () => connected |= opened.State == TabState.Connected;
                 // Every report, with its codes and the exit code of the process. None has a user name or password.
                 opened.Reported = report =>
                 {
+                    heard.Add((report.Kind, Environment.TickCount64, report.At));
                     if (report.Kind is not ("focus" or "listening")) Console.WriteLine($"fact {about}: report at {report.At} ms: {report.Kind} {report.Code}/{report.Extended} {report.Text?.ReplaceLineEndings(" ")}");
                 };
                 return Task.CompletedTask;
@@ -1297,7 +1310,7 @@ internal static partial class LiveTest
             Require(isOwn && Native.IsWindowEnabled(frame) != 0, $"The {about} does not belong to its connection process alone.");
             // Nothing is written down for this one, so the control in its container has to warn. The check looks whether it was
             // in a container.
-            if (!accepts && level == "low") Console.WriteLine($"record-missing {tab.ProcessId}");
+            if (!accepts && level == "low") Console.WriteLine($"record-missing {tab.ProcessId} {prompt}");
             await Stage($"certificate-{level}");
             // Once, with the rights that the person's connections have.
             var tookFirst = Keyboard.TakenBack > takenBack;
@@ -1329,16 +1342,36 @@ internal static partial class LiveTest
             var answer = accepts ? "Yes" : "No";
             var button = Native.Inside(prompt).FirstOrDefault(w => Native.ClassOf(w) == "Button" && Native.ReadText(w).Replace("&", "") == answer);
             Require(button != 0, $"The {about} has no button \"{answer}\".");
+            // What happens to the keyboard from before the press on, told only when the first click does not end it.
+            var traced = Keyboard.Trace;
+            Keyboard.Trace = [];
             if (button != 0)
             {
                 var (left, down) = Native.At(button, 10, 0.5);
                 await Stage($"click {left} {down}");
             }
-            await Until(30, () => accepts && level == "medium" ? tab.State != TabState.Connecting : tab.State == TabState.Ended, "", required: false);
+            bool IsDone() => accepts && level == "medium" ? tab.State != TabState.Connecting : tab.State == TabState.Ended;
+            // Watched beside what follows, so that telling why it stays does not give it more time.
+            var (sinceClick, isInTime, isClickedAgain) = (Stopwatch.StartNew(), false, false);
+            async Task Watch()
+            {
+                while (!(isInTime = IsDone()) && sinceClick.Elapsed.TotalSeconds <= 30) await Task.Delay(20);
+            }
+            var watching = Watch();
+            await Until(10, IsDone, "", required: false);
+            if (button != 0 && !IsDone()) foreach (var line in Keyboard.Trace ?? []) Console.WriteLine($"fact trace {line}");
+            Keyboard.Trace = traced;
+            if (button != 0 && !IsDone()) isClickedAgain = await TellWhyItStays(tab, prompt, button, level, about, IsDone);
+            await watching;
+            Require(button == 0 || isInTime, $"The button of the {about} did not end anything within 30 s.");
+            // What the second click does is only told.
+            Require(!isClickedAgain, $"The first click on the button of the {about} did not end it.");
             await Task.Delay(1000);
             var isAsking = Native.PromptOf(tab.ProcessId) != 0;
             Console.WriteLine($"fact {about}: after the button the connection is {tab.State}, {(connected ? "it was signed in" : "never signed in")}, {(isAsking ? "a window is still there" : "no window")}, card \"{tab.CardText.ReplaceLineEndings(" | ")}\", front {Native.ClassOf(Native.GetForegroundWindow())} of {Native.ProcessNumber(Native.GetForegroundWindow())}");
-            Require(!isAsking && tab.Detail is not ("停止運作" or "行為異常"), $"The {about} did not end well.");
+            Require(!isAsking && !BadEnd.Is(tab.Detail), $"The {about} did not end well.");
+            // The rule by which the low sign-in judges that there was no warning has to take this one for a warning.
+            Require(LowSignInTest.Dialogs(heard, Environment.TickCount64).IsWarned, $"The rule for a warning of the control does not take the {about} for one.");
             if (accepts && level == "medium")
             {
                 Require(tab.State == TabState.Connected, $"After the {about} there is no sign-in.");
@@ -1348,6 +1381,40 @@ internal static partial class LiveTest
             window.Close(tab);
             await Task.Delay(500);
             if (accepts && level == "medium") await BringBack(about);
+        }
+
+        // For a warning that stays after its button was clicked: whether the click missed, another window took the place,
+        // or the connection process stopped answering. True when the button was clicked a second time.
+        async Task<bool> TellWhyItStays(RdpTab tab, nint prompt, nint button, string level, string about, Func<bool> isDone)
+        {
+            var process = tab.ProcessId;
+            var connection = Watchdog.Find(process);
+            void Tell(string what) => Console.WriteLine($"fact {about}: {what.ReplaceLineEndings(" ")}");
+            string Of(nint window) => window == 0 ? "no window" : $"0x{window:X} {Native.ClassOf(window)} of {Native.ProcessNumber(window)}{(window == prompt ? " (the warning)" : window == button ? " (the button)" : "")}";
+            bool Responds() => Native.IsHungAppWindow(prompt) == 0 && Native.Answers(prompt);
+            Tell($"10 s after the button the connection is {tab.State}, the clicked warning is {Of(prompt)}");
+            // Not on this thread: a message to a window that has stopped waits, and the watchdog would take that for a stop here.
+            var lines = await Task.Run(() => Native.Shown().Where(w => Native.ProcessNumber(w) == (uint)process).Select(w =>
+                $"a window of the connection: {Of(w)}, title \"{Native.TextOf(w)}\", at {Native.Area(w)}, {(w == prompt ? "the original warning" : "not the original warning")}, "
+                + $"parts: {string.Join(", ", Native.Inside(w).Select(part => $"{Native.ClassOf(part)} \"{Native.ReadText(part)}\""))}").ToArray());
+            foreach (var line in lines) Tell(line);
+            var told = await Task.Run(() => $"the warning is {(Native.IsHungAppWindow(prompt) != 0 ? "HUNG" : "not hung")} and {(Native.Answers(prompt) ? "answers" : "does NOT answer")} a message");
+            Tell($"{told}; {(connection is null ? "the process is not watched any more" : $"{Volatile.Read(ref connection.Unanswered)} questions to the process are without an answer")}");
+            Tell($"the button is {(Native.IsWindowEnabled(button) != 0 ? "enabled" : "disabled")}, the focus is on {Of(Keyboard.WindowWithFocus())}, keys go to {Of(Keyboard.WindowWithKeyboard())}, in front is {Of(Native.GetForegroundWindow())}");
+            await Stage($"certificate-{level}-after");
+            await Stage($"stacks {process}");
+            var mayClick = await Task.Run(() => Responds() && Native.IsShown(prompt) && Native.ProcessNumber(prompt) == (uint)process && Native.Inside(prompt).Contains(button) && Native.IsShown(button));
+            if (isDone() || !mayClick)
+            {
+                Tell($"no second click: {(isDone() ? "it has ended meanwhile" : "the warning or its button is gone, or it does not respond")}");
+                return false;
+            }
+            var (left, down) = Native.At(button, 10, 0.5);
+            Tell($"a second click at {left},{down}, on {Of(Native.WindowAt(left, down))}");
+            await Stage($"click {left} {down}");
+            await Until(10, isDone, "", required: false);
+            Tell($"a second click {(isDone() ? "ended it" : "did not end it")}: the connection is {tab.State}");
+            return true;
         }
 
         async Task BringBack(string about)
@@ -1609,6 +1676,14 @@ internal static partial class LiveTest
             return new string(text, 0, (int)length);
         }
 
+        /// <summary>Whether the thread of a window takes a message within a second.</summary>
+        public static bool Answers(nint window)
+        {
+            nint result = 0;
+            const uint nothing = 0, abortIfHung = 2;
+            return SendMessageTimeoutW(window, nothing, 0, 0, abortIfHung, 1000, &result) != 0;
+        }
+
         /// <summary>The integrity level of a process, such as 0x2000 for medium, or 0.</summary>
         public static int Integrity(int process)
         {
@@ -1682,6 +1757,7 @@ internal static partial class LiveTest
         [LibraryImport("user32")] private static partial uint GetWindowThreadProcessId(nint window, uint* process);
         [LibraryImport("user32")] private static partial int IsWindowVisible(nint window);
         [LibraryImport("user32")] public static partial int IsWindowEnabled(nint window);
+        [LibraryImport("user32")] public static partial int IsHungAppWindow(nint window);
         [LibraryImport("user32")] private static partial nint GetAncestor(nint window, uint flags);
         [LibraryImport("user32")] public static partial nint GetWindow(nint window, uint which);
         [LibraryImport("user32")] public static partial nint GetForegroundWindow();

@@ -6,6 +6,15 @@ namespace FastRemote.Tests;
 public sealed class FullScreenRuleTests
 {
     [Fact]
+    public void WithoutItsKeyTheHintNamesTheButton()
+    {
+        Assert.Equal("usual", FullScreenRule.Hint(false, "usual"));
+        var refused = FullScreenRule.Hint(true, "usual");
+        Assert.Contains("「離開全螢幕」", refused);
+        Assert.DoesNotContain("F11", refused);
+    }
+
+    [Fact]
     public void In_full_screen_only_the_bar_is_around_the_picture()
     {
         Assert.Equal(new FrameParts(true, false, false, false), FullScreenRule.Parts(FullScreenMode.OneMonitor));

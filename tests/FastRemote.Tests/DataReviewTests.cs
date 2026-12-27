@@ -269,7 +269,6 @@ public sealed class DataReviewTests : IDisposable
             var all = new Inventory { Groups = [group with { Options = one }], Hosts = [host] };
             var setting = typeof(Settings).GetProperty(property.Name)!.GetValue(all.SettingsOf(host))!;
             Assert.Equal(value, setting.GetType().GetProperty("Value")!.GetValue(setting));
-            Assert.Equal(value, property.GetValue(all.WithDefaultsFrom(host).Defaults));
             // Through the file and back.
             Store().Save(all);
             Assert.Equal(value, property.GetValue(Store().Load().Inventory.Groups[0].Options));

@@ -152,6 +152,95 @@ public sealed class UpgradeTests : IDisposable
         Assert.IsType<IOException>(refused);
     }
 
+    private const string WrittenElsewhere = "清單已被另一個 FastRemote";
+
+    private void NothingIsWritten(Store store, Inventory list)
+    {
+        var before = Everything();
+        // Not one step that changes a file is begun.
+        store.BeforeStep = Assert.Fail;
+        Assert.StartsWith(WrittenElsewhere, Assert.Throws<IOException>(() => store.Save(list)).Message);
+        store.BeforeStep = null;
+        Assert.Equal(before, Everything());
+        Assert.False(File.Exists(At("hosts2.json")));
+        Assert.False(File.Exists(At("hosts2.mark")));
+    }
+
+    [Fact]
+    public void WhatTheOldProgramSavedSinceTheListWasReadIsNotLeftOut()
+    {
+        TwoOld();
+        var store = Store();
+        var list = store.Load().Inventory;
+        WriteOld("hosts.json", "added since");
+        NothingIsWritten(store, list);
+        // It stays refused until the list is read again.
+        NothingIsWritten(store, list);
+
+        var again = Store();
+        var next = again.Load().Inventory;
+        Assert.Equal("added since", next.Hosts.Single().Name);
+        Assert.True(again.Save(next));
+        Assert.Equal("added since", Name(Store()));
+    }
+
+    [Fact]
+    public void AnOldFileThatWentAwayStopsTheUpgradeToo()
+    {
+        TwoOld();
+        var store = Store();
+        var list = store.Load().Inventory;
+        File.Delete(At("hosts.json"));
+        NothingIsWritten(store, list);
+    }
+
+    [Fact]
+    public void AnOldFileThatCameSinceStopsTheUpgradeToo()
+    {
+        var store = Store();
+        var list = store.Load().Inventory;
+        WriteOld("hosts.json", "came since");
+        NothingIsWritten(store, list);
+    }
+
+    [Theory]
+    [InlineData("write hosts2.json.new")]
+    [InlineData("replace hosts2.json")]
+    public void AnOldFileThatChangesDuringTheFirstSaveStopsIt(string at)
+    {
+        TwoOld();
+        var store = Store();
+        var list = store.Load().Inventory;
+        store.BeforeStep = step => { if (step == at) WriteOld("hosts.json", "added during"); };
+        Assert.StartsWith(WrittenElsewhere, Assert.Throws<IOException>(() => store.Save(list)).Message);
+        Assert.False(File.Exists(At("hosts2.json")));
+        Assert.False(File.Exists(At("hosts2.mark")));
+        Assert.Empty(Directory.GetFiles(_folder, "*.new"));
+    }
+
+    [Fact]
+    public void AChangeOfTheOldBackupAloneStopsNoSave()
+    {
+        TwoOld();
+        var store = Store();
+        var list = store.Load().Inventory;
+        WriteOld("hosts.backup.json", "other");
+        Assert.True(store.Save(Renamed(list, "third")));
+        Assert.Equal("third", Name(Store()));
+    }
+
+    [Fact]
+    public void AfterTheUpgradeTheOldFilesStopNoSave()
+    {
+        TwoOld();
+        var store = Store();
+        var list = store.Load().Inventory;
+        Assert.True(store.Save(Renamed(list, "third")));
+        WriteOld("hosts.json", "old window");
+        Assert.True(store.Save(Renamed(list, "fourth")));
+        Assert.Equal("fourth", Name(Store()));
+    }
+
     [Fact]
     public void WhatAnOldWindowSavesLaterIsNeverReadAndItsRemovedPasswordsAreClearedAgain()
     {

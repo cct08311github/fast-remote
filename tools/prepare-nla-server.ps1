@@ -1,6 +1,6 @@
 # Sets up, on a throwaway machine of GitHub only, a Remote Desktop server inside WSL that does not share the accounts of
-# Windows, and trusts its certificate, as prepare-loopback.ps1 does for the machine's own. For the check of a sign-in at
-# low integrity, tests/FastRemote.WindowsCheck/LowSignIn.cs.
+# Windows. Its certificate is not trusted, so the program asks about it, as for a person's server. For the check of a
+# sign-in at low integrity, tests/FastRemote.WindowsCheck/LowSignIn.cs.
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This changes the settings of the computer. It only runs on GitHub.' }
 $env:WSL_UTF8 = '1'
@@ -33,11 +33,22 @@ $env:WSLENV = 'TARGET_PASSWORD'
 Copy-Item "$PSScriptRoot\nla-server.sh" "$dir\target.sh"
 wsl -d target -u root -- bash -c "tr -d '\r' < /mnt/c/target/target.sh > /root/target.sh && bash /root/target.sh"
 if ($LASTEXITCODE) { throw "the target was not set up: $LASTEXITCODE" }
-Import-Certificate -FilePath "$dir\target.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+# The check is about a certificate that Windows does not trust.
+$thumbprint = [Security.Cryptography.X509Certificates.X509Certificate2]::new("$dir\target.cer").Thumbprint
+foreach ($store in 'Cert:\LocalMachine\Root', 'Cert:\CurrentUser\Root') {
+    if (Test-Path "$store\$thumbprint") { throw "the server's certificate is already trusted in $store" }
+}
 
 $address = '127.0.0.1'
 if ($version -eq 2) { $address = ((wsl -d target -u root -- hostname -I) -split '\s+')[0] }
 Add-Content "$env:windir\System32\drivers\etc\hosts" "`n127.0.0.1 target.test"
+# A second name at the address of WSL 2, which is not one of this computer: the product's own containers reach it without
+# a loopback exemption. WSL 1 has no such address, and the two values are then empty.
+$directHost, $directPort = '', ''
+if ($version -eq 2) {
+    Add-Content "$env:windir\System32\drivers\etc\hosts" "$address direct.test"
+    $directHost, $directPort = 'direct.test', '3390'
+}
 Start-Process wsl.exe -ArgumentList '-d', 'target', '-u', 'root', '--', 'bash', '/root/serve.sh' -WindowStyle Hidden
 $listening = $false
 foreach ($i in 1..30) {
@@ -46,12 +57,15 @@ foreach ($i in 1..30) {
     try { $probe.Connect($address, 3390); $listening = $true } catch { } finally { $probe.Dispose() }
     if ($listening) { break }
 }
-if (-not $listening) { Get-Content "$dir\server.log" | Where-Object { $_ -notmatch '^\s+[/+-]' } | Select-Object -Last 20; throw "no server on ${address}:3390" }
+if (-not $listening) { Get-Content "$dir\server.log" | Where-Object { $_ -notmatch '^\s+[/+-]|[0-9a-f]{32}|([0-9a-f]{2}[ :]){8}' } | Select-Object -Last 20; throw "no server on ${address}:3390" }
 "the server listens on ${address}:3390"
 
 "FASTREMOTE_TEST_USER=fr-target" >> $env:GITHUB_ENV
 "FASTREMOTE_TEST_PASSWORD=$password" >> $env:GITHUB_ENV
 "FASTREMOTE_TEST_HOST=target.test" >> $env:GITHUB_ENV
 "FASTREMOTE_NLA_SERVER=${address}:3390" >> $env:GITHUB_ENV
+"FASTREMOTE_NLA_DIRECT_HOST=$directHost" >> $env:GITHUB_ENV
+"FASTREMOTE_NLA_DIRECT_PORT=$directPort" >> $env:GITHUB_ENV
 "FASTREMOTE_NLA_EVENTS=$dir\events.txt" >> $env:GITHUB_ENV
 "FASTREMOTE_NLA_LOG=$dir\server.log" >> $env:GITHUB_ENV
+"FASTREMOTE_NLA_CERTIFICATE=$dir\target.cer" >> $env:GITHUB_ENV

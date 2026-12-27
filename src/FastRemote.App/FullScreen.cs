@@ -214,8 +214,7 @@ internal sealed partial class MainWindow
     private void ShowBar()
     {
         if (!_bar.IsVisible || _shown is not { } tab) return;
-        // Not named where Windows did not let it be registered.
-        _bar.Hint(_isHotKeyRefused ? "F11 離開" : "F11 或 Ctrl+Alt+Break 離開");
+        _bar.Hint(FullScreenRule.Hint(_isHotKeyRefused, "F11 或 Ctrl+Alt+Break 離開"));
         _bar.Show(tab, Book.Now.PlaceOf(tab.Host));
     }
 }

@@ -1,17 +1,25 @@
 using System.Diagnostics;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.RegularExpressions;
+using FastRemote.Core;
+using Microsoft.Win32;
 
 namespace FastRemote.WindowsCheck;
 
 /// <summary>
-/// The sign-in at low integrity, as the person gets it: the published program with its whole main window, started as a
-/// person who is no administrator, against the server that tools/prepare-nla-server.ps1 sets up, which does not share the
+/// The sign-in at low integrity: the published program with its whole main window, started as a person who is no
+/// administrator, against the server that tools/prepare-nla-server.ps1 sets up, which does not share the
 /// accounts of this computer. To be run before every release, by the workflow low-sign-in. The program drives its main
 /// window (src/FastRemote.App/LowSignInTest.cs); from here come the mouse and the keys, and what can be seen from outside:
 /// the server's log and its keys, the integrity, label and privileges of the connection process, and the screen.
+///
+/// It is not all as a person gets it: the program reaches the server through a relay on this computer, so its containers
+/// have the fixed names of the self-tests and a loopback exemption. The product's own names, without an exemption and
+/// straight to the server, are what the step of an ordinary user checks, when the changed build runs there.
 ///
 /// First the unchanged product, with a relay that does the X.224 negotiation. Exit 3, only for the one limit of the server
 /// that LowSignInVerdict recognises: the product has to be published again with tests/FastRemote.WindowsCheck/
@@ -25,7 +33,9 @@ internal static unsafe partial class LowSignIn
     [
         "question", "signin", "integrity", "up", "picture", "keys-reach", "keys-main", "keys-search", "keys-box", "switches",
         "keys-after", "up-after-resize", "close", "again", "wrong", "crash", "low-as-the-person", "nothing-left",
+        "certificate", "container",
     ];
+    private const string Servers = @"Software\Microsoft\Terminal Server Client\Servers";
     private const string Note = "note this program differs from the product in one value";
 
     public static int Run(string program, string results, bool isChanged)
@@ -47,8 +57,8 @@ internal static unsafe partial class LowSignIn
         var relay = new LowSignInRelay(target, negotiates: !isChanged);
         Environment.SetEnvironmentVariable("FASTREMOTE_TEST_PORT", relay.Port.ToString());
         Console.WriteLine(isChanged
-            ? "The program here differs from the product in one value: PutNegotiateSecurity is true, so that it does the X.224 negotiation itself. Everything else is the product."
-            : "The unchanged product; the relay does the X.224 negotiation with the server.");
+            ? "The program here differs from the product in one value: PutNegotiateSecurity is true, so that it does the X.224 negotiation itself. It runs behind a relay on this computer, so its containers have test names and a loopback exemption, unlike the product's."
+            : "The unchanged product; the relay does the X.224 negotiation with the server. Behind the relay its containers have test names and a loopback exemption, unlike a person's.");
 
         var said = new Dictionary<string, List<(bool Passed, string Facts)>>();
         var notTested = new List<(string Item, string Why)>
@@ -65,12 +75,30 @@ internal static unsafe partial class LowSignIn
             if (!passed && list.Count(s => !s.Passed) == 1) Scene(results, item, appId, lastClick);
         }
 
+        // So that a certificate found there afterwards was written by this run.
+        Registry.CurrentUser.DeleteSubKeyTree($@"{Servers}\{Setting("FASTREMOTE_TEST_HOST")}", throwOnMissingSubKey: false);
+        // Looks at each connection process when the program says that it made a container for it.
+        using var containment = new Containment(text => Console.WriteLine($"  = {text}"));
+        // The server starts CredSSP as soon as TLS is up. The program's look at the certificate closes there without
+        // sending any of it, so the server notes this line for each look too, not only for a wrong password.
         const string refusal = "client authentication failure";
         // The server writes one log for every run of this job.
         var activations = Count(serverLog, Activation);
         var (mark, neverTold) = (activations, false);
+        var (activationsAtStart, wrongSecretsAtStart) = (activations, Count(serverLog, WrongSecret));
+        var (sawContainer, watches) = (false, 0);
+        WarningWatch? warnings = null;
+        // What the second finalization of the wrong password counted.
+        (int Connections, int Refusals, int WrongSecrets)? wrongEnd = null;
+        void EndWatch()
+        {
+            if (warnings is null) return;
+            var (passed, facts) = warnings.Stop();
+            warnings = null;
+            Set("certificate", passed, facts);
+        }
         var sawNote = false;
-        var (connectionsBefore, refusalsBefore) = (0, 0);
+        var (connectionsBefore, refusalsBefore, wrongSecretsBefore) = (0, 0, 0);
         (int Width, int Height) screenBefore = default;
         Process? watched = null;
         var folder = Directory.CreateDirectory($"{results}/app").FullName;
@@ -89,10 +117,18 @@ internal static unsafe partial class LowSignIn
             Console.WriteLine($"    {clock.ElapsedMilliseconds,6} ms: {line}");
             if (line.StartsWith(Note, StringComparison.Ordinal)) sawNote = true;
             if (line.StartsWith(NeverTold, StringComparison.Ordinal)) neverTold = true;
+            containment.Line(line);
+            if (ContainerVerdict.Made(line) is var (_, _, made))
+            {
+                EndWatch();
+                (warnings, sawContainer) = (new WarningWatch(made), true);
+                watches++;
+            }
             if (line.Split('\t') is ["result", var item, var verdict, var facts]) Set(item, verdict == "pass", facts);
             if (!line.StartsWith("stage ", StringComparison.Ordinal)) continue;
             var stage = line.Split(' ');
             var answer = "ok";
+            if (stage is ["stage", "activated" or "wrong-once", ..]) EndWatch();
             try
             {
                 if (CommonStage(stage, serverLog, results, app.Id, lastClick, ref mark) is { } told) answer = told;
@@ -103,6 +139,9 @@ internal static unsafe partial class LowSignIn
             app.Input.Flush();
         }
         var exit = process.WaitForExit(20_000) ? process.ExitCode : -1;
+        EndWatch();
+        if (watches == 0) Set("certificate", false, "no connection process was watched for a warning");
+        if (containment.Problems.Length > 0) Set("container", false, string.Join("; ", containment.Problems));
 
         void Stage(string[] stage)
         {
@@ -123,6 +162,11 @@ internal static unsafe partial class LowSignIn
                     // A connection process gets no label of its own now, so what it has is only told.
                     Set(item, integrity == 0x1000 && Isolation.OnlyEveryonesPrivilege(privileges),
                         $"the connection process {connection} has integrity 0x{integrity:X}, the label \"{label}\" and the privileges {string.Join(" ", privileges)}");
+                    var (isAsMeant, facts) = JudgeContainer(containment, connection, isDirect: false);
+                    Set("container", isAsMeant, facts);
+                    break;
+                case ["stage", "certificate-record", var host]:
+                    Record(host);
                     break;
                 case ["stage", "picture", var handle]:
                     var holder = (nint)long.Parse(handle);
@@ -169,11 +213,29 @@ internal static unsafe partial class LowSignIn
                     break;
                 case ["stage", "wrong-mark"]:
                     Thread.Sleep(1000);
-                    (connectionsBefore, refusalsBefore) = (relay.Connections, Count(serverLog, refusal));
+                    (connectionsBefore, refusalsBefore, wrongSecretsBefore) = (relay.Connections, Count(serverLog, refusal), Count(serverLog, WrongSecret));
                     break;
-                case ["stage", "wrong-once"]:
-                    var (connections, refusals) = (relay.Connections - connectionsBefore, Count(serverLog, refusal) - refusalsBefore);
-                    Set("wrong", connections == 1 && refusals == 1, $"the wrong password made {connections} connection(s), and the server refused {refusals} time(s)");
+                case ["stage", "wrong-once", var checks]:
+                    // One connection for each look at the certificate, and one that carries the password, once.
+                    var expected = int.Parse(checks) + 1;
+                    // The server writes a little later. Read once more after that, so that a line too many is seen.
+                    Until(5000, () => Count(serverLog, refusal) - refusalsBefore >= expected);
+                    Thread.Sleep(1000);
+                    var (connections, refusals, wrongSecrets) =
+                        (relay.Connections - connectionsBefore, Count(serverLog, refusal) - refusalsBefore, Count(serverLog, WrongSecret) - wrongSecretsBefore);
+                    wrongEnd = (connections, refusals, wrongSecrets);
+                    Set("wrong", connections == expected && refusals == expected && wrongSecrets == 1,
+                        $"the wrong password and {checks} look(s) at the certificate made {connections} connection(s), "
+                        + $"{refusals} line(s) of a failed authentication and {wrongSecrets} of a password that does not fit");
+                    break;
+                case ["stage", "checked"]:
+                    // What the server says about the look at the certificate is no part of the sign-in that is judged below.
+                    if (!Until(5000, () => Shared(serverLog) is var all && all[Math.Min(logBefore, all.Length)..].Contains(refusal, StringComparison.Ordinal)))
+                        Console.WriteLine("    the server has noted nothing of the look at the certificate");
+                    Thread.Sleep(500);
+                    logBefore = Shared(serverLog).Length;
+                    NothingSentYet(relay.Connections, null, sawContainer, Count(serverLog, Activation) - activationsAtStart,
+                        Count(serverLog, WrongSecret) - wrongSecretsAtStart, facts => Set("question", false, facts));
                     break;
                 case ["stage", "kill", var id]:
                     using (var dying = Process.GetProcessById(int.Parse(id))) dying.Kill();
@@ -189,7 +251,7 @@ internal static unsafe partial class LowSignIn
                 (isSilent = LowSignInVerdict.IsNotNegotiated(Log(), relay.ServerClosedAfterNegotiating))
                 | (isInside = LowSignInVerdict.IsRequestInsideTls(Log(), relay.ServerSelectedCredSsp)));
             var reason = string.Join("; ", said.GetValueOrDefault("signin", []).Select(s => s.Facts));
-            var errors = Log().Split('\n').Where(l => l.Contains("[ERROR]", StringComparison.Ordinal)).TakeLast(8).ToArray();
+            var errors = ShownErrors(Log());
             foreach (var error in errors) Console.WriteLine($"    server: {error.Trim()}");
             var line = !isKnown ? $"UNCHANGED PRODUCT did not sign in, reason not known: {reason}"
                 : isInside ? "UNCHANGED PRODUCT | not possible with this server: after CredSSP the program sends its X.224 connection request inside TLS, which FreeRDP does not expect there. "
@@ -198,10 +260,26 @@ internal static unsafe partial class LowSignIn
                 : isSilent ? $"UNCHANGED PRODUCT | not possible with this server: it refuses a client whose serverSelectedProtocol is not the negotiated protocol, and this client did not negotiate. Seen: {reason}"
                 : reason;
             Console.WriteLine(line);
-            File.WriteAllText($"{results}/unchanged.txt", line + "\n" + string.Concat(errors.Select(e => e.Trim() + "\n")));
+            // The changed build may stand in only when nothing but the sign-in failed.
+            Record(Setting("FASTREMOTE_TEST_HOST"));
+            List<string> lacking = [.. said.Where(s => s.Key != "signin" && s.Value.Any(v => !v.Passed)).Select(s => $"{s.Key} failed: {string.Join("; ", s.Value.Where(v => !v.Passed).Select(v => v.Facts))}")];
+            if (containment.Confirmed == 0) lacking.Add("no connection process was confirmed in a container");
+            var rest = lacking.Count == 0 ? "" : $"NOT EVERYTHING ELSE HELD | {string.Join(" | ", lacking)}";
+            if (rest.Length > 0) Console.WriteLine(rest);
+            File.WriteAllText($"{results}/unchanged.txt", line + "\n" + (rest.Length > 0 ? rest + "\n" : "") + string.Concat(errors.Select(e => e.Trim() + "\n")));
+            if (lacking.Count > 0) return 1;
             if (isKnown) return 3;
-            File.WriteAllLines($"{results}/server-attempt.txt", LowSignInVerdict.Shown(Log(), Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? ""));
+            File.WriteAllLines($"{results}/server-attempt.txt", LowSignInVerdict.Shown(Log(), ServerPassword));
             return 4;
+        }
+
+        // Once more, with the program ended: nothing that carries a password has come since the second finalization.
+        if (wrongEnd is var (connectionsThen, refusalsThen, wrongSecretsThen))
+        {
+            var (connections, refusals, wrongSecrets) =
+                (relay.Connections - connectionsBefore, Count(serverLog, refusal) - refusalsBefore, Count(serverLog, WrongSecret) - wrongSecretsBefore);
+            Set("wrong", connections <= connectionsThen && refusals <= refusalsThen && wrongSecrets == wrongSecretsThen,
+                $"after the program had ended: {connections} connection(s), {refusals} line(s) of a failed authentication and {wrongSecrets} of a password that does not fit");
         }
 
         Set("nothing-left", exit == 0 && Until(5000, () => Process.GetProcessesByName(Path.GetFileNameWithoutExtension(program)).Length == 0),
@@ -219,6 +297,55 @@ internal static unsafe partial class LowSignIn
         return Required.Concat(said.Keys).All(Passed) ? 0 : 1;
 
         bool Passed(string item) => said.TryGetValue(item, out var list) && list.All(s => s.Passed);
+
+        // What was written for the control, compared from outside.
+        void Record(string host)
+        {
+            using var key = Registry.CurrentUser.OpenSubKey($@"{Servers}\{host}");
+            using var accepted = X509CertificateLoader.LoadCertificateFromFile(Setting("FASTREMOTE_NLA_CERTIFICATE"));
+            var isSame = key?.GetValue("CertHash") is byte[] stored && stored.AsSpan().SequenceEqual(SHA256.HashData(accepted.RawData));
+            Set("certificate", isSame, $"CertHash for {host} {(isSame ? "is" : "is NOT")} the SHA-256 of the server's certificate");
+        }
+    }
+
+    // Noted only for a password that does not fit.
+    private const string WrongSecret = "Message Integrity Check (MIC) verification failed!";
+
+    private static string ServerPassword => Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? "";
+
+    /// <summary>The last errors of the server, filtered as everything of its log that is shown.</summary>
+    private static string[] ShownErrors(string log) =>
+        [.. LowSignInVerdict.Shown(string.Join('\n', log.Split('\n').Where(l => l.Contains("[ERROR]", StringComparison.Ordinal))), ServerPassword).Skip(1).TakeLast(8)];
+
+    /// <summary>
+    /// When the question about the saved password is there: only the look at the certificate has happened. No connection
+    /// process is made yet, and the server has seen no sign-in.
+    /// </summary>
+    /// <param name="relayed">The connections at the relay, or null without a relay.</param>
+    /// <param name="accepted">The connections in the server's log, or null where the relay counts them.</param>
+    private static void NothingSentYet(int? relayed, int? accepted, bool sawContainer, int activations, int wrongSecrets, Action<string> fail)
+    {
+        var facts = $"at the question: {(relayed is { } count ? $"{count} connection(s) at the relay, " : "")}{(accepted is { } at ? at == 0 ? "NO connection at all can be counted in the server's log, " : $"{at} connection(s) in the server's log, " : "")}{(sawContainer ? "A" : "no")} container made, "
+            + $"{activations} new activation(s) and {wrongSecrets} password(s) that do not fit at the server";
+        // Exactly the one of the look at the certificate: with none seen, the lines of the server would say nothing.
+        if (relayed is null or 1 && accepted is null or 1 && !sawContainer && activations == 0 && wrongSecrets == 0) Console.WriteLine($"  = {facts}");
+        else fail(facts);
+    }
+
+    /// <summary>
+    /// Whether a connection process that was looked at from outside is in the container that is meant: behind the relay one
+    /// of the fixed test names, with its loopback exemption; straight to the server a new name of the product, without one.
+    /// </summary>
+    private static (bool Passed, string Facts) JudgeContainer(Containment containment, int process, bool isDirect)
+    {
+        if (containment.Of(process) is not { } seen || containment.Problems.Length > 0)
+            return (false, $"the connection process {process} was not found in a container as it has to be: {string.Join("; ", containment.Problems)}");
+        var isProduct = new Containers(Path.GetTempPath()).IsName(seen.Name);
+        var isTest = !isProduct && new Containers(Path.GetTempPath(), isSelfTest: true).IsName(seen.Name);
+        var isExempt = Loopback.IsExempt(seen.Sid);
+        return (isDirect ? isProduct && !isExempt : isTest && isExempt,
+            $"the connection process {process} is in the AppContainer {seen.Name}, {(isProduct ? "a name of the product" : isTest ? "a test name" : "a name of neither kind")}, "
+            + $"integrity 0x1000, with the two capabilities, {(isExempt ? "WITH" : "without")} a loopback exemption");
     }
 
     private static string Setting(string name) =>

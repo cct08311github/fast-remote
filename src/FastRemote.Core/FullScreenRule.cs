@@ -29,6 +29,12 @@ public static class FullScreenRule
     /// </summary>
     public const int BarHeight = 32;
 
+    /// <summary>
+    /// What the bar says of its keys. When another program has Ctrl+Alt+Break, only the button is named: with a remote screen
+    /// that has the keyboard, F11 goes there.
+    /// </summary>
+    public static string Hint(bool isKeyRefused, string usual) => isKeyRefused ? "Ctrl+Alt+Break 被其他程式使用中，請按右邊的「離開全螢幕」" : usual;
+
     public static FrameParts Parts(FullScreenMode mode) => mode == FullScreenMode.Off ? new(false, true, true, true) : new(true, false, false, false);
 
     /// <summary>Full screen is for the tab in front. Without one there is nothing to show, and nothing to leave it with.</summary>

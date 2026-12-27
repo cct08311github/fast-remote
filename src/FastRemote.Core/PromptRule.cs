@@ -126,12 +126,16 @@ public sealed class PromptClicks
 
     // The keyboard can arrive a moment after the press. An older press is about something else.
     private const long Fresh = 1000, Arrival = 500;
+    // For so long after a click, at most, a held button keeps it from running out of time.
+    private const long LongestHeld = 10_000;
+    private long _takenAt;
+    private bool _isReleased;
     // Where each prompt is, and since when it could be clicked there, and since when it is there at all. At this look and at
     // the one before.
     private Dictionary<nint, (SeenPrompt Prompt, long Since, long Placed)> _seen = [], _before = [];
     private long? _coveredAt;
     private bool _isDown, _isMainDown, _arrived;
-    private nint _on, _under, _early;
+    private nint _on, _under, _early, _toFront;
     private long _pressedAt, _clickedAt, _lookedAt, _lookedBefore;
 
     /// <summary>The prompt that may have the keyboard because it was clicked, or 0.</summary>
@@ -159,6 +163,13 @@ public sealed class PromptClicks
                 && was.Prompt.IsWhere(on.Prompt) && _lookedBefore - was.Since >= Stands;
             (_on, _early, _pressedAt) = (counts ? underPointer : 0, isPrompt && !counts && underPointer != Answering ? underPointer : 0, now);
             if (underPointer != Answering) Answering = 0;
+        }
+        // While the press of a click is held, one that the program has not yet seen to does not run out of time. Not for long,
+        // and not again once the button was up.
+        if (_toFront != 0)
+        {
+            if (isNew || !isDown) _isReleased = true;
+            else if (!_isReleased && now - _takenAt <= LongestHeld) _clickedAt = now;
         }
         (_isDown, _isMainDown, _under) = (isDown, isMainDown, underPointer);
         return isNew ? underPointer : 0;
@@ -216,8 +227,22 @@ public sealed class PromptClicks
         var on = _on;
         _on = 0;
         if (on == 0 || on == Answering || now - _pressedAt > Fresh) return 0;
-        (Answering, _arrived, _clickedAt) = (on, false, now);
+        (Answering, _arrived, _clickedAt, _toFront) = (on, false, now, on);
+        (_takenAt, _isReleased) = (now, !_isDown);
         return on;
+    }
+
+    /// <summary>
+    /// The clicked prompt, once, at the first look without a button down or pressed since the look before; else 0. Only then
+    /// may the program bring it to the front: a button that loses the keyboard while it is pressed does not take the click.
+    /// Asked before <see cref="TakeClick"/>, so that it is a later look than that of the click.
+    /// </summary>
+    public nint TakeToFront(bool isDown, bool wasPressed)
+    {
+        if (isDown || wasPressed) return 0;
+        var window = _toFront;
+        _toFront = 0;
+        return window == Answering ? window : 0;
     }
 
     /// <summary>
@@ -240,7 +265,7 @@ public sealed class PromptClicks
     }
 
     /// <summary>The keyboard goes somewhere else on purpose, so a prompt needs a new click.</summary>
-    public void Discard() => (_on, Answering) = (0, 0);
+    public void Discard() => (_on, Answering, _toFront) = (0, 0, 0);
 
     /// <summary>Nothing is known while nobody looks.</summary>
     public void Forget()
@@ -250,6 +275,45 @@ public sealed class PromptClicks
         _seen.Clear();
         _before.Clear();
     }
+}
+
+/// <summary>
+/// A press can come after the buttons were read at the start of a look, and give a prompt the keyboard before the look has
+/// ended. That prompt is then left for the next look, which knows of the press: once, never at two looks in a row, and not
+/// for a button that was down or pressed at the start already.
+/// </summary>
+public sealed class LatePress
+{
+    private bool _wasLeft, _wasRight, _mayWait, _isWaiting;
+    private int _left, _right;
+
+    /// <summary>
+    /// At the start of a look, with what GetAsyncKeyState says for the two buttons. Returns that, with the presses that a
+    /// reading in the middle of the look before has used up.
+    /// </summary>
+    public (int Left, int Right) Start(int left, int right)
+    {
+        (left, right) = (left | _left, right | _right);
+        (_left, _right) = (0, 0);
+        (_wasLeft, _wasRight) = (left < 0, right < 0);
+        (_mayWait, _isWaiting) = (!_isWaiting && (left | right) >= 0 && ((left | right) & 1) == 0, false);
+        return (left, right);
+    }
+
+    /// <summary>With the buttons read again. Whether the prompt that has the keyboard is left for the next look.</summary>
+    /// <param name="isOnPrompt">The pointer is on that prompt, which can be plainly seen.</param>
+    public bool Wait(int left, int right, bool isOnPrompt)
+    {
+        // Reading uses the presses up, so they are kept for the next look. A button that was down already is no new press.
+        bool isLeft = (left & 1) != 0 || left < 0 && !_wasLeft, isRight = (right & 1) != 0 || right < 0 && !_wasRight;
+        if (isLeft) _left = 1;
+        if (isRight) _right = 1;
+        if (!(isLeft || isRight) || !_mayWait || !isOnPrompt) return false;
+        return _isWaiting = true;
+    }
+
+    /// <summary>What was pressed until now does not count any more.</summary>
+    public void Drop() => (_left, _right) = (0, 0);
 }
 
 /// <summary>

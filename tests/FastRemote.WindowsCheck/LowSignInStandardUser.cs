@@ -14,10 +14,14 @@ namespace FastRemote.WindowsCheck;
 /// for a program that is not elevated, and starts the connection process without the right to assign primary tokens. The
 /// user is made and removed by the step of the workflow low-sign-in, and comes in as environment variables. Short: the
 /// question, the connection process, the sign-in, closing the tab.
+///
+/// With the changed build it goes straight to the server, at an address that is not of this computer, without a relay, the
+/// loopback argument or an exemption: the product's own containers connect. With the unchanged product it goes through the
+/// relay, as that one cannot sign in to this server either way.
 /// </summary>
 internal static unsafe partial class LowSignIn
 {
-    private static readonly string[] ForAUser = ["token", "question", "control", "connecting", "connection", "signin", "close", "nothing-left"];
+    private static readonly string[] ForAUser = ["token", "certificate", "question", "control", "connecting", "connection", "container", "signin", "close", "nothing-left"];
     private const string Prefix = "standard-user ";
 
     public static int RunAsStandardUser(string program, string results, bool isChanged)
@@ -39,7 +43,7 @@ internal static unsafe partial class LowSignIn
         try { AsStandardUser(program, results, isChanged, Set); }
         catch (Exception problem) when (problem is not OutOfMemoryException) { Set("steps", false, $"{problem.GetType().Name}: {problem.Message}"); }
 
-        var table = new List<string> { isChanged ? "AN ORDINARY USER, THE PRODUCT WITH ONE VALUE CHANGED: PutNegotiateSecurity is true" : "AN ORDINARY USER, THE UNCHANGED PRODUCT" };
+        var table = new List<string> { isChanged ? "AN ORDINARY USER, THE PRODUCT WITH ONE VALUE CHANGED: PutNegotiateSecurity is true; straight to the server" : "AN ORDINARY USER, THE UNCHANGED PRODUCT; through a relay, with a test container name and a loopback exemption" };
         foreach (var item in ForAUser.Concat(said.Keys).Distinct())
             table.Add($"{(Passed(item) ? "PASS" : "FAIL")} | {Prefix}{item} | {(said.TryGetValue(item, out var list) ? string.Join("; ", list.Select(s => s.Facts)) : "not measured")}");
         Console.WriteLine();
@@ -54,7 +58,22 @@ internal static unsafe partial class LowSignIn
         var secret = Setting("FASTREMOTE_STD_PASSWORD");
         var user = (SecurityIdentifier)new NTAccount(Environment.MachineName, name).Translate(typeof(SecurityIdentifier));
         var serverLog = Setting("FASTREMOTE_NLA_LOG");
-        var relay = new LowSignInRelay(IPEndPoint.Parse(Setting("FASTREMOTE_NLA_SERVER")), negotiates: !isChanged);
+        var (host, port) = (Setting("FASTREMOTE_TEST_HOST"), 0);
+        LowSignInRelay? relay = null;
+        if (isChanged)
+        {
+            host = Environment.GetEnvironmentVariable("FASTREMOTE_NLA_DIRECT_HOST") ?? "";
+            if (host.Length == 0 || !int.TryParse(Environment.GetEnvironmentVariable("FASTREMOTE_NLA_DIRECT_PORT"), out port))
+            {
+                set("container", false, "NOT TESTED: the server has no address that is not of this computer (WSL 1), so the product's own container never connected");
+                return;
+            }
+        }
+        else
+        {
+            relay = new LowSignInRelay(IPEndPoint.Parse(Setting("FASTREMOTE_NLA_SERVER")), negotiates: true);
+            port = relay.Port;
+        }
 
         // The user's own token, to look at that user's processes where an administrator may not.
         if (LogonUserW(name, ".", secret, 2, 0, out var asUser) == 0) throw new InvalidOperationException($"LogonUser failed, error {Marshal.GetLastPInvokeError()}.");
@@ -67,6 +86,22 @@ internal static unsafe partial class LowSignIn
 
         var already = ProcessesOf(program);
         var activations = Count(serverLog, Activation);
+        var wrongSecrets = Count(serverLog, WrongSecret);
+        var logAtStart = Shared(serverLog).Length;
+        // Whether the question about the saved password has been there, and how long the server's log was when it was clicked.
+        var isAsked = false;
+        int? logAtClick = null;
+        var (sawContainer, watches) = (false, 0);
+        WarningWatch? warnings = null;
+        void EndWatch()
+        {
+            if (warnings is null) return;
+            var (passed, facts) = warnings.Stop();
+            warnings = null;
+            set("certificate", passed, facts);
+        }
+        // Looks at each connection process when the program says that it made a container for it.
+        using var containment = new Containment(text => Console.WriteLine($"  = {text}"), asUser);
         var (mark, lastClick) = (activations, ((int X, int Y)?)null);
         var folder = $"{results}/app";
         var start = new ProcessStartInfo(program)
@@ -75,11 +110,12 @@ internal static unsafe partial class LowSignIn
             WorkingDirectory = Path.GetDirectoryName(program)!, RedirectStandardInput = true, RedirectStandardOutput = true,
             StandardOutputEncoding = Encoding.UTF8,
         };
-        foreach (var argument in new[] { "--selftest-low", Path.GetFullPath(folder), "--standard-user", Loopback.Argument }) start.ArgumentList.Add(argument);
+        foreach (var argument in new[] { "--selftest-low", Path.GetFullPath(folder), "--standard-user" }) start.ArgumentList.Add(argument);
+        if (relay is not null) start.ArgumentList.Add(Loopback.Argument);
 
         // Windows does not let another user onto this desktop by itself. Only this user, and taken back below.
         using var desktop = DesktopAccess.Give(user);
-        using var loopback = Loopback.Allow();
+        using var loopback = relay is null ? null : Loopback.Allow();
         using var app = Process.Start(start)!;
         using var tooLong = new Timer(_ => { try { app.Kill(); } catch (Exception) { } }, null, 150_000, Timeout.Infinite);
         nint connection = 0;
@@ -90,7 +126,7 @@ internal static unsafe partial class LowSignIn
                 $"the main program {app.Id} has integrity 0x{integrity:X}, elevated {elevated}, user {(ownUser == user ? "the made one" : ownUser.Value)}, owner {(owner == user ? "the made one" : owner.Value)}, privileges {string.Join(" ", privileges)}");
 
             // Not on a command line or in a file: the settings, with the server's password, over its input.
-            app.StandardInput.WriteLine(string.Join('|', Setting("FASTREMOTE_TEST_USER"), Setting("FASTREMOTE_TEST_HOST"), relay.Port, Setting("FASTREMOTE_TEST_PASSWORD")));
+            app.StandardInput.WriteLine(string.Join('|', Setting("FASTREMOTE_TEST_USER"), host, port, Setting("FASTREMOTE_TEST_PASSWORD")));
             var isFirstClick = true;
             var clock = Stopwatch.StartNew();
             var hasScene = new HashSet<string>();
@@ -102,12 +138,20 @@ internal static unsafe partial class LowSignIn
             while (app.StandardOutput.ReadLine() is { } line)
             {
                 Console.WriteLine($"    {clock.ElapsedMilliseconds,6} ms: {line}");
+                containment.Line(line);
+                if (ContainerVerdict.Made(line) is var (_, _, inContainer))
+                {
+                    EndWatch();
+                    (warnings, sawContainer) = (new WarningWatch(inContainer, asUser), true);
+                    watches++;
+                }
                 if (line.StartsWith(NeverTold, StringComparison.Ordinal)) set("note", true, "this server never tells the client that the sign-in is complete; the server's own lines stand for it");
                 if (line.StartsWith(FirstClick, StringComparison.Ordinal)) File.WriteAllText($"{results}/first-click-not-answered.txt", line);
                 if (line.Split('\t') is ["result", var item, var verdict, var facts]) Result(item, verdict == "pass", facts);
                 if (!line.StartsWith("stage ", StringComparison.Ordinal)) continue;
                 var stage = line.Split(' ');
                 var answer = "ok";
+                if (stage is ["stage", "activated", ..]) EndWatch();
                 try
                 {
                     if (CommonStage(stage, serverLog, results, app.Id, lastClick, ref mark) is { } told) answer = told;
@@ -119,6 +163,7 @@ internal static unsafe partial class LowSignIn
                             if (isFirstClick) foreach (var window in MainWindow.ShownOfProcess(app.Id)) { MainWindow.Raise(window); Lower(window); }
                             isFirstClick = false;
                             lastClick = (int.Parse(x), int.Parse(y));
+                            if (isAsked) logAtClick ??= Shared(serverLog).Length;
                             MainWindow.Click(lastClick.Value.X, lastClick.Value.Y);
                             break;
                         case ["stage", "connection", var id]:
@@ -132,6 +177,16 @@ internal static unsafe partial class LowSignIn
                             });
                             Result("connection", level == 0x1000 && whose == user && has is ["SeChangeNotifyPrivilege"],
                                 $"the connection process {made} has integrity 0x{level:X}, user {(whose == user ? "the made one" : whose.Value)}, the label \"{label}\" and the privileges {string.Join(" ", has)}");
+                            var (isAsMeant, inside) = JudgeContainer(containment, made, isDirect: relay is null);
+                            Result("container", isAsMeant, inside);
+                            break;
+                        case ["stage", "checked"]:
+                            // The server writes a little later. Read once more after that, so that a connection too many is seen.
+                            Until(5000, () => LowSignInVerdict.NewConnections(Shared(serverLog), logAtStart) > 0);
+                            Thread.Sleep(500);
+                            isAsked = true;
+                            NothingSentYet(relay?.Connections, relay is null ? LowSignInVerdict.NewConnections(Shared(serverLog), logAtStart) : null, sawContainer, Count(serverLog, Activation) - activations,
+                                Count(serverLog, WrongSecret) - wrongSecrets, facts => Result("question", false, facts));
                             break;
                         case ["stage", "activated", _]:
                             var isSeen = Until(15_000, () => Count(serverLog, Activation) > activations);
@@ -148,7 +203,19 @@ internal static unsafe partial class LowSignIn
                 catch (Exception problem) when (problem is not OutOfMemoryException) { Result(stage[1], false, $"{problem.GetType().Name}: {problem.Message}"); }
                 app.StandardInput.WriteLine(answer);
             }
-            set("connecting", relay.Connections > 0, $"{relay.Connections} connection(s) of the program arrived at the relay");
+            EndWatch();
+            if (watches == 0) set("certificate", false, "no connection process was watched for a warning");
+            if (containment.Problems.Length > 0) set("container", false, string.Join("; ", containment.Problems));
+            // The first is the look at the certificate; one more has to come from the connection itself.
+            if (relay is not null) set("connecting", relay.Connections > 1, $"{relay.Connections} connection(s) of the program arrived at the relay");
+            else
+            {
+                // Without a relay only the server can say it, and only what it accepts from the click on counts.
+                var after = logAtClick is { } from ? LowSignInVerdict.NewConnections(Shared(serverLog), from) : 0;
+                set("connecting", after > 0, logAtClick is null ? "the question about the saved password was not clicked"
+                    : after == 0 ? "NO connection at all can be counted in the server's log since the click on the question"
+                    : $"{after} new connection(s) in the server's log since the click on the question");
+            }
             var exit = app.WaitForExit(20_000) ? app.ExitCode : -1;
             var left = () => ProcessesOf(program).Except(already).Count();
             // Its exit code tells of the sign-in, which has a line of its own; -1 says that the program itself did not end.
@@ -157,6 +224,7 @@ internal static unsafe partial class LowSignIn
         finally
         {
             if (!app.HasExited) app.Kill();
+            warnings?.Stop();
             if (connection != 0) CloseHandle(connection);
         }
     }

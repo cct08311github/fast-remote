@@ -24,7 +24,11 @@ internal static partial class FrameLiveTest
         window.Book.Change(i => i with { Accounts = [.. i.Accounts, account], Hosts = [.. i.Hosts, host] });
         window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == host.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
         foreach (var open in window.Tabs.ToArray()) window.Close(open);
+        var other = host with { Id = Guid.NewGuid(), Name = "另一個分頁", Protocol = Protocol.Vnc, Account = null };
         window.WindowState = Avalonia.Controls.WindowState.Normal;
+        // In the corner of the screen, so that the made-up prompts, which have a fixed place, do not come up on the head
+        // of a tab or on the status line, from where they would be moved away.
+        window.Position = default;
         window.Activate();
         window.Open(host);
         var remote = (RdpTab)window.Current!;
@@ -43,6 +47,7 @@ internal static partial class FrameLiveTest
         Require(IsOursAbove(remote.Holder, (int)(FullScreenRule.BarHeight * window.RenderScaling / 2)), "something of another process covers the bar of full screen");
         remote.TakeKeyboard();
         Require(await Until(10, HasKeys), "the connection does not get the keyboard in full screen");
+        await KeptOffTheBar(Bars().FirstOrDefault(), "a window of a connection does not stay on the bar");
         window.TakeKeyboardBack();
         Require(await Until(5, () => Keyboard.Owner() == Environment.ProcessId), "the frame does not get the keyboard back in full screen");
         Keyboard.Trace = [];
@@ -74,6 +79,27 @@ internal static partial class FrameLiveTest
         Require(await Until(10, () => remote.HolderSize == size), "the picture does not have its size again after full screen");
         Ran("full screen");
 
+        // Out of full screen the tabs and the status line say where the person is.
+        await Task.Delay(1000);
+        var places = Bars().OrderBy(b => b.Top).ToArray();
+        Require(places.Length == 2, $"with a connection in the main window {places.Length} places are kept free, not the strip of the tabs and the status line");
+        if (places.Length == 2)
+        {
+            await KeptOffTheBar(places[1], "a window of a connection does not stay on the status line");
+            await KeptOffTheBar(places[0], "a window of a connection does not stay on the tab strip");
+        }
+
+        // Also with another kind of tab in front, and the connection behind it.
+        window.Book.Change(i => i with { Hosts = [.. i.Hosts, other] });
+        window.Open(other);
+        await Task.Delay(1500);
+        if (window.Current is not RdpTab && Bars().OrderBy(b => b.Top).ToArray() is [var tabStrip, _])
+            await KeptOffTheBar(tabStrip, "a window of a connection behind another tab does not stay on the tab strip");
+        else Require(false, "NOT MEASURED: no other tab in front of the connection, or the strip and the status line are not kept free with it");
+        foreach (var open in window.Tabs.Where(t => t != remote).ToArray()) window.Close(open);
+        window.Select(remote);
+        await Task.Delay(1500);
+
         // Over all monitors. With one monitor the window has to be as large as the desktop that Windows names, without a frame.
         window.SpreadForChecks();
         await Task.Delay(2000);
@@ -90,6 +116,8 @@ internal static partial class FrameLiveTest
         await Task.Delay(2000);
         Require(remote.ProcessId == process && remote.State == TabState.Connected, "moving to a window of its own ended the connection");
         Require(window.Front != window && window.IsFrame(GetAncestor(remote.Holder, 2)), "the picture is not inside the new window");
+        // So that the made-up prompt below does not come up on its bar, from where it would be moved away.
+        window.Front.Position = default;
         remote.TakeKeyboard();
         Require(await Until(10, HasKeys), "the connection does not get the keyboard in its own window");
         await Task.Delay(3000);
@@ -111,9 +139,8 @@ internal static partial class FrameLiveTest
 
         // A connection in a window of its own, behind, that takes the focus and so brings its window up. With another tab in
         // use, with a card for a password open, and with a question of this program open: it never gets the keyboard.
-        var other = host with { Id = Guid.NewGuid(), Name = "另一個分頁", Protocol = Protocol.Vnc, Account = null };
         var asking = host with { Id = Guid.NewGuid(), Name = "等密碼" };
-        window.Book.Change(i => i with { Hosts = [.. i.Hosts, other, asking] });
+        window.Book.Change(i => i with { Hosts = [.. i.Hosts, asking] });
         foreach (var scene in new[] { "another tab in use", "a password card open", "a question of the program open" })
         {
             window.Open(host);
@@ -175,6 +202,7 @@ internal static partial class FrameLiveTest
             await Task.Delay(1000);
         }
         await ClosedFromTheBar();
+        await NoRoomFor();
         window.Book.Change(i => i with { Hosts = [.. i.Hosts.Where(h => h.Id != host.Id && h.Id != other.Id && h.Id != asking.Id)], Accounts = [.. i.Accounts.Where(a => a.Id != id)] });
         Keyboard.Trace = null;
         Console.WriteLine("fact frames: full screen and a window of its own checked");
@@ -213,6 +241,42 @@ internal static partial class FrameLiveTest
             Ran($"a prompt {where} needs a click");
         }
 
+        // A small window of the connection on top of such a place is moved off it, and nothing else changes.
+        async Task KeptOffTheBar(PlaceBox bar, string step)
+        {
+            var (old, had) = (remote.TestPrompt, Keyboard.Owner());
+            var (left, top) = (bar.Left + 4, bar.Top + 4);
+            var time = Stopwatch.StartNew();
+            remote.Send(new FastRemote.Rdp.SessionCommand("bar-window") { X = left, Y = top, Width = 160, Height = 24 });
+            if (!await Until(10, () => remote.TestPrompt != old && remote.TestPrompt is { Kind: "bar window", Code: 1 }) || bar.Bottom <= top)
+            {
+                Require(false, $"NOT MEASURED: no window for: {step}");
+                return;
+            }
+            var its = (nint)long.Parse(remote.TestPrompt!.Text!);
+            // Where it may be put: all of the screen beside a full screen, else what the taskbar leaves.
+            PixelRect? Area() => window.Screens.ScreenFromWindow(window) is not { } screen ? null
+                : window.FullScreen != FullScreenMode.Off || window.WindowState == Avalonia.Controls.WindowState.FullScreen ? screen.Bounds : screen.WorkingArea;
+            // Still there, not moved sideways, wholly inside that from top to bottom, and on no place that is kept free. Right
+            // above or below one of them, or at the bottom of the area when the covered one reaches below that, as a status
+            // line behind the taskbar does.
+            bool IsMoved() => IsWindowVisible(its) != 0 && BoxOf(its) is var box && box.Left == left && Bars().Append(bar).ToArray() is var kept
+                && Area() is { } area && box.Top >= area.Y && box.Bottom <= area.Bottom
+                && (kept.Any(b => box.Top == b.Bottom || box.Bottom == b.Top) || box.Bottom == area.Bottom && bar.Bottom > area.Bottom)
+                && !kept.Any(b => BarRule.Covers(box, b, false));
+            while (!IsMoved() && time.ElapsedMilliseconds < 1500) await Task.Delay(20);
+            var took = time.ElapsedMilliseconds;
+            var isOff = IsMoved();
+            Console.WriteLine($"fact frames: {step}: the window was {(isOff ? "" : "NOT ")}moved off after {took} ms; bar {bar}, window {BoxOf(its)}, area {Area()}");
+            await Task.Delay(500);
+            var isKept = remote.State == TabState.Connected && remote.ProcessId == process && Keyboard.Owner() == had;
+            Require(isOff && IsMoved(), $"not so: {step}");
+            Require(isKept, $"moving a window off ended the connection or moved the keyboard: {step}");
+            remote.Send(new FastRemote.Rdp.SessionCommand("close-bar-window"));
+            await Until(5, () => BoxOf(its) == default);
+            if (isOff && isKept) Ran(step);
+        }
+
         // The bar of full screen closes the tab, and with that the connection. It has no button that only disconnects.
         async Task ClosedFromTheBar()
         {
@@ -247,6 +311,35 @@ internal static partial class FrameLiveTest
             Require(await Until(5, () => window.FullScreen == FullScreenMode.Off), "full screen stayed without a tab");
             Ran("closing from the bar of full screen");
         }
+
+        // A window that fits nowhere off the bars ends its connection, and the card says why.
+        async Task NoRoomFor()
+        {
+            const string step = "a window that has no room ends its connection and says why";
+            window.Open(host);
+            remote = (RdpTab)window.Current!;
+            if (!await Until(90, () => remote.State == TabState.Connected))
+            {
+                Require(false, $"no connection for: {step} ({remote.Detail})");
+                window.Close(remote);
+                return;
+            }
+            await Task.Delay(4000);
+            var bar = Bars().FirstOrDefault();
+            var screen = window.Screens.ScreenFromWindow(window)?.Bounds.Height ?? 0;
+            if (bar.Bottom <= bar.Top || screen <= 0) Require(false, $"NOT MEASURED: no bar or no screen for: {step}");
+            else
+            {
+                remote.Send(new FastRemote.Rdp.SessionCommand("bar-window") { X = bar.Left + 4, Y = bar.Top, Width = 160, Height = screen + 100 });
+                var isEnded = await Until(5, () => remote.State == TabState.Ended && remote.Detail == BadEnd.NoRoom && remote.CardText.Contains(RdpTab.NoRoomTitle, StringComparison.Ordinal));
+                Require(isEnded, $"not so: {step} ({remote.State}, \"{remote.CardText.ReplaceLineEndings(" | ")}\")");
+                if (isEnded) Ran(step);
+            }
+            window.Close(remote);
+            await Task.Delay(1000);
+        }
+
+        PlaceBox[] Bars() => [.. window.ReadBars().Read.Select(place => place.Box)];
 
         static bool IsRunning(int process)
         {
@@ -285,6 +378,14 @@ internal static partial class FrameLiveTest
         uint owner = 0;
         GetWindowThreadProcessId(WindowFromPoint((uint)((area[0] + area[2]) / 2) | (long)(area[1] - up) << 32), &owner);
         return owner == Environment.ProcessId;
+    }
+
+    [LibraryImport("user32")] private static partial int IsWindowVisible(nint window);
+
+    private static unsafe PlaceBox BoxOf(nint window)
+    {
+        var area = stackalloc int[4];
+        return GetWindowRect(window, area) == 0 ? default : new(area[0], area[1], area[2], area[3]);
     }
 
     /// <summary>A place near the left edge of the picture, three quarters down, where it is empty.</summary>

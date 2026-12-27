@@ -92,7 +92,29 @@ internal static class ControlRecord
     /// </summary>
     /// <returns>False when a key that has such an entry could not be changed, or the records are in use elsewhere.</returns>
     /// <exception cref="ArgumentException">The SID is not that of one container.</exception>
-    public static bool Withdraw(string containerSid)
+    public static bool Withdraw(string containerSid) => Withdraw(containerSid, (servers, sid) =>
+    {
+        var all = true;
+        foreach (var name in servers.GetSubKeyNames())
+        {
+            try
+            {
+                using var key = servers.OpenSubKey(name, RegistryKeyPermissionCheck.ReadSubTree, RegistryRights.ReadPermissions);
+                if (key is null || !HasOwn(key.GetAccessControl(AccessControlSections.Access), sid)) continue;
+            }
+            catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or SecurityException) { continue; }
+            all &= Purge(servers, name, sid);
+        }
+        return all;
+    });
+
+    /// <summary>The same for the key of one host only, the one that <see cref="Allow"/> added the entry to.</summary>
+    /// <returns>False when the entry may still be there: also when the list of the key cannot be read.</returns>
+    public static bool Withdraw(string containerSid, string host) =>
+        // Nothing was added for such a name.
+        Withdraw(containerSid, (servers, sid) => host.Contains('\\') || Purge(servers, host, sid));
+
+    private static bool Withdraw(string containerSid, Func<RegistryKey, SecurityIdentifier, bool> work)
     {
         if (!Containers.IsConnectionSid(containerSid)) throw new ArgumentException("Not the SID of one container.", nameof(containerSid));
         var sid = new SecurityIdentifier(containerSid);
@@ -100,34 +122,31 @@ internal static class ControlRecord
         var done = Alone(() =>
         {
             using var servers = Registry.CurrentUser.OpenSubKey(Servers.TrimEnd('\\'));
-            if (servers is null) return;
-            foreach (var name in servers.GetSubKeyNames())
-            {
-                try
-                {
-                    using var key = servers.OpenSubKey(name, RegistryKeyPermissionCheck.ReadSubTree, RegistryRights.ReadPermissions);
-                    if (key is null || !HasOwn(key.GetAccessControl(AccessControlSections.Access), sid)) continue;
-                }
-                catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or SecurityException) { continue; }
-                try
-                {
-                    using var key = servers.OpenSubKey(name, RegistryKeyPermissionCheck.ReadWriteSubTree,
-                        RegistryRights.ReadPermissions | RegistryRights.ChangePermissions);
-                    // Gone meanwhile, and its list with it.
-                    if (key is null) continue;
-                    var security = key.GetAccessControl(AccessControlSections.Access);
-                    security.PurgeAccessRules(sid);
-                    key.SetAccessControl(security);
-                    if (HasOwn(key.GetAccessControl(AccessControlSections.Access), sid)) all = false;
-                }
-                // The last one is for a list that is not in the order that can be changed.
-                catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or SecurityException or InvalidOperationException)
-                {
-                    all = false;
-                }
-            }
+            if (servers is not null) all = work(servers, sid);
         });
         return done && all;
+    }
+
+    /// <summary>Takes this SID's own entries out of one key. False when that could not be done.</summary>
+    private static bool Purge(RegistryKey servers, string name, SecurityIdentifier sid)
+    {
+        try
+        {
+            using var key = servers.OpenSubKey(name, RegistryKeyPermissionCheck.ReadWriteSubTree,
+                RegistryRights.ReadPermissions | RegistryRights.ChangePermissions);
+            // Gone meanwhile, and its list with it.
+            if (key is null) return true;
+            var security = key.GetAccessControl(AccessControlSections.Access);
+            if (!HasOwn(security, sid)) return true;
+            security.PurgeAccessRules(sid);
+            key.SetAccessControl(security);
+            return !HasOwn(key.GetAccessControl(AccessControlSections.Access), sid);
+        }
+        // The last one is for a list that is not in the order that can be changed.
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or SecurityException or InvalidOperationException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

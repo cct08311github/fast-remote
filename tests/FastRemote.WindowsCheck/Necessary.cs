@@ -28,6 +28,9 @@ internal static class Necessary
         "A connection process runs at low integrity, without administrator rights",
         "A connection process is refused the list, the key, the program's memory and the person's folders",
         "What a connection process can open of another is told",
+        "In a container, a connection process gets no handle of this program but its pipes",
+        "In a container, a connection process cannot start a process",
+        "In a container, a connection process is refused the list, the key, the program's memory and the person's folders",
         "A low process does not see the keys of the main window",
         "A low process gets no hook into a program of ordinary rights",
         "A disk without labels is told apart and nothing is lost",
@@ -50,9 +53,10 @@ internal static class Necessary
         ContainerScene.NothingStays,
         ContainerScene.LeftCleaned,
         "the control reads the certificate record in the container",
+        "the watch from outside sees the certificate warning of the control",
         ContainerScene.Changed,
         ContainerScene.Refused,
-        "the time a container costs",
+        "the time to make a container, as the program reports it",
     ];
 
     private static IEnumerable<string> Connections() => new[]
@@ -103,6 +107,10 @@ internal static class Necessary
     {
         "full screen",
         "leaving full screen with its key",
+        "a window of a connection does not stay on the bar",
+        "a window of a connection does not stay on the status line",
+        "a window of a connection does not stay on the tab strip",
+        "a window of a connection behind another tab does not stay on the tab strip",
         "a prompt in full screen needs a click",
         "after a prompt without the keyboard the picture has to be pressed",
         "a prompt in full screen over the connection with the keyboard needs a click",
@@ -114,6 +122,7 @@ internal static class Necessary
         "a connection behind takes the focus, a password card open",
         "a connection behind takes the focus, a question of the program open",
         "closing from the bar of full screen",
+        "a window that has no room ends its connection and says why",
         "the check of certificates",
     }.Select(step => $"frames: {step}");
 }

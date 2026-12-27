@@ -17,6 +17,9 @@ internal sealed partial class RdpProcess : IDisposable
     public const string Misbehaved = "misbehaved";
     /// <summary>The text of that report when it was ended for taking the keyboard again and again.</summary>
     public const string Grabbing = "keyboard";
+    public const string Covering = "bar";
+    public const string Unseen = "bar unseen";
+    public const string NoRoom = "bar no room";
     private readonly ReportLimit _limit = new();
     private readonly ConnectionProcess _process;
     private readonly Channel<SessionCommand> _commands = Channel.CreateUnbounded<SessionCommand>(new UnboundedChannelOptions { SingleReader = true });
@@ -45,7 +48,7 @@ internal sealed partial class RdpProcess : IDisposable
     /// For a self-test that runs a connection as the person gets it, without <see cref="ForTests"/>: what the process writes
     /// to its standard error, as when it crashes, is written out here.
     /// </summary>
-    public static bool ShowsErrors { get; set; }
+    public static bool ShowsErrors { get => field && Program.IsSelfTest; set; }
 
     /// <summary>For the checks: how long the last container took to make, with the read entry for it.</summary>
     public static long LastContainerMilliseconds { get; private set; }
@@ -77,15 +80,17 @@ internal sealed partial class RdpProcess : IDisposable
     private static AppContainer Contain(string? recordedHost)
     {
         var clock = Stopwatch.StartNew();
+        // A new name is given to one key at most, the one below. A fixed name of the self-tests can have entries from before.
         var container = Program.LoopbackContainers ? AppContainer.CreateForLoopbackTest(Program.Containers, ControlRecord.Withdraw)
-            : AppContainer.Create(Program.Containers, Containers.NewName(), ControlRecord.Withdraw);
+            : AppContainer.Create(Program.Containers, Containers.NewName(), sid => recordedHost is null || ControlRecord.Withdraw(sid, recordedHost));
         try
         {
             if (recordedHost is not null) ControlRecord.Allow(recordedHost, container.SidText);
         }
         catch
         {
-            container.Dispose();
+            // Not waited for on the thread of the main window.
+            _ = Task.Run(container.Dispose);
             throw;
         }
         LastContainerMilliseconds = clock.ElapsedMilliseconds;
@@ -224,15 +229,17 @@ internal sealed partial class RdpProcess : IDisposable
     }
 
     /// <summary>
-    /// Ends a process that takes the keyboard again and again, and tells the tab as of other bad behaviour. One whose tab is
-    /// closing gets no more time to end by itself, and there is nobody to tell.
+    /// Ends a process that takes the keyboard again and again (<see cref="Grabbing"/>), or keeps covering the bar
+    /// (<see cref="Covering"/>), or one for which it cannot be made sure that the bar is free (<see cref="Unseen"/>), or one
+    /// with a window that has no place off the bar (<see cref="NoRoom"/>), and tells the tab as of other bad behaviour. One
+    /// whose tab is closing gets no more time to end by itself, and there is nobody to tell.
     /// </summary>
-    public void EndForGrabbing()
+    public void EndForMisbehaving(string why)
     {
         if (_isEnded) return;
         _isEnded = true;
         // Posted first, so that it comes before the report of the reader that the process has ended.
-        Dispatcher.UIThread.Post(() => Tell(new SessionEvent(Misbehaved) { Text = Grabbing }));
+        Dispatcher.UIThread.Post(() => Tell(new SessionEvent(Misbehaved) { Text = why }));
         Kill();
     }
 

@@ -124,6 +124,56 @@ public sealed class ArrangeTests
         Assert.Null(back.Hosts[0].Allowed);
     }
 
+    private static readonly HostOptions ClipboardOnly = None with { Clipboard = true }, PrintersOnly = None with { Printers = true };
+
+    private static bool SharesSomething(Inventory list)
+    {
+        var s = list.SettingsOf(list.Hosts[0]);
+        return s.Clipboard.Value || s.Printers.Value || s.SerialPorts.Value || s.SmartCards.Value || s.Drives.Value.Length > 0;
+    }
+
+    // The step switched the sharing off, and since then something else was switched on: a third state.
+    [Fact]
+    public void Undoing_shares_only_what_was_shared_before_and_is_now_on_a_host()
+    {
+        var before = Change(List, Web, h => h with { Options = ClipboardOnly });
+        var after = Change(before, Web, h => h with { Options = None });
+        var undo = new Undo();
+        undo.Remember(before, after);
+        var now = Change(after, Web, h => h with { Options = PrintersOnly });
+        var back = undo.Peek(now).TakenBack(before, after, now, out var held);
+        Assert.False(SharesSomething(back));
+        Assert.Equal(["web"], held);
+    }
+
+    [Fact]
+    public void Undoing_shares_only_what_was_shared_before_and_is_now_on_a_group()
+    {
+        var before = ChangeGroup(List, Inner, g => g with { Options = ClipboardOnly });
+        var after = ChangeGroup(before, Inner, g => g with { Options = None });
+        var undo = new Undo();
+        undo.Remember(before, after);
+        var now = ChangeGroup(after, Inner, g => g with { Options = PrintersOnly });
+        var back = undo.Peek(now).TakenBack(before, after, now, out var held);
+        Assert.False(SharesSomething(back));
+        Assert.Equal(None, back.Groups.Single(g => g.Id == Inner).Options);
+        Assert.Equal(["inner"], held);
+    }
+
+    // The same place for a saved password, written another way: the approval still goes.
+    [Theory]
+    [InlineData("WEB.test", 0)]
+    [InlineData("web.test", 3389)]
+    public void Undoing_a_change_of_how_the_place_is_written_keeps_no_approval(string address, int port)
+    {
+        var before = Change(List, Web, h => h with { Address = "web.test" });
+        before = Change(before, Web, h => h with { Allowed = before.AllowanceFor(h) });
+        var back = Undone(before, list => Change(list, Web, h => h with { Address = address, Port = port }), list => list, out var lost);
+        Assert.Equal(("web.test", 0), (back.Hosts[0].Address, back.Hosts[0].Port));
+        Assert.Null(back.Hosts[0].Allowed);
+        Assert.Equal(1, lost.Unapproved);
+    }
+
     /// <summary>The step, then what the person does, then the undo with its second guard.</summary>
     private static Inventory Undone(Inventory before, Func<Inventory, Inventory> step, Func<Inventory, Inventory> since, out UndoLoss lost)
     {

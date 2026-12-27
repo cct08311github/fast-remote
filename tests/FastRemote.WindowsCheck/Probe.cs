@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Text;
 using FastRemote.Core;
@@ -58,14 +60,15 @@ internal static unsafe partial class Probe
         return 0;
     }
 
-    public static void Check(string program, string results, Action<string> fact)
+    /// <param name="containers">With it, the probe at low runs in a container, as each connection of the program does.</param>
+    public static void Check(string program, string results, Action<string> fact, Containers? containers = null)
     {
         // Under the person's own folder, whose access list lets the person in also without administrator rights.
         var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), $"FastRemoteCheck-{Guid.NewGuid():N}");
         Directory.CreateDirectory(folder);
         // The real main program. Nothing but itself puts a label on it, which is read while it is still suspended.
         using var loopback = Loopback.Allow();
-        using var main = new MainProgram(program, "--selftest-silent", Path.Combine(results, "probed"), Loopback.Argument);
+        using var main = new MainProgram(program, "--selftest-silent", Path.Combine(results, containers is null ? "probed" : "probed-contained"), Loopback.Argument);
         try
         {
             var before = main.Label();
@@ -125,11 +128,12 @@ internal static unsafe partial class Probe
             ];
             foreach (var (level, expected) in new[] { (ConnectionLevel.Low, "refused"), (ConnectionLevel.Medium, "granted") })
             {
-                var answers = Ask(level, targets);
+                var isContained = containers is not null && level == ConnectionLevel.Low;
+                var answers = isContained ? AskContained(containers!, targets) : Ask(level, targets);
                 var wrong = answers.Where(a => !a.StartsWith(expected + "|", StringComparison.Ordinal)).ToArray();
-                fact($"a probe at {level}: {answers.Length} of {targets.Length} answered, {answers.Length - wrong.Length} {expected}");
+                fact($"a probe at {level}{(isContained ? " in a container" : "")}: {answers.Length} of {targets.Length} answered, {answers.Length - wrong.Length} {expected}");
                 foreach (var one in wrong) fact($"  {one}");
-                Require(answers.Length == targets.Length && wrong.Length == 0, $"At {level} not everything was {expected}.");
+                Require(answers.Length == targets.Length && wrong.Length == 0, $"At {level}{(isContained ? " in a container" : "")} not everything was {expected}.");
             }
             Require(File.ReadAllBytes(old).AsSpan().SequenceEqual(original), "The list of format 1 that is kept has changed.");
         }
@@ -141,9 +145,57 @@ internal static unsafe partial class Probe
         }
     }
 
-    private static string[] Ask(ConnectionLevel level, string[] targets)
+    /// <summary>
+    /// The probe is these checks themselves, which are not one file as the program is. So the new container gets the right
+    /// to read their folder, and only theirs, while the probe runs. That it can read this program also shows that a
+    /// refusal is not that of a probe that can read nothing.
+    /// </summary>
+    private static string[] AskContained(Containers containers, string[] targets)
     {
-        using var probe = ConnectionProcess.Start(Environment.ProcessPath!, ["--probe", .. targets], level: level);
+        var container = Isolation.Container(containers)!;
+        DirectoryInfo? folder = null;
+        FileSystemAccessRule? rule = null;
+        // From the call of Start on the container is that of the process. Before that it is disposed of here.
+        var isHandedOver = false;
+        var isDone = false;
+        try
+        {
+            folder = new DirectoryInfo(AppContext.BaseDirectory);
+            rule = new FileSystemAccessRule(new SecurityIdentifier(container.SidText), FileSystemRights.ReadAndExecute,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow);
+            Change(folder, s => s.AddAccessRule(rule));
+            var own = $"read|{Environment.ProcessPath}";
+            isHandedOver = true;
+            var answers = Ask(ConnectionLevel.Low, [own, .. targets], container);
+            Require(answers.FirstOrDefault() == $"granted|{own}", $"In the container the probe cannot read its own program: {answers.FirstOrDefault() ?? "no answer"}.");
+            isDone = true;
+            return answers[1..];
+        }
+        finally
+        {
+            if (!isHandedOver) container.Dispose();
+            if (folder is not null && rule is not null)
+            {
+                try { Change(folder, s => s.PurgeAccessRules(rule.IdentityReference)); }
+                // Not over what already failed.
+                catch (Exception problem) when (!isDone && problem is not OutOfMemoryException)
+                {
+                    Console.WriteLine($"    the right of the container to read {folder.FullName} could not be taken back: {problem.Message}");
+                }
+            }
+        }
+
+        static void Change(DirectoryInfo folder, Action<DirectorySecurity> change)
+        {
+            var security = folder.GetAccessControl();
+            change(security);
+            folder.SetAccessControl(security);
+        }
+    }
+
+    private static string[] Ask(ConnectionLevel level, string[] targets, AppContainer? container = null)
+    {
+        using var probe = ConnectionProcess.Start(Environment.ProcessPath!, ["--probe", .. targets], level: level, container: container);
         using var output = new StreamReader(probe.Output, Encoding.UTF8);
         var all = output.ReadToEndAsync();
         if (!all.Wait(30_000)) probe.Kill();
