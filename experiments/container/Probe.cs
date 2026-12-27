@@ -8,7 +8,10 @@ namespace ContainerTry;
 /// <summary>What the process inside the container tries. Each mode prints one line that starts with "probe:".</summary>
 internal static class Probe
 {
-    /// <summary>Loads each library of the folder, by its full path, and reads a file that no entry was added to.</summary>
+    /// <summary>
+    /// Reads the bytes of the program's file, of its own file and of an unrelated file, and loads each library of the folder
+    /// by its full path. All of them are in the folder of this program.
+    /// </summary>
     public static int Files(string unrelated, string[] libraries)
     {
         var failed = new List<string>();
@@ -16,16 +19,20 @@ internal static class Probe
         {
             if (!NativeLibrary.TryLoad(Path.Combine(AppContext.BaseDirectory, library), out _)) failed.Add(library);
         }
-        string other;
+        var program = Bytes(Path.Combine(AppContext.BaseDirectory, "FastRemote.exe"));
+        Console.WriteLine($"probe: program file: {program}; own file: {Bytes(Environment.ProcessPath!)}; loaded {libraries.Length - failed.Count} of {libraries.Length} libraries{(failed.Count == 0 ? "" : $" (not {string.Join(", ", failed)})")}; unrelated file: {Bytes(unrelated)}");
+        return 0;
+    }
+
+    private static string Bytes(string path)
+    {
         try
         {
-            File.ReadAllBytes(unrelated);
-            other = "read";
+            File.ReadAllBytes(path);
+            return "read";
         }
-        catch (UnauthorizedAccessException) { other = "refused"; }
-        catch (Exception problem) { other = problem.GetType().Name; }
-        Console.WriteLine($"probe: loaded {libraries.Length - failed.Count} of {libraries.Length} libraries{(failed.Count == 0 ? "" : $" (not {string.Join(", ", failed)})")}; unrelated file: {other}");
-        return 0;
+        catch (UnauthorizedAccessException) { return "refused"; }
+        catch (Exception problem) { return problem.GetType().Name; }
     }
 
     /// <summary>Reads CertHash of one key below HKEY_CURRENT_USER and tries to write another one over it.</summary>
@@ -48,16 +55,24 @@ internal static class Probe
         catch (Exception problem) { return problem.GetType().Name; }
     }
 
+    /// <summary>"refused" only when Windows refuses to open the key for writing a value.</summary>
     private static string Write(string path)
     {
+        RegistryKey? opened;
         try
         {
-            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(path, RegistryRights.SetValue);
-            if (key is null) return "no-key";
+            // Without ReadWriteSubTree .NET takes the key as read-only and refuses the write itself, before Windows is asked.
+            opened = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(path, RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryRights.SetValue);
+        }
+        catch (Exception problem) when (problem is SecurityException or UnauthorizedAccessException) { return "refused"; }
+        catch (Exception problem) { return problem.GetType().Name; }
+        using var key = opened;
+        if (key is null) return "no-key";
+        try
+        {
             key.SetValue("CertHash", new byte[32], RegistryValueKind.Binary);
             return "written";
         }
-        catch (Exception problem) when (problem is SecurityException or UnauthorizedAccessException) { return "refused"; }
         catch (Exception problem) { return problem.GetType().Name; }
     }
 }

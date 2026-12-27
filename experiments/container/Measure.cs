@@ -58,7 +58,7 @@ internal static partial class Measure
             summary.WriteLine(line);
             summary.WriteLine();
         }
-        Say("# AppContainer: read entries on the program's files and on one key");
+        Say("# AppContainer: no entry on the program's files, and a read entry on one key");
         Say("Answered before, not measured again: with an inherited read entry on the whole folder, a connection process starts and signs in inside an AppContainer (experiments/identity, three capabilities); loopback works only inside one container (experiments/certificate).");
         Say("Still open: whether the Remote Desktop control itself reads CertHash inside the container. That is a later step.");
         using var child = Child.Start(Environment.ProcessPath!, ["measure", Path.GetFullPath(published)], 0, ConnectionLevel.Medium, alone: false);
@@ -104,8 +104,15 @@ internal static partial class Measure
             var unrelated = Path.Combine(folder, "unrelated.txt");
             File.WriteAllText(unrelated, "made up");
             var libraries = files.Where(f => f.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)).Select(f => Path.GetFileName(f)!).ToArray();
-            var (folderBefore, unrelatedBefore) = (Access(new DirectoryInfo(folder)), Access(new FileInfo(unrelated)));
-            Measured($"{where}: before anything, the folder's access list {(HasPackages(new DirectoryInfo(folder)) ? "already names" : "names no")} application package; {files.Count} program files, of which {libraries.Length} libraries");
+            var entries = files.Append(probe).Append(unrelated).Select(f => (FileSystemInfo)new FileInfo(f)).Prepend(new DirectoryInfo(folder)).ToArray();
+            var named = entries.Where(HasPackages).Select(e => e.Name).ToArray();
+            if (named.Length != 0)
+            {
+                NotMeasured($"{where}: before anything, an application package is already named in the access list of {string.Join(", ", named)}");
+                return;
+            }
+            var before = entries.Select(Access).ToArray();
+            Measured($"{where}: before anything, neither the folder nor any of the {entries.Length - 1} files in it names an application package in its access list; {files.Count} program files, of which {libraries.Length} libraries");
 
             var control = Connection(program, 0);
             if (!control.Ready)
@@ -124,11 +131,14 @@ internal static partial class Measure
             var without = Connection(program, container.Sid);
             if (without.Ready)
             {
-                if (!without.Confined) Against($"{where}: without the entry, ready but not confined as designed: {without.Said}");
-                NotMeasured($"{where}: files only: it starts without the entry too, so a start with it proves nothing: {without.Said}");
+                Expect(without.Confined, $"{where}: in a new AppContainer it starts without any entry on the program's files{(without.Confined ? "" : ", but not confined as designed")}: {without.Said}");
+                WithoutEntry(where, probe, unrelated, libraries, container.Sid);
+                var changed = entries.Where((entry, i) => Access(entry) != before[i]).Select(e => e.Name).ToArray();
+                Expect(changed.Length == 0,
+                    $"{where}: access lists of the folder and of the files {(changed.Length == 0 ? "unchanged" : $"CHANGED: {string.Join(", ", changed)}")}");
                 return;
             }
-            Measured($"{where}: in a new AppContainer without the entry: {without.Said}");
+            Against($"{where}: in a new AppContainer without any entry on the program's files, no start: {without.Said}");
 
             foreach (var file in files.Append(probe)) Grant(file);
             var with = Connection(program, container.Sid);
@@ -145,8 +155,8 @@ internal static partial class Measure
             }
 
             var (folderAfter, unrelatedAfter) = (Access(new DirectoryInfo(folder)), Access(new FileInfo(unrelated)));
-            Expect(folderAfter == folderBefore && unrelatedAfter == unrelatedBefore,
-                $"{where}: access list of the folder {(folderAfter == folderBefore ? "unchanged" : "CHANGED")}, of the unrelated file {(unrelatedAfter == unrelatedBefore ? "unchanged" : "CHANGED")}");
+            Expect(folderAfter == before[0] && unrelatedAfter == before[^1],
+                $"{where}: access list of the folder {(folderAfter == before[0] ? "unchanged" : "CHANGED")}, of the unrelated file {(unrelatedAfter == before[^1] ? "unchanged" : "CHANGED")}");
 
             // Whether it was the entry that was not enough, or something else: with the whole folder, as experiment 2 had it.
             if (!with.Ready)
@@ -162,6 +172,37 @@ internal static partial class Measure
             container?.Dispose();
             Delete(folder);
         }
+    }
+
+    /// <summary>The probe in the container, with no entry on any file, after it has shown outside that it can read all of them.</summary>
+    private static void WithoutEntry(string where, string probe, string unrelated, string[] libraries, nint container)
+    {
+        var count = libraries.Length;
+        if (count == 0)
+        {
+            NotMeasured($"{where}: no library beside the program, so nothing shows whether the container can load one");
+            return;
+        }
+        string Ask(nint inside, ConnectionLevel level)
+        {
+            using var child = Child.Start(probe, ["probe-files", unrelated, .. libraries], inside, level);
+            return child.Line(30) ?? $"nothing, {child.Ending(5)}";
+        }
+        foreach (var level in new[] { ConnectionLevel.Medium, ConnectionLevel.Low })
+        {
+            var outside = Ask(0, level);
+            if (outside != $"probe: program file: read; own file: read; loaded {count} of {count} libraries; unrelated file: read")
+            {
+                NotMeasured($"{where}: the probe without a container, {level} integrity, did not read and load all: {outside}");
+                return;
+            }
+            Measured($"{where}: control, the probe without a container, {level} integrity: {outside["probe: ".Length..]}");
+        }
+        var said = Ask(container, ConnectionLevel.Low);
+        if (!said.StartsWith("probe: ", StringComparison.Ordinal)) NotMeasured($"{where}: the probe in the container, without any entry, said {said}");
+        else Expect(said.StartsWith($"probe: program file: refused; own file: refused; loaded 0 of {count} libraries ", StringComparison.Ordinal)
+            && said.EndsWith("; unrelated file: refused", StringComparison.Ordinal),
+            $"{where}: the probe in the container, without any entry: {said["probe: ".Length..]}");
     }
 
     /// <summary>Starts the published program as a connection process and asks it to make its window and control.</summary>
@@ -185,15 +226,14 @@ internal static partial class Measure
         catch (Win32Exception failed) { return (false, $"not started, {failed.Message}", false, false); }
     }
 
-    private static string Access(FileSystemInfo entry)
-    {
-        FileSystemSecurity security = entry is DirectoryInfo directory
-            ? directory.GetAccessControl(AccessControlSections.Access)
-            : ((FileInfo)entry).GetAccessControl(AccessControlSections.Access);
-        return security.GetSecurityDescriptorSddlForm(AccessControlSections.Access);
-    }
+    private static FileSystemSecurity Security(FileSystemInfo entry) => entry is DirectoryInfo directory
+        ? directory.GetAccessControl(AccessControlSections.Access)
+        : ((FileInfo)entry).GetAccessControl(AccessControlSections.Access);
 
-    private static bool HasPackages(DirectoryInfo folder) => folder.GetAccessControl(AccessControlSections.Access)
+    private static string Access(FileSystemInfo entry) => Security(entry).GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+
+    /// <summary>Whether an entry, inherited ones too, names an application package.</summary>
+    private static bool HasPackages(FileSystemInfo entry) => Security(entry)
         .GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
         .Any(rule => rule.IdentityReference.Value.StartsWith("S-1-15-2-", StringComparison.Ordinal));
 
@@ -250,8 +290,8 @@ internal static partial class Measure
         try
         {
             var probe = Path.Combine(folder, "probe.exe");
+            // No entry on the probe: a process starts in a container without one. If it does not, Ask throws with the reason.
             File.Copy(Environment.ProcessPath!, probe);
-            Grant(probe);
             void Reset()
             {
                 using var made = Registry.CurrentUser.CreateSubKey(path);
@@ -262,6 +302,13 @@ internal static partial class Measure
             {
                 using var child = Child.Start(probe, ["probe-registry", path, expected], container, level);
                 return child.Line(30) is { } line ? line["probe: ".Length..] : throw new InvalidOperationException($"the probe said nothing: {child.Ending(5)}");
+            }
+
+            // Neither refused at the open nor written: that says nothing about what the container may do.
+            void WriteAnswered(string who, string said)
+            {
+                if (!said.EndsWith("write=refused", StringComparison.Ordinal) && !said.EndsWith("write=written", StringComparison.Ordinal))
+                    NotMeasured($"CertHash: {who}: the write was neither refused nor done: {said}");
             }
 
             var control = Ask(0, ConnectionLevel.Medium);
@@ -283,6 +330,7 @@ internal static partial class Measure
             var before = Ask(first.Sid);
             Expect(!before.StartsWith("read=same", StringComparison.Ordinal) && !before.EndsWith("write=written", StringComparison.Ordinal),
                 $"CertHash: container before the entry: {before}");
+            WriteAnswered("container before the entry", before);
 
             var rule = new RegistryAccessRule(new SecurityIdentifier(Child.Text(first.Sid)), RegistryRights.ReadKey, AccessControlType.Allow);
             var security = key.GetAccessControl(AccessControlSections.Access);
@@ -292,6 +340,7 @@ internal static partial class Measure
             var other = Ask(second.Sid);
             Expect(!other.StartsWith("read=same", StringComparison.Ordinal) && !other.EndsWith("write=written", StringComparison.Ordinal),
                 $"CertHash: second container, which has no entry: {other}");
+            WriteAnswered("second container", other);
 
             security = key.GetAccessControl(AccessControlSections.Access);
             security.RemoveAccessRuleSpecific(rule);
