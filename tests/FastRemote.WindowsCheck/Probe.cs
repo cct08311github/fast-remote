@@ -84,14 +84,14 @@ internal static unsafe partial class Probe
             Save("first");
             Save("second");
             // As after a power cut: the list is broken, the backup is used, and the next save keeps the broken one aside.
-            var list = Path.Combine(folder, "hosts.json");
+            var list = Path.Combine(folder, "hosts2.json");
             File.WriteAllText(list, "broken");
             store = new Store(folder, new WindowsProtection());
             store.Load();
             Save("third");
             var files = Directory.GetFiles(folder);
             fact($"files that were tried: {string.Join(", ", files.Select(Path.GetFileName))}");
-            Require(files.Any(f => f.Contains("broken")) && files.Any(f => f.EndsWith("hosts.backup.json")) && files.Any(f => f.EndsWith("file.key")), "Not all kinds of files were made.");
+            Require(files.Any(f => f.Contains("broken")) && files.Any(f => f.EndsWith("hosts2.backup.json")) && files.Any(f => f.EndsWith("file.key")), "Not all kinds of files were made.");
 
             // Gives the main program the time to start and set its label.
             Thread.Sleep(5000);
