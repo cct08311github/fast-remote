@@ -253,7 +253,9 @@ internal static partial class LiveTest
         await Until(5, () => desktop.Windows.Any(w => w is AccountWindow), "The refused password does not open the account.");
         foreach (var open in desktop.Windows.OfType<AccountWindow>().ToArray()) open.Close();
         await Task.Delay(300);
-        await KeepsGrabbing();
+        var skipped = RdpTab.SkipsCertificateForTests;
+        try { await KeepsGrabbing(); }
+        finally { RdpTab.SkipsCertificateForTests = skipped; }
         await new TrialWindowOnce(window).Show(() => Stage("trial-live"));
 
         void Require(bool good, string otherwise) { if (!good) problems.Add(otherwise); }
@@ -265,14 +267,14 @@ internal static partial class LiveTest
             Console.WriteLine($"fact in all checks before, the highest count of grabs of a connection in {GrabRule<RdpProcess>.Span / 1000} s was {Keyboard.MostGrabs}, the limit is {GrabRule<RdpProcess>.Most}");
             remote.Connect();
             await Until(60, () => remote.State == TabState.Connected, "The remote desktop does not come back before the last check.");
-            var silent = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            // Stopped also when a check below ends this early.
+            using var silent = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
             silent.Start();
             Host greedy = desk with { Id = Guid.NewGuid(), Name = "搶鍵盤", Address = "127.0.0.1", Port = ((System.Net.IPEndPoint)silent.LocalEndpoint).Port };
             window.Book.Change(i => i with { Hosts = [greedy, .. i.Hosts] });
             window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == greedy.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
             // This server says nothing, so the check of the certificate would end each of its tabs before a connection
             // process is there. Only these tabs are opened while it is left out.
-            var skipped = RdpTab.SkipsCertificateForTests;
             RdpTab.SkipsCertificateForTests = true;
             async Task<RdpTab> Greedy(bool isBehind)
             {
@@ -373,7 +375,7 @@ internal static partial class LiveTest
             await CountsWhatCovers();
             window.Close(grabber);
             silent.Stop();
-            RdpTab.SkipsCertificateForTests = skipped;
+            RdpTab.SkipsCertificateForTests = false;
             window.Select(remote);
 
             // A window of another program over a prompt counts, so that the prompt has to stand there anew once that is gone.
