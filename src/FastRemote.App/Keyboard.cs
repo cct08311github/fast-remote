@@ -99,6 +99,8 @@ internal static unsafe partial class Keyboard
         Held.Drop();
     }
 
+    // A window of the program asks something, or a card for a password is in the tab in front.
+    private static bool IsAsking => (Application.Current as FastRemoteApp)?.Window?.IsAsking == true;
 
     /// <summary>Whether the window of a connection may be open to input: not while the search or a prompt is open.</summary>
     public static bool MayOpen()
@@ -156,7 +158,7 @@ internal static unsafe partial class Keyboard
     /// the question for a password in the tab in front. Not a terminal in front, which is there nearly all the time.
     /// </summary>
     private static bool IsTypingHere =>
-        (Application.Current as FastRemoteApp)?.Window is { } main && (main.SearchBox is { IsOpen: true } || main.HasOtherWindow || main.Current is RdpTab { Asking: not null });
+        (Application.Current as FastRemoteApp)?.Window is { } main && (main.SearchBox is { IsOpen: true } || main.IsAsking);
 
     private static nint RootOf(nint window) => window == 0 ? 0 : GetAncestor(window, TopOfParents);
 
@@ -228,7 +230,7 @@ internal static unsafe partial class Keyboard
 
     // Without a click only while the main window is in front: with a search or a question open, the typing is meant for that.
     private static bool IsRightlyInFront(MainWindow? main, int process, bool isSearching, bool hasPrompt) =>
-        main?.Current is RdpTab tab && tab.ProcessId == process && Environment.TickCount64 - _since >= OftenFor && main.FrontIsActive && Rule.MayGive(isSearching, hasPrompt);
+        main?.Current is RdpTab tab && tab.ProcessId == process && Environment.TickCount64 - _since >= OftenFor && main.FrontIsActive && Rule.MayGive(isSearching, hasPrompt, main.IsAsking);
 
     // Took the keyboard too often.
     private static void End(RdpProcess connection)
@@ -307,7 +309,7 @@ internal static unsafe partial class Keyboard
     public static void There(RdpProcess connection)
     {
         // Whoever asks: not while the search or a prompt is open, nor after a search that ended without the person.
-        if (_isStuck || !MayOpen() || HasPrompt())
+        if (_isStuck || !MayOpen() || HasPrompt() || IsAsking)
         {
             Note("There, refused");
             if (_isStuck) Held.Keep(connection);
@@ -588,7 +590,7 @@ internal static unsafe partial class Keyboard
         if (box?.TryGetPlatformHandle()?.Handle is { } search && LookAtSearch(box, search, inFront, shell, pressedOn, hasPrompt)) box = null;
         // A press on the picture asks for that connection, also when it is the press that closed the search. Its window was
         // closed to input then, so the press reached the main window and the keyboard has to be given.
-        if (box is null && shell != 0 && pressedOn == shell && (wasSearching || Rule.IsHeld) && picture is { } asked && KeyboardRule.IsPressForPicture(isOn, wasOn, GetForegroundWindow() == shell))
+        if (box is null && shell != 0 && pressedOn == shell && !IsAsking && (wasSearching || Rule.IsHeld) && picture is { } asked && KeyboardRule.IsPressForPicture(isOn, wasOn, GetForegroundWindow() == shell))
         {
             Note("a press on the picture");
             Rule.Release();
@@ -721,7 +723,7 @@ internal static unsafe partial class Keyboard
         // A click into the remote screen that the person sees gives it the keyboard, and that is right.
         var isShown = main?.Current is RdpTab tab && tab.ProcessId == owner;
         // A press on the sidebar or a button is none into the picture.
-        var isClicked = _onPicture && (down || pressedOn != 0);
+        var isClicked = _onPicture && (down || pressedOn != 0) && !IsAsking;
         if (isShown && isClicked || IsRightlyInFront(main, owner, box is not null, hasPrompt))
         {
             Grabs.Given(holder);

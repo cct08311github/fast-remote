@@ -96,6 +96,9 @@ internal sealed partial class MainWindow
     private Tab? _shown;
     private bool _selecting;
 
+    /// <summary>A window of the program asks something, or a card for a password is in the tab in front.</summary>
+    public bool IsAsking => HasOtherWindow || OperatingSystem.IsWindows() && Current is RdpTab { Asking: not null };
+
     public Window Front => Current is { } tab && _apart.TryGetValue(tab, out var window) ? window : this;
     public bool FrontIsActive => Front.IsActive;
     public IEnumerable<Window> Frames => [this, .. _apart.Values];
@@ -172,15 +175,21 @@ internal sealed partial class MainWindow
     private Tab? ItsTab(Window frame) => frame is TabWindow apart ? apart.Tab : _shown;
 
     /// <summary>
-    /// The window that was activated or pressed has the tab in front, The keyboard is held with
+    /// The window that was activated or pressed has the tab in front, unless something is asked. The keyboard is held with
     /// that: what was seen is no choice of a connection.
     /// </summary>
     private FrameActivation Came(Window frame)
     {
         var its = ItsTab(frame);
-        var activation = FrameRule.OnActivation(!_selecting && its != Current);
+        var activation = FrameRule.OnActivation(!_selecting && its != Current, IsAsking);
         if (activation == FrameActivation.AsBefore) return activation;
         if (OperatingSystem.IsWindows()) Keyboard.Hold();
+        if (activation == FrameActivation.Refused)
+        {
+            // The window is in front and takes no keys until the question is answered.
+            Focus(frame);
+            return activation;
+        }
         Current = its;
         _justOpened = null;
         KeepToFrame();
@@ -188,6 +197,14 @@ internal sealed partial class MainWindow
         AllowKeyboard();
         ShowTabs();
         return activation;
+    }
+
+    // What is typed goes to that window itself, not to a terminal in it.
+    private static void Focus(Window window)
+    {
+        window.Focusable = true;
+        window.Focus();
+        window.Focusable = false;
     }
 
     /// <summary>What every window with tabs does with keys, presses and activations.</summary>
@@ -226,7 +243,7 @@ internal sealed partial class MainWindow
                 // to it, and give the search the keyboard back if it was neither.
                 if (!Keyboard.IsPointerOn(frame)) _search.Activate();
             }
-            else if (Keyboard.IsHeld) KeepToFrame();
+            else if (Keyboard.IsHeld && activation != FrameActivation.Refused) KeepToFrame();
         }
         if (activation != FrameActivation.AsBefore) return;
         Dispatcher.UIThread.Post(() =>

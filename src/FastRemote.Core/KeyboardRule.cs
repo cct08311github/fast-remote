@@ -116,7 +116,10 @@ public sealed class KeyboardRule
         isSearchOpen ? KeyboardGoes.ToSearch : hasConnection ? KeyboardGoes.ToConnection : KeyboardGoes.ToWindow;
 
     /// <summary>Whether a connection may be given the keyboard now.</summary>
-    public bool MayGive(bool isSearchOpen, bool hasPrompt) => !IsHeld && !isSearchOpen && !hasPrompt;
+    /// <param name="isSearchOpen">The search is open.</param>
+    /// <param name="hasPrompt">A prompt of Windows waits.</param>
+    /// <param name="isAsking">A window of the program asks something, or a card for a password has the typing.</param>
+    public bool MayGive(bool isSearchOpen, bool hasPrompt, bool isAsking = false) => !IsHeld && !isSearchOpen && !hasPrompt && !isAsking;
 }
 
 /// <summary>Who gets the keys, from what Windows says about the thread in front.</summary>
