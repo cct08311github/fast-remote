@@ -21,6 +21,9 @@ internal static partial class Program
         if (isConnection)
             return SessionHost.Run(Console.OpenStandardInput(), Console.OpenStandardOutput(), arguments.Contains("--for-tests"));
         Trial.RefusedProtections = refused;
+        var (kind, folder) = SelfTestArguments.Read(arguments);
+        // Before the list, the single instance and any window.
+        if (kind == SelfTestKind.Incomplete) return 2;
         // Before anything secret is in memory: the connection processes cannot read this process.
         if (OperatingSystem.IsWindows()) HostBook.ProcessProtected = Labels.ProtectProcess();
 
@@ -28,7 +31,6 @@ internal static partial class Program
         if (OperatingSystem.IsWindows() && arguments is ["--selftest-ime", _, "--block-legacy-ime"]) ProcessHardening.BlockExtensionPoints();
 
         // The self-tests show made-up hosts, and neither read nor write the person's own.
-        var (kind, folder) = SelfTestArguments.Read(arguments);
         var selfTest = folder is null ? null : Directory.CreateDirectory(folder).FullName;
         var forInput = kind == SelfTestKind.Input;
         var forSilence = kind == SelfTestKind.Silence;

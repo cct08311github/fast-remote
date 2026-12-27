@@ -13,8 +13,8 @@ public class SelfTestArgumentsTests
     public void EachSelfTestNeedsItsFolder(string name, SelfTestKind kind)
     {
         Assert.Equal((kind, "made-up"), SelfTestArguments.Read([name, "made-up"]));
-        Assert.Equal((SelfTestKind.None, null), SelfTestArguments.Read([name]));
-        Assert.Equal((SelfTestKind.None, null), SelfTestArguments.Read([name, ""]));
+        Assert.Equal((SelfTestKind.Incomplete, null), SelfTestArguments.Read([name]));
+        Assert.Equal((SelfTestKind.Incomplete, null), SelfTestArguments.Read([name, ""]));
     }
 
     [Fact]
