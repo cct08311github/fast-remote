@@ -428,6 +428,7 @@ void WholeProgram(string part, string at)
         app.StandardInput.WriteLine();
     }
     app.WaitForExit();
+    // Stopped first: a watch holds a handle to its process, which is let go before the look for what is left.
     var seen = warned.Select(one => (one.Watch.Stop().Facts, one.Watch, one.Prompt)).ToArray();
     foreach (var (facts, _, _) in seen) Fact(facts);
     // At once, before the rest here takes its time.

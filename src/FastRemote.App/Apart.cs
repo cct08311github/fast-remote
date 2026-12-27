@@ -10,8 +10,8 @@ using FastRemote.Core;
 
 namespace FastRemote.App;
 
-/// <summary>Where a bar is on the screen, and whether its window covers the whole of it.</summary>
-internal readonly record struct BarPlace(PlaceBox Box, bool IsFullScreen);
+/// <summary>Where a bar is on the screen, whether its window covers the whole of it, and the handle of that window, or 0.</summary>
+internal readonly record struct BarPlace(PlaceBox Box, bool IsFullScreen, nint Frame);
 
 /// <summary>A window of its own for one tab. Closing it puts the tab back into the main window; the connection stays.</summary>
 internal sealed class TabWindow : Window
@@ -122,7 +122,7 @@ internal sealed partial class MainWindow
         Add(this, () => _bar);
         foreach (var window in _apart.Values) Add(window, () => window.Bar);
         // In full screen neither of the two is shown. Only the part of the strip that shows.
-        Add(this, () => _heads.FindAncestorOfType<ScrollViewer>());
+        Add(this, () => _headsView);
         Add(this, () => _foot);
         return (read, isAll);
 
@@ -132,7 +132,7 @@ internal sealed partial class MainWindow
             {
                 if (bar() is not { } its || BoxOf(window, its) is not { } box) return;
                 var isFull = window.WindowState == WindowState.FullScreen || window == this && FullScreen != FullScreenMode.Off;
-                read.Add(new(box, isFull));
+                read.Add(new(box, isFull, window.TryGetPlatformHandle()?.Handle ?? 0));
             }
             catch (Exception problem) when (problem is not OutOfMemoryException)
             {

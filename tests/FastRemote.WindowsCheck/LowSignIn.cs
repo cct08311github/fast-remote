@@ -162,7 +162,6 @@ internal static unsafe partial class LowSignIn
                     // A connection process gets no label of its own now, so what it has is only told.
                     Set(item, integrity == 0x1000 && Isolation.OnlyEveryonesPrivilege(privileges),
                         $"the connection process {connection} has integrity 0x{integrity:X}, the label \"{label}\" and the privileges {string.Join(" ", privileges)}");
-                    var inside = containment.Of(connection);
                     var (isAsMeant, facts) = JudgeContainer(containment, connection, isDirect: false);
                     Set("container", isAsMeant, facts);
                     break;

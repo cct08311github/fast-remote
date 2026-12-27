@@ -24,6 +24,38 @@ public sealed class BarRuleTests
     [Fact]
     public void ACloakedWindowCoversNothing() => Assert.False(BarRule.Covers(new(10, 4, 200, 40), Bar, true));
 
+    [Theory]
+    [InlineData(0, -10, 1000, 100, true)]
+    // The same edges hold it.
+    [InlineData(0, 0, 1000, 32, true)]
+    [InlineData(1, 0, 1000, 32, false)]
+    [InlineData(0, 1, 1000, 32, false)]
+    [InlineData(0, 0, 999, 32, false)]
+    [InlineData(0, 0, 1000, 31, false)]
+    public void ABarIsHiddenOnlyWhenOneWindowHoldsAllOfIt(int left, int top, int right, int bottom, bool hidden) =>
+        Assert.Equal(hidden, BarRule.IsHidden(Bar, [new(left, top, right, bottom)]));
+
+    [Fact]
+    public void SeveralWindowsOrEmptyBoxesHideNothing()
+    {
+        Assert.False(BarRule.IsHidden(Bar, [new(0, 0, 500, 32), new(500, 0, 1000, 32)]));
+        Assert.False(BarRule.IsHidden(Bar, []));
+        Assert.False(BarRule.IsHidden(new(10, 10, 10, 20), [Bar]));
+        Assert.False(BarRule.IsHidden(new(10, 20, 100, 10), [Bar]));
+        Assert.False(BarRule.IsHidden(Bar, [new(1000, 32, 0, 0)]));
+    }
+
+    [Fact]
+    public void WithoutAHiddenBarThereCanBeAPlace()
+    {
+        var area = new PlaceBox(0, 0, 1000, 1040);
+        PlaceBox[] bars = [new(0, 0, 1000, 60), new(0, 1010, 1000, 1040), new(100, 500, 900, 530)];
+        Assert.Null(Place(10, 481, area, bars));
+        var seen = bars.Where(bar => !BarRule.IsHidden(bar, [new(50, 400, 950, 600)])).ToArray();
+        Assert.Equal(2, seen.Length);
+        Assert.Equal(60, Place(10, 481, area, seen));
+    }
+
     private static readonly PlaceBox Screen = new(0, 0, 1000, 800);
 
     private static int Off(int top, int height, params PlaceBox[] bars)
@@ -143,22 +175,76 @@ public sealed class BarRuleTests
         Assert.True(none > 0 && some > 0);
     }
 
+    // Looks every 30 ms that all see it, from the first at this time on. The time of the first one that says to end.
+    private static long? Seen(BarGuard<string> guard, string who, long from, long length)
+    {
+        for (var now = from; now <= from + length; now += 30)
+            if (guard.HasNoRoom(who, now, 30)) return now;
+        return null;
+    }
+
     [Fact]
     public void NoRoomHasToLastAndIsOfTheConnection()
     {
         var guard = new BarGuard<string>();
-        Assert.False(guard.HasNoRoom(One, 1000));
-        Assert.False(guard.HasNoRoom(One, 1000 + BarGuard<string>.NoRoomFor - 1));
-        Assert.False(guard.HasNoRoom(Two, 1000 + BarGuard<string>.NoRoomFor));
-        // Whichever window it is now: the time is that of the connection.
-        guard.Act(One, 2, 1299);
-        Assert.True(guard.HasNoRoom(One, 1000 + BarGuard<string>.NoRoomFor));
-        Assert.True(guard.HasNoRoom(One, 1300 + BarGuard<string>.NoRoomGap));
-        var later = 1300 + BarGuard<string>.NoRoomGap * 2 + 1;
-        Assert.False(guard.HasNoRoom(One, later));
-        Assert.True(guard.HasNoRoom(One, later + BarGuard<string>.NoRoomFor));
+        var looks = (BarGuard<string>.NoRoomFor + 29) / 30;
+        for (var i = 0; i < looks; i++)
+        {
+            Assert.False(guard.HasNoRoom(One, 1000 + i * 30, 30));
+            // Another window of the same connection at the same look counts no more, and is told the same.
+            Assert.False(guard.HasNoRoom(One, 1000 + i * 30, 30));
+            // Whichever window it is now: the time is that of the connection.
+            guard.Act(One, i, 1000 + i * 30);
+        }
+        var last = 1000 + looks * 30;
+        Assert.True(guard.HasNoRoom(One, last, 30));
+        Assert.True(guard.HasNoRoom(One, last, 30));
         guard.Forget(One);
-        Assert.False(guard.HasNoRoom(One, later + BarGuard<string>.NoRoomFor + 1));
+        Assert.False(guard.HasNoRoom(One, last + 30, 30));
+    }
+
+    [Fact]
+    public void TwoSingleLooksDoNotEndAConnection()
+    {
+        var guard = new BarGuard<string>();
+        Assert.False(guard.HasNoRoom(One, 1000, 30));
+        Assert.False(guard.HasNoRoom(One, 1400, 30));
+    }
+
+    [Fact]
+    public void WhatIsSeenAgainAndAgainAddsUp()
+    {
+        var guard = new BarGuard<string>();
+        Assert.Null(Seen(guard, One, 1000, 210));
+        // Out of sight for a second; then 90 ms more are enough.
+        Assert.Equal(2300, Seen(guard, One, 2210, 210));
+    }
+
+    [Fact]
+    public void WhatWasSeenLongAgoDoesNotCount()
+    {
+        var guard = new BarGuard<string>();
+        Assert.Null(Seen(guard, One, 1000, 210));
+        var later = 1210 + BarGuard<string>.Span;
+        Assert.Null(Seen(guard, One, later, 210));
+    }
+
+    [Fact]
+    public void ALongLookBeforeTheFirstSightDoesNotCount()
+    {
+        var guard = new BarGuard<string>();
+        Assert.False(guard.HasNoRoom(One, 1000, 250));
+        Assert.False(guard.HasNoRoom(One, 1030, 30));
+    }
+
+    [Fact]
+    public void NoRoomIsCountedForEachConnectionByItself()
+    {
+        var guard = new BarGuard<string>();
+        Assert.Null(Seen(guard, One, 1000, 270));
+        Assert.False(guard.HasNoRoom(Two, 1300, 30));
+        Assert.True(guard.HasNoRoom(One, 1300, 30));
+        Assert.False(guard.HasNoRoom(Two, 1330, 30));
     }
 
     [Fact]

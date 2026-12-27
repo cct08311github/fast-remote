@@ -280,7 +280,11 @@ internal static unsafe partial class Keyboard
         IReadOnlyList<BarPlace> read = [];
         var isAll = false;
         // The rest of the look, about the keyboard, goes on, and the next one asks again.
-        try { (read, isAll) = main.ReadBars(); }
+        try
+        {
+            (read, isAll) = main.ReadBars();
+            read = WithoutHidden(main, read);
+        }
         catch (Exception problem) when (problem is not OutOfMemoryException) { Note($"the places of the bars are not known: {problem.GetType().Name}"); }
         var isUnreadTooLong = Unread.Look(isAll, true, now);
         if (read.Count == 0 && isAll) return false;
@@ -313,7 +317,7 @@ internal static unsafe partial class Keyboard
                 if (BarRule.Waits(window, held.Window, held.IsOwn) && OffBar.Stays(connection, now, since)) continue;
                 var place = BarRule.Off(its, bars, AreaOf(read[on]));
                 // Asked at every look, so that the time is seen to run.
-                var hasNoRoom = place is null && OffBar.HasNoRoom(connection, now);
+                var hasNoRoom = place is null && OffBar.HasNoRoom(connection, now, since);
                 // A dialog that the person drags over a bar is not counted against it, for as long as it has time for that.
                 // One that has no place is counted all the same.
                 var isCounted = place is null || !isDown || !OffBar.Stays(connection, now, since);
@@ -335,6 +339,32 @@ internal static unsafe partial class Keyboard
             }
         }
         return isCovered || !isAll;
+    }
+
+    // Without the bars that cannot be seen, see BarRule.IsHidden. Only the program's own frames are asked, never a window of
+    // another process. In any doubt a bar stays.
+    private static IReadOnlyList<BarPlace> WithoutHidden(MainWindow main, IReadOnlyList<BarPlace> read)
+    {
+        var frames = main.Frames.Select(frame => frame.TryGetPlatformHandle()?.Handle ?? 0).Where(handle => handle != 0).ToArray();
+        // With one window nothing of the program lies over another.
+        if (frames.Length < 2) return read;
+        var areas = frames.Select(frame => (Window: frame, Area: ClientAreaOf(frame))).ToArray();
+        // The order of the windows is only asked about one that holds the whole bar.
+        return [.. read.Where(bar => bar.Frame == 0 || !areas.Any(other => other.Window != bar.Frame && other.Area is { } area
+            && BarRule.IsHidden(bar.Box, [area]) && !IsBelow(other.Window, bar.Frame)))];
+    }
+
+    // What a window that is seen paints, in pixels of the desktop: without the see-through borders around it. Null when it
+    // is not seen or this cannot be told.
+    private static PlaceBox? ClientAreaOf(nint window)
+    {
+        const uint cloaked = 14;
+        var why = 0;
+        if (IsWindowVisible(window) == 0 || IsIconic(window) != 0 || DwmGetWindowAttribute(window, cloaked, &why, sizeof(int)) != 0 || why != 0) return null;
+        var area = stackalloc int[4];
+        if (GetClientRect(window, area) == 0) return null;
+        Point from = new() { X = area[0], Y = area[1] }, to = new() { X = area[2], Y = area[3] };
+        return ClientToScreen(window, &from) != 0 && ClientToScreen(window, &to) != 0 ? new(from.X, from.Y, to.X, to.Y) : null;
     }
 
     // Where a window can be put on the monitor of a bar: all of it beside a full screen, else what the taskbar leaves. When
@@ -1252,5 +1282,7 @@ internal static unsafe partial class Keyboard
     [LibraryImport("user32")] private static partial int GetCursorPos(Point* point);
     [LibraryImport("user32")] private static partial nint WindowFromPoint(Point point);
     [LibraryImport("user32")] private static partial int ScreenToClient(nint window, Point* point);
+    [LibraryImport("user32")] private static partial int ClientToScreen(nint window, Point* point);
+    [LibraryImport("user32")] private static partial int GetClientRect(nint window, int* area);
     [LibraryImport("user32")] private static partial nint ChildWindowFromPointEx(nint window, Point point, uint skip);
 }

@@ -24,6 +24,7 @@ internal sealed partial class MainWindow : Window
     private readonly Grid _grid;
     private readonly DockPanel _top;
     private readonly Border _foot;
+    private readonly ScrollViewer _headsView;
     private readonly Button _enter;
     private readonly SearchWindow _search;
     private readonly List<Tab> _tabs = [];
@@ -58,7 +59,7 @@ internal sealed partial class MainWindow : Window
         (_empty.HorizontalAlignment, _empty.VerticalAlignment) = (HorizontalAlignment.Center, VerticalAlignment.Center);
         _contents.Children.Add(_empty);
 
-        var heads = new ScrollViewer { Content = _heads, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Height = 40 };
+        var heads = _headsView = new ScrollViewer { Content = _heads, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Height = 40 };
         _enter = Look.Button("全螢幕", ToggleFullScreen, "quiet");
         (_enter.Height, _enter.Focusable, _enter.IsVisible, _enter.VerticalAlignment) = (26, false, false, VerticalAlignment.Center);
         ToolTip.SetTip(_enter, "目前分頁全螢幕（F11）");

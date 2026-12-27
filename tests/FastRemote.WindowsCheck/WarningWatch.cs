@@ -50,10 +50,18 @@ internal sealed partial class WarningWatch
         {
             try
             {
-                // Waiting for no time says whether it still runs.
-                const int runs = 0x102;
-                for (; !_isOver && handle != 0 && WaitForSingleObject(handle, 0) == runs; Thread.Sleep(10))
+                // Waiting for no time says whether it still runs: 0 that it has ended.
+                const int ended = 0, runs = 0x102;
+                for (; !_isOver && handle != 0; Thread.Sleep(10))
                 {
+                    var waited = WaitForSingleObject(handle, 0);
+                    if (waited == ended) break;
+                    // Anything else says nothing, so the watch is not complete.
+                    if (waited != runs)
+                    {
+                        _problem = new InvalidOperationException($"WaitForSingleObject returned {waited}, error {Marshal.GetLastPInvokeError()}");
+                        break;
+                    }
                     foreach (var window in MainWindow.ShownOfProcess(process))
                         if (MainWindow.ClassOf(window) == Dialog)
                         {
@@ -85,6 +93,6 @@ internal sealed partial class WarningWatch
     }
 
     [LibraryImport("kernel32", SetLastError = true)] private static partial nint OpenProcess(uint access, int inherit, int process);
-    [LibraryImport("kernel32")] private static partial int WaitForSingleObject(nint handle, uint milliseconds);
+    [LibraryImport("kernel32", SetLastError = true)] private static partial int WaitForSingleObject(nint handle, uint milliseconds);
     [LibraryImport("kernel32")] private static partial int CloseHandle(nint handle);
 }

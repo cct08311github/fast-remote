@@ -179,6 +179,7 @@ internal static class LowSignInVerdict
             [
                 ("beside a connection that was given up", limit + givenUp, true),
                 ("after a connection that was given up", givenUp + limit, true),
+                ("in the connection that was given up", Of("000004df", [.. abandoned, first, second]), false),
                 ("beside a failure that the client did not close", limit + notClosed, false),
                 ("beside a password that does not fit", limit + givenUp + mic, false),
                 ("its two lines in two connections", Of("000004e1", first) + Of("000004e2", second) + givenUp, false),

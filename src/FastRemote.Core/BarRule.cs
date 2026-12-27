@@ -10,6 +10,15 @@ public static class BarRule
     public static bool Covers(PlaceBox window, PlaceBox bar, bool isCloaked) => !isCloaked && Lies(window, window.Top, window.Bottom, bar);
 
     /// <summary>
+    /// Whether a bar cannot be seen at all: one of the windows above it holds the whole of it. Only one alone counts, not
+    /// several that hold it between them. A box that is empty or turned around holds nothing and is not hidden.
+    /// </summary>
+    public static bool IsHidden(PlaceBox bar, IEnumerable<PlaceBox> above) => HasArea(bar) && above.Any(window =>
+        HasArea(window) && window.Left <= bar.Left && window.Top <= bar.Top && window.Right >= bar.Right && window.Bottom >= bar.Bottom);
+
+    private static bool HasArea(PlaceBox box) => box.Right > box.Left && box.Bottom > box.Top;
+
+    /// <summary>
     /// Whether a window on a bar is left where it is while a button is held, see <see cref="HeldWindow"/>: the window that is
     /// held, and every one while the held window is one of the program, which the person may be moving or sizing over it.
     /// </summary>
@@ -108,13 +117,10 @@ public sealed class BarGuard<T> where T : notnull
     public const int MostHeld = 5000;
 
     /// <summary>
-    /// So long, in milliseconds, a connection may have a window for which there is no place off the bars, before it is ended.
-    /// A window that was just made may not have its size yet.
+    /// So long within <see cref="Span"/>, in milliseconds, a connection may be seen with a window for which there is no
+    /// place off the bars, before it is ended. A window that was just made may not have its size yet.
     /// </summary>
     public const int NoRoomFor = 300;
-
-    /// <summary>A longer time than this between two such reports, in milliseconds, starts that time again.</summary>
-    public const int NoRoomGap = 1000;
 
     /// <summary>One look counts for no more than this, the longest time between two looks.</summary>
     public const int Step = 250;
@@ -126,8 +132,9 @@ public sealed class BarGuard<T> where T : notnull
         public long? MovedAt, StayedAt;
         public readonly Queue<(long At, int For)> Stayed = [];
         public int Total;
-        public long? NoRoomSince;
-        public long NoRoomAt;
+        public long? NoRoomAt;
+        public readonly Queue<(long At, int For)> NoRoom = [];
+        public int NoRoomTotal;
     }
 
     private readonly Dictionary<T, Moves> _all = [];
@@ -149,15 +156,28 @@ public sealed class BarGuard<T> where T : notnull
     }
 
     /// <summary>
-    /// A window of this connection covers a bar and there is no place for it: whether that has lasted
-    /// <see cref="NoRoomFor"/>. For the connection, so another window does not start the time again.
+    /// A window of this connection covers a bar and there is no place for it: whether it has been seen so for
+    /// <see cref="NoRoomFor"/> within <see cref="Span"/>. The time since the look before counts only when that look saw
+    /// it too, once however many of its windows are there. For the connection, so another window does not start the time
+    /// again.
     /// </summary>
-    public bool HasNoRoom(T who, long now)
+    /// <param name="since">Since the look before, in milliseconds.</param>
+    public bool HasNoRoom(T who, long now, long since)
     {
         if (!_all.TryGetValue(who, out var its)) _all[who] = its = new();
-        if (its.NoRoomSince is null || now - its.NoRoomAt > NoRoomGap) its.NoRoomSince = now;
-        its.NoRoomAt = now;
-        return now - its.NoRoomSince >= NoRoomFor;
+        if (its.NoRoomAt != now)
+        {
+            while (its.NoRoom.TryPeek(out var first) && now - first.At >= Span) its.NoRoomTotal -= its.NoRoom.Dequeue().For;
+            // A first look, or one after a time out of sight, counts nothing: how long it was there is not known.
+            var time = now - its.NoRoomAt <= since ? (int)Math.Clamp(since, 0, Step) : 0;
+            if (time > 0)
+            {
+                its.NoRoom.Enqueue((now, time));
+                its.NoRoomTotal += time;
+            }
+            its.NoRoomAt = now;
+        }
+        return its.NoRoomTotal >= NoRoomFor;
     }
 
     /// <summary>

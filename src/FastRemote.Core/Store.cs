@@ -281,6 +281,9 @@ public sealed partial class Store(string folder, IProtection protection)
         Replace(FilePath, bytes, () =>
         {
             if (Print(BytesOf(FilePath)) != seen) throw new IOException(WrittenElsewhere);
+            // 0.1.2 takes the same lock to write its list, so it cannot write between this look and the end of the
+            // cleaning below. 0.1.1 and older take none: what such a one writes in that short time is not seen. That limit is
+            // accepted, as a program that does not know the new files cannot be made to write its own ones in step with them.
             RefuseOldChanged();
         });
         (_last, _wasOld) = (Print(bytes), false);

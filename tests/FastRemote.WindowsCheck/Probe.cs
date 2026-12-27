@@ -153,21 +153,17 @@ internal static unsafe partial class Probe
     private static string[] AskContained(Containers containers, string[] targets)
     {
         var container = Isolation.Container(containers)!;
-        var folder = new DirectoryInfo(AppContext.BaseDirectory);
-        var rule = new FileSystemAccessRule(new SecurityIdentifier(container.SidText), FileSystemRights.ReadAndExecute,
-            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow);
-        void Change(Action<DirectorySecurity> change)
-        {
-            var security = folder.GetAccessControl();
-            change(security);
-            folder.SetAccessControl(security);
-        }
+        DirectoryInfo? folder = null;
+        FileSystemAccessRule? rule = null;
         // From the call of Start on the container is that of the process. Before that it is disposed of here.
         var isHandedOver = false;
         var isDone = false;
         try
         {
-            Change(s => s.AddAccessRule(rule));
+            folder = new DirectoryInfo(AppContext.BaseDirectory);
+            rule = new FileSystemAccessRule(new SecurityIdentifier(container.SidText), FileSystemRights.ReadAndExecute,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow);
+            Change(folder, s => s.AddAccessRule(rule));
             var own = $"read|{Environment.ProcessPath}";
             isHandedOver = true;
             var answers = Ask(ConnectionLevel.Low, [own, .. targets], container);
@@ -178,12 +174,22 @@ internal static unsafe partial class Probe
         finally
         {
             if (!isHandedOver) container.Dispose();
-            try { Change(s => s.PurgeAccessRules(rule.IdentityReference)); }
-            // Not over what already failed.
-            catch (Exception problem) when (!isDone && problem is not OutOfMemoryException)
+            if (folder is not null && rule is not null)
             {
-                Console.WriteLine($"    the right of the container to read {folder.FullName} could not be taken back: {problem.Message}");
+                try { Change(folder, s => s.PurgeAccessRules(rule.IdentityReference)); }
+                // Not over what already failed.
+                catch (Exception problem) when (!isDone && problem is not OutOfMemoryException)
+                {
+                    Console.WriteLine($"    the right of the container to read {folder.FullName} could not be taken back: {problem.Message}");
+                }
             }
+        }
+
+        static void Change(DirectoryInfo folder, Action<DirectorySecurity> change)
+        {
+            var security = folder.GetAccessControl();
+            change(security);
+            folder.SetAccessControl(security);
         }
     }
 
