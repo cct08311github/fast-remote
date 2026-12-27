@@ -19,6 +19,7 @@ internal sealed partial class RdpTab : Tab
     // _sentCtrlAltDel: one refusal may be reported for what was sent last.
     private bool _savedPassword, _wanted, _wasIn, _mayType, _sentCtrlAltDel;
     private int _turn;
+    private string? _failure;
     private CredentialCard? _asking;
     private ConnectLimit _limit = new();
     private readonly DispatcherTimer _limitLook;
@@ -281,7 +282,8 @@ internal sealed partial class RdpTab : Tab
                 break;
             case "ctrl-alt-del failed" when State == TabState.Connected && _sentCtrlAltDel:
                 _sentCtrlAltDel = false;
-                Set(State, $"沒有送出 Ctrl+Alt+Del（{report.Code}），連線沒有中斷");
+                _failure = $"沒有送出 Ctrl+Alt+Del（{report.Code}），連線沒有中斷";
+                Set(State, _failure);
                 break;
             case "disconnected":
                 var wasConnecting = State == TabState.Connecting;
@@ -325,6 +327,8 @@ internal sealed partial class RdpTab : Tab
     {
         if (Window.Current != this || State != TabState.Connected || _process is null) return;
         _sentCtrlAltDel = true;
+        // The old failure is not about this one.
+        if (Detail == _failure) Set(State, "已連線");
         _process.Send(new SessionCommand("ctrl-alt-del"));
     }
 
