@@ -1,0 +1,30 @@
+namespace FastRemote.App;
+
+/// <summary>
+/// The steps of the checks with a real connection, each caught by itself: one that throws is a problem with its name and
+/// stack, and the others still run. A problem of any kind ends the self-test with a failure.
+/// </summary>
+internal static class LiveSteps
+{
+    /// <summary>False when the step threw.</summary>
+    public static async Task<bool> Run(List<string> problems, string name, Func<Task> step)
+    {
+        try
+        {
+            await step();
+            return true;
+        }
+        catch (Exception problem) when (problem is not OutOfMemoryException)
+        {
+            Console.WriteLine($"fact step \"{name}\" failed: {problem.GetType().Name}: {problem.Message.ReplaceLineEndings(" ")}");
+            problems.Add($"step \"{name}\": {problem}");
+            return false;
+        }
+    }
+
+    public static void DidNotRun(List<string> problems, string name, string why)
+    {
+        Console.WriteLine($"fact step \"{name}\" did not run: {why}");
+        problems.Add($"step \"{name}\": did not run, {why}.");
+    }
+}
