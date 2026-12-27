@@ -17,6 +17,9 @@ internal sealed class SearchWindow : Window
     private readonly TextBox _text = new() { FontSize = 19, BorderThickness = new Thickness(0), Background = Brushes.Transparent, Padding = new Thickness(20, 14), PlaceholderText = "名稱、位址、群組或備註", MaxLength = 100 };
     private readonly ListBox _list = new() { Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(6), MaxHeight = 356 };
     private readonly TextBlock _nothing = Look.Text("", Look.Quiet);
+    // At the foot: the keys, or in their place, with the same height, that a prompt waits under this window.
+    private readonly Control _keys = Look.Row(22, Look.Text("Enter 切換或連線", Look.Quiet, 12), Look.Text("↑ ↓ 選擇", Look.Quiet, 12), Look.Text("Esc 關閉", Look.Quiet, 12));
+    private readonly Control _waits = Look.Row(22, Look.Text("Windows 有一個提示在等你回答，按 Esc 關閉搜尋", Look.Quiet, 12));
 
     public SearchWindow(MainWindow main)
     {
@@ -25,7 +28,8 @@ internal sealed class SearchWindow : Window
         _nothing.Margin = new Thickness(20, 14);
         _list.ItemTemplate = new FuncDataTemplate<Host>((host, _) => host is null ? null : Show(host));
         ScrollViewer.SetHorizontalScrollBarVisibility(_list, Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled);
-        var foot = new Border { BorderBrush = Look.Line, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(20, 9), Child = Look.Row(22, Look.Text("Enter 切換或連線", Look.Quiet, 12), Look.Text("↑ ↓ 選擇", Look.Quiet, 12), Look.Text("Esc 關閉", Look.Quiet, 12)) };
+        var foot = new Border { BorderBrush = Look.Line, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(20, 9), Child = new Panel { Children = { _keys, _waits } } };
+        _waits.IsVisible = false;
         var head = new Border { BorderBrush = Look.Line, BorderThickness = new Thickness(0, 0, 0, 1), Child = _text };
         Content = new Border { Background = Look.Card, BorderBrush = Look.Focus, BorderThickness = new Thickness(1), Child = new StackPanel { Children = { head, _list, _nothing, foot } } };
 
@@ -59,6 +63,13 @@ internal sealed class SearchWindow : Window
         base.Hide();
     }
 
+    /// <summary>Whether the foot says that a prompt of Windows waits, because this window still covers a part of it.</summary>
+    public bool SaysPrompt
+    {
+        get => _waits.IsVisible;
+        set => (_waits.IsVisible, _keys.IsVisible) = (value, !value);
+    }
+
     /// <summary>For the self-test.</summary>
     public string Typed => _text.Text ?? "";
 
@@ -72,6 +83,7 @@ internal sealed class SearchWindow : Window
         _text.Text = start;
         _text.CaretIndex = start.Length;
         Find();
+        SaysPrompt = false;
         Position = corner;
         // A window keeps the owner that it was shown with.
         if (IsVisible && Owner != front) Hide();

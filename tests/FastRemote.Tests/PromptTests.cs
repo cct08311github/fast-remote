@@ -30,6 +30,28 @@ public sealed class PromptTests
     }
 
     [Fact]
+    public void APromptThatTheSearchMovedOffHasToStandAgain()
+    {
+        const nint search = 99;
+        var clicks = new PromptClicks();
+        SeenPrompt under = new(Prompt, 200, 200, 620, 420, [search]), free = new(Prompt, 200, 200, 620, 420, []);
+        nint Press(SeenPrompt prompt, bool down, nint pointer, long now)
+        {
+            clicks.Saw([prompt], now);
+            clicks.Buttons(down, down, down, down, pointer, now);
+            return clicks.TakeClick(now);
+        }
+        foreach (var now in new long[] { 0, 500, 1000 }) Press(under, false, search, now);
+        // The search is gone from over it, and the press is there before another look.
+        Assert.Equal(0, Press(free, true, Prompt, 1030));
+        Press(free, false, Prompt, 1060);
+        Assert.Equal(0, Press(free, true, Prompt, 1200));
+        Press(free, false, Prompt, 1600);
+        Press(free, false, Prompt, 1800);
+        Assert.Equal(Prompt, Press(free, true, Prompt, 1830));
+    }
+
+    [Fact]
     public void APromptThatWasThereBeforeIsClickedAtOnce()
     {
         var clicks = Seeing(Prompt);
