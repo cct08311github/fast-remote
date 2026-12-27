@@ -58,7 +58,9 @@ jobs:
       - name: Connect, and see what happens when things go wrong
         shell: pwsh
         run: artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote/FastRemote.exe artifacts/results
+      # Also when the check before it failed: it needs nothing of it.
       - name: End the program by force, and see what its log says
+        if: ${{ !cancelled() && steps.loopback.outcome == 'success' }}
         shell: pwsh
         run: ./tools/check-log.ps1 artifacts/FastRemote/FastRemote.exe
       - name: Pack the trial
