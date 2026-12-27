@@ -69,7 +69,7 @@ internal sealed partial class MainWindow
                 _home = home;
                 // First the plain window, so that its own place is the one that is kept.
                 WindowState = WindowState.Normal;
-                _place = (new ScreenArea(Position.X, Position.Y, (int)(ClientSize.Width * RenderScaling), (int)(ClientSize.Height * RenderScaling)), ClientSize);
+                _place = (new ScreenArea(Position.X, Position.Y, (int)(ClientSize.Width * DesktopScaling), (int)(ClientSize.Height * DesktopScaling)), ClientSize);
                 (WindowDecorations, CanResize) = (WindowDecorations.None, false);
                 Cover();
             }
@@ -79,18 +79,19 @@ internal sealed partial class MainWindow
         finally { _changing = false; }
     }
 
+    // DesktopScaling and not RenderScaling: it is the measure of the places that Windows and macOS name for monitors.
     /// <summary>A place in the middle of the monitor that the window was on, this far down.</summary>
     public PixelPoint OverHome(double width, int down) =>
-        new(_home.Left + Math.Max(0, (int)(_home.Width - width * RenderScaling) / 2), _home.Top + (int)(down * RenderScaling));
+        new(_home.Left + Math.Max(0, (int)(_home.Width - width * DesktopScaling) / 2), _home.Top + (int)(down * DesktopScaling));
 
     private void Cover()
     {
         var span = Spread(_home);
         if (FullScreen != FullScreenMode.AllMonitors || span.Refusal != SpanRefusal.None) return;
         Position = new PixelPoint(span.Area.Left, span.Area.Top);
-        (Width, Height) = (span.Area.Width / RenderScaling, span.Area.Height / RenderScaling);
+        (Width, Height) = (span.Area.Width / DesktopScaling, span.Area.Height / DesktopScaling);
         DockPanel.SetDock(_bar, span.IsBarAtBottom ? Dock.Bottom : Dock.Top);
-        (_bar.Width, _bar.HorizontalAlignment, _bar.Margin) = (span.Bar.Width / RenderScaling, HorizontalAlignment.Left, new Thickness(span.Bar.Left / RenderScaling, 0, 0, 0));
+        (_bar.Width, _bar.HorizontalAlignment, _bar.Margin) = (span.Bar.Width / DesktopScaling, HorizontalAlignment.Left, new Thickness(span.Bar.Left / DesktopScaling, 0, 0, 0));
     }
 
     /// <summary>Back from all monitors into a window of its own size, at a place that can be reached.</summary>
