@@ -17,5 +17,7 @@
     <Compile Include="../../src/FastRemote.Rdp/CommandLine.cs" />
     <!-- The order of record and profile and the decision on a token, with a stand-in for Windows. -->
     <Compile Include="../../src/FastRemote.Rdp/AppContainer.cs" />
+    <!-- What the Windows checks decide about containers from what they read, without Windows. -->
+    <Compile Include="../FastRemote.WindowsCheck/ContainerVerdict.cs" />
   </ItemGroup>
 </Project>

@@ -1156,6 +1156,16 @@ internal static partial class LiveTest
                     await Until(40, () => (prompt = Native.PromptOf(process)) != 0 || tab.State != TabState.Connecting, "", required: false);
                     Console.WriteLine($"fact {about}: with its certificate written down the control {(prompt != 0 ? $"STILL warns, \"{Native.TextOf(prompt)}\"" : "shows no warning of its own")}, the connection is {tab.State}, \"{tab.CardText.ReplaceLineEndings(" | ")}\"");
                     Require(tab.Detail is not ("停止運作" or "行為異常"), $"After the {about} the connection did not end well.");
+                    // At low the connection is in a container, and the control reads the record that was written for it.
+                    if (level == "low")
+                    {
+                        // A connection that did not get there at all shows no warning either.
+                        var isPast = tab.State == TabState.Connected || tab.State == TabState.Ended && !tab.NothingSent;
+                        Require(prompt == 0, "the control does not read the certificate record in the container");
+                        Require(prompt != 0 || isPast, $"After the {about} no sign-in was tried, so the missing warning says nothing.");
+                        // The check looks whether this process was in a container.
+                        if (prompt == 0 && isPast) Console.WriteLine($"record-read {process}");
+                    }
                     // At low Windows lets nobody sign in to this computer.
                     if (prompt == 0 && level == "medium") Require(tab.State == TabState.Connected, $"After the {about} there is no sign-in.");
                 }
@@ -1285,6 +1295,9 @@ internal static partial class LiveTest
                 + $"main window {(Native.IsWindowEnabled(frame) != 0 ? "enabled" : "disabled")}, in front {Native.ClassOf(Native.GetForegroundWindow())} of {Native.ProcessNumber(Native.GetForegroundWindow())} (connection {tab.ProcessId}, main {Environment.ProcessId}), "
                 + $"parts: {string.Join(", ", Native.Inside(prompt).Select(w => $"{Native.ClassOf(w)} \"{Native.ReadText(w)}\""))}");
             Require(isOwn && Native.IsWindowEnabled(frame) != 0, $"The {about} does not belong to its connection process alone.");
+            // Nothing is written down for this one, so the control in its container has to warn. The check looks whether it was
+            // in a container.
+            if (!accepts && level == "low") Console.WriteLine($"record-missing {tab.ProcessId}");
             await Stage($"certificate-{level}");
             // Once, with the rights that the person's connections have.
             var tookFirst = Keyboard.TakenBack > takenBack;

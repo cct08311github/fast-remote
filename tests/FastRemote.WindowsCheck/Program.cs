@@ -228,7 +228,10 @@ Check("A server that answers TLS with something else gets neither the user name 
             Name: "u" + Guid.NewGuid().ToString("N")[..7], Secret: "Made-up-" + Guid.NewGuid().ToString("N"))).ToArray();
     try
     {
-        wrong.AddRange(SilentHosts.Run(program, results, [.. fakes.Select(f => new SilentHosts.Target("127.0.0.1", f.Server.Port, "", f.Name, f.Secret))], Fact, out _, mayAsk: true));
+        // Without --signs-in these are in containers.
+        using var containment = new Containment(Fact);
+        wrong.AddRange(SilentHosts.Run(program, results, [.. fakes.Select(f => new SilentHosts.Target("127.0.0.1", f.Server.Port, "", f.Name, f.Secret))], Fact, out _, mayAsk: true, containment: containment));
+        wrong.AddRange(containment.Problems);
         ran.Add("silent hosts");
         foreach (var (what, server, name, secret) in fakes)
         {
@@ -334,6 +337,14 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
     Require(resized, "The new size did not reach the remote desktop.");
 });
 
+Check(ContainerScene.Changed, () => ContainerScene.ChangedRecord(program, Fact));
+
+Check("The containers of the connections, from outside", () =>
+{
+    var wrong = ContainerScene.Run(program, results, Fact, ran.Add);
+    Require(wrong.Count == 0, string.Join(". ", wrong) + ".");
+});
+
 // The whole program in parts, each a start of its own with its own time limit and its own result. The first keeps the
 // folder "app", which the workflow takes its pictures from.
 // Which parts there are and what they are called is what the program itself reads.
@@ -362,9 +373,15 @@ void WholeProgram(string part, string at)
     IDisposable? other = null;
     var mark = DateTime.Now;
     var (wrongSignIns, isDone) = (false, false);
+    using var containment = new Containment(Fact);
+    // The connection processes of the two certificate scenes at low, see LiveTest.
+    var (read, missing) = (0, 0);
     while (app.StandardOutput.ReadLine() is { } line)
     {
         Console.WriteLine($"    {clock.ElapsedMilliseconds,6} ms: {line}");
+        containment.Line(line);
+        if (line.Split(' ') is ["record-read", var withIt]) read = int.Parse(withIt);
+        if (line.Split(' ') is ["record-missing", var without]) missing = int.Parse(without);
         if (line.StartsWith("fact ", StringComparison.Ordinal)) Fact(line[5..]);
         // The names of the program, such as SignIns, not those of its argument.
         if (line.StartsWith("done ", StringComparison.Ordinal)) isDone = line[5..].Equals(part.Replace("-", ""), StringComparison.OrdinalIgnoreCase);
@@ -410,7 +427,22 @@ void WholeProgram(string part, string at)
     Require(!wrongSignIns, "A typed password was not sent exactly once.");
     Require(far.IsEmpty, "The program connected to somewhere else.");
     Require(left.Count == 0, $"A process stayed behind: {string.Join("; ", left)}.");
+    Require(containment.Problems.Length == 0, string.Join(". ", containment.Problems) + ".");
+    if (part != "sign-ins") return;
+    // The control warns without a record and does not with one, both times in a container.
+    Require(containment.Of(read) is not null, "The connection with the written certificate was not seen in a container without a warning.");
+    Require(containment.Of(missing) is not null, "The connection without a written certificate was not seen in a container with a warning.");
+    ran.Add("the control reads the certificate record in the container");
 }
+
+// Of every container of all the starts of the program above.
+Check("the time a container costs", () =>
+{
+    int[] times = [.. Containment.Times];
+    Require(times.Length > 0, "No container was made.");
+    Fact($"containers made: {times.Length}, median {ContainerVerdict.Median(times)} ms, longest {times.Max()} ms");
+    Require(ContainerVerdict.IsInTime(times), "Making a container takes longer than a median of 200 ms or a longest of 1000 ms.");
+});
 
 // Last, so that nothing that it does reaches another check.
 Check("What a label on a connection process would do is told", () =>

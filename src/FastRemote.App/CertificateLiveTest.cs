@@ -95,6 +95,60 @@ internal static class CertificateLiveTest
         }
     }
 
+    /// <summary>
+    /// For the check of containers in the Windows checks, which looks from outside: connections as the person gets them,
+    /// each up against the server here, which never answers the sign-in. Each line of the input is "open N" or "close".
+    /// A connection is up once something reaches the server inside TLS: the control has then taken the certificate that
+    /// is written down for it.
+    /// </summary>
+    public static async Task Containers(MainWindow window)
+    {
+        using var server = new Server("http://127.0.0.2:9/issuer.cer");
+        List<RdpTab> tabs = [];
+        var number = 0;
+        while (await Task.Run(Console.ReadLine) is { Length: > 0 } line)
+        {
+            if (line.Split(' ') is ["open", var count])
+                for (var i = 0; i < int.Parse(count); i++)
+                {
+                    // An account of its own, so that no connection waits for another to have proven its password.
+                    var id = Guid.NewGuid();
+                    var account = new Account { Id = id, Name = $"測試 容器 {number}", User = "made-up", Domain = "TEST", Secret = Secrets.Protect("Made-up-" + Guid.NewGuid().ToString("N"), id.ToString()) };
+                    var host = new Host { Id = Guid.NewGuid(), Name = $"容器 {number++}", Address = "127.0.0.2", Port = server.Port, Account = id };
+                    window.Book.Change(b => b with { Accounts = [.. b.Accounts, account], Hosts = [.. b.Hosts, host] });
+                    window.Book.Change(b => b with { Hosts = [.. b.Hosts.Select(h => h.Id == host.Id ? h with { Allowed = b.AllowanceFor(h) } : h)] });
+                    var before = server.Inside;
+                    window.Open(window.Book.Now.Hosts.Single(h => h.Id == host.Id));
+                    var tab = (RdpTab)window.Current!;
+                    tabs.Add(tab);
+                    bool IsAsked() => tab.CardText.StartsWith("第一次連到這台主機", StringComparison.Ordinal);
+                    await Until(() => tab.ProcessId != 0 || IsAsked() || tab.State == TabState.Ended);
+                    if (IsAsked())
+                    {
+                        // A yes in the first moment does not count.
+                        await Task.Delay(1500);
+                        tab.Content.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "連線並記住").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    await Until(() => tab.ProcessId != 0 && server.Inside > before || tab.State == TabState.Ended);
+                    if (tab.State == TabState.Ended || server.Inside <= before)
+                        throw new InvalidOperationException($"No sign-in of connection {number} reached the server: {tab.State}, \"{tab.CardText.ReplaceLineEndings(" | ")}\".");
+                    Console.WriteLine($"up {tab.ProcessId}");
+                }
+            else if (line == "close")
+            {
+                foreach (var tab in tabs) window.Close(tab);
+                tabs.Clear();
+                Console.WriteLine("closed");
+            }
+        }
+
+        static async Task Until(Func<bool> done)
+        {
+            // What has not happened by then is told by the caller.
+            for (var time = Stopwatch.StartNew(); !done() && time.Elapsed.TotalSeconds < 30;) await Task.Delay(50);
+        }
+    }
+
     /// <summary>Answers the X.224 request, when one comes before TLS, does TLS, and then only reads.</summary>
     private sealed class Server : IDisposable
     {

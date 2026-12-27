@@ -6,7 +6,7 @@ namespace FastRemote.WindowsCheck;
 /// </summary>
 internal static class Necessary
 {
-    public static IReadOnlyList<string> Steps { get; } = [.. Checks(), "silent hosts", .. Connections(), .. SignIns(), .. Frames()];
+    public static IReadOnlyList<string> Steps { get; } = [.. Checks(), "silent hosts", .. Containers(), .. Connections(), .. SignIns(), .. Frames()];
 
     private const string AllMonitors = "frames: all monitors";
 
@@ -42,6 +42,17 @@ internal static class Necessary
         "The whole program: certificate warnings and cards, and a host without an account",
         "The whole program: full screen, windows of their own and the check of certificates",
         "What a label on a connection process would do is told",
+    ];
+
+    private static string[] Containers() =>
+    [
+        ContainerScene.EachOwn,
+        ContainerScene.NothingStays,
+        ContainerScene.LeftCleaned,
+        "the control reads the certificate record in the container",
+        ContainerScene.Changed,
+        ContainerScene.Refused,
+        "the time a container costs",
     ];
 
     private static IEnumerable<string> Connections() => new[]

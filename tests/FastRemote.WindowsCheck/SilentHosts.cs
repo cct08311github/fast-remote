@@ -27,8 +27,9 @@ internal static class SilentHosts
     /// close, which is a no.
     /// Without this, no window may be visible at all.
     /// </param>
+    /// <param name="containment">Looks at each connection process in a container as soon as the program names it.</param>
     /// <returns>What is wrong, or nothing. <paramref name="appeared"/> says that a window for a password came up.</returns>
-    public static List<string> Run(string program, string results, Target[] targets, Action<string> fact, out bool appeared, bool mayAsk = false, bool signsIn = false)
+    public static List<string> Run(string program, string results, Target[] targets, Action<string> fact, out bool appeared, bool mayAsk = false, bool signsIn = false, Containment? containment = null)
     {
         // So that the Chinese texts are readable in the log.
         Console.OutputEncoding = Encoding.UTF8;
@@ -41,7 +42,14 @@ internal static class SilentHosts
         var clock = Stopwatch.StartNew();
         // Each with the time at which it came: the loop below can be late.
         var lines = new ConcurrentQueue<(long At, string Text)>();
-        new Thread(() => { while (app.StandardOutput.ReadLine() is { } line) lines.Enqueue((clock.ElapsedMilliseconds, line)); }) { IsBackground = true }.Start();
+        new Thread(() =>
+        {
+            while (app.StandardOutput.ReadLine() is { } line)
+            {
+                lines.Enqueue((clock.ElapsedMilliseconds, line));
+                containment?.Line(line);
+            }
+        }) { IsBackground = true }.Start();
         var brokers = MainWindow.ShownBy("CredentialUIBroker");
         var processes = new int[targets.Length];
         var ends = new string?[targets.Length];

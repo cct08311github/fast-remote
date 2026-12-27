@@ -9,6 +9,7 @@ namespace FastRemote.App;
 /// The part of the self-test for hosts that never answer: each gets a tab of its own, all at the same time, through the
 /// same path as a host of the person. The program that started this watches the windows and the processes from outside.
 /// Each line of its input is one made-up host, "address|port|domain|user|password", and an empty line ends them.
+/// With --containers it is the part for the containers of the connections instead, see CertificateLiveTest.Containers.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class SilentHostTest
@@ -23,6 +24,13 @@ internal static class SilentHostTest
             RdpProcess.SignsInHere = Environment.GetCommandLineArgs().Contains("--signs-in");
             // So that the connection processes name a function that they could not load, and it is passed on here.
             RdpProcess.ForTests = true;
+            // Those connections are to hosts that answer, with the check of the certificate, in containers.
+            if (Environment.GetCommandLineArgs().Contains("--containers"))
+            {
+                await CertificateLiveTest.Containers(window);
+                desktop.Shutdown(0);
+                return;
+            }
             // Silent hosts are for the time limit of a connection, which the check of the certificate would not let start.
             RdpTab.SkipsCertificateForTests = true;
             // What happened to the keyboard, also whether the program counted a click on a dialog. Without names of hosts.
@@ -71,6 +79,7 @@ internal static class SilentHostTest
                         told[i] = true;
                         Console.WriteLine($"card {i} {tabs[i].CardText.ReplaceLineEndings(" | ")}");
                         Console.WriteLine($"ended {i} {tabs[i].Detail}");
+                        Console.WriteLine($"listed {i} {(window.Book.Now.Hosts.Any(h => h.Id == tabs[i].Host.Id) ? "yes" : "no")}");
                     }
                 WriteTrace();
                 await Task.Delay(100);
