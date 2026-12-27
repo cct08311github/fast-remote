@@ -24,12 +24,13 @@ internal sealed class Session : IDisposable
     private readonly SessionCommand _open;
 
     /// <param name="signsIn">It signs in to this computer, which a process of low integrity cannot.</param>
+    /// <param name="container">The AppContainer to start it in, which belongs to the process from then on.</param>
     /// <param name="beforeOpen">Done to the process once it is started and before it gets its first command.</param>
-    public Session(string program, string name, nint parent = 0, int x = 0, int y = 0, int width = 800, int height = 600, bool signsIn = false, Action<ConnectionProcess>? beforeOpen = null)
+    public Session(string program, string name, nint parent = 0, int x = 0, int y = 0, int width = 800, int height = 600, bool signsIn = false, Action<ConnectionProcess>? beforeOpen = null, AppContainer? container = null)
     {
         _name = name;
         _open = new SessionCommand("open") { Parent = parent, X = x, Y = y, Width = width, Height = height };
-        Child = ConnectionProcess.Start(program, ["--rdp-session", "--for-tests"], errors: true, signsIn ? ConnectionLevel.Medium : ConnectionLevel.Low);
+        Child = ConnectionProcess.Start(program, ["--rdp-session", "--for-tests"], errors: true, signsIn ? ConnectionLevel.Medium : ConnectionLevel.Low, container);
         Process = Process.GetProcessById(Child.Id);
         new Thread(() =>
         {

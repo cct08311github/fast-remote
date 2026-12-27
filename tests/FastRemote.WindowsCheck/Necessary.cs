@@ -28,6 +28,9 @@ internal static class Necessary
         "A connection process runs at low integrity, without administrator rights",
         "A connection process is refused the list, the key, the program's memory and the person's folders",
         "What a connection process can open of another is told",
+        "In a container, a connection process gets no handle of this program but its pipes",
+        "In a container, a connection process cannot start a process",
+        "In a container, a connection process is refused the list, the key, the program's memory and the person's folders",
         "A low process does not see the keys of the main window",
         "A low process gets no hook into a program of ordinary rights",
         "A disk without labels is told apart and nothing is lost",
@@ -52,7 +55,7 @@ internal static class Necessary
         "the control reads the certificate record in the container",
         ContainerScene.Changed,
         ContainerScene.Refused,
-        "the time a container costs",
+        "the time to make a container, as the program reports it",
     ];
 
     private static IEnumerable<string> Connections() => new[]

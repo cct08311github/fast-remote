@@ -13,7 +13,8 @@ using FastRemote.Rdp;
 namespace FastRemote.App;
 
 /// <summary>
-/// Drives the main window for the check that signs in at low integrity, as the person gets it, against a server that does
+/// Drives the main window for the check that signs in at low integrity, with the switches of the self-tests off, against a
+/// server that does
 /// not share the accounts of this computer: tests/FastRemote.WindowsCheck, LowSignIn.cs. The list is made up, and
 /// RdpProcess.SignsInHere and ForTests stay as they are, false. It writes "stage ..." when the program that started it has
 /// to look or to use the mouse or the keyboard, and goes on at its answer. What it sees itself it writes as
@@ -101,12 +102,12 @@ internal static class LowSignInTest
         await Stage($"click {place.X} {place.Y}");
 
         // What each connection reports, every kind with the time of the line, so that a stop shows where it stopped.
-        List<(string Kind, long At)> Hear(RdpTab tab, string name)
+        List<(string Kind, long At, long Told)> Hear(RdpTab tab, string name)
         {
-            var heard = new List<(string Kind, long At)>();
+            var heard = new List<(string Kind, long At, long Told)>();
             tab.Reported = report =>
             {
-                heard.Add((report.Kind, Environment.TickCount64));
+                heard.Add((report.Kind, Environment.TickCount64, report.At));
                 Console.WriteLine($"fact report of {name}: {report.Kind} {report.Code}/{report.Extended} {report.Text}".ReplaceLineEndings(" "));
             };
             return heard;
@@ -317,7 +318,7 @@ internal static class LowSignInTest
         // A server that is no Windows may never report the sign-in itself, and freerdp-shadow has not been seen to: the
         // experiment took "connected" with the server's own events instead. Here the tab, which stays as the product has
         // it, is handed that report only when the server has activated a new client since the sign-in began.
-        async Task SignedIn(RdpTab tab, List<(string Kind, long At)> heard)
+        async Task SignedIn(RdpTab tab, List<(string Kind, long At, long Told)> heard)
         {
             await Until(90, () => tab.State != TabState.Connecting || Has(heard, "connected"));
             if (!Has(heard, "connected") || await Until(10, () => tab.State != TabState.Connecting)) return;
@@ -326,7 +327,7 @@ internal static class LowSignInTest
             typeof(RdpTab).GetMethod("Happened", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(tab, [new SessionEvent("signed in")]);
         }
 
-        static bool Has(List<(string Kind, long At)> heard, string kind) => heard.Exists(r => r.Kind == kind);
+        static bool Has(List<(string Kind, long At, long Told)> heard, string kind) => heard.Exists(r => r.Kind == kind);
 
         // The card can be seen now: its text stays in CardText after it is hidden.
         static bool IsCertificateCard(RdpTab tab) =>
@@ -360,22 +361,35 @@ internal static class LowSignInTest
         // With the certificate written down, neither the program nor the control asks or warns.
         // With the certificate written down, the control still looks at it over a connection of its own: it reports a dialog
         // and closes it by itself within milliseconds, then connects anew. These checks click nothing in that time, and a
-        // real warning stays until a person answers it. So a warning is a dialog that is not closed within a second.
-        void NoWarning(RdpTab tab, List<(string Kind, long At)> heard, string which)
+        // real warning stays until a person answers it. So a warning is a dialog that is not closed within 250 ms. The time
+        // is the longer of two: by the clock of the main program, and as the connection process tells it, which is not
+        // trusted to make it shorter. The program that started this also looks at the windows themselves.
+        void NoWarning(RdpTab tab, List<(string Kind, long At, long Told)> heard, string which)
         {
             var isKept = window.Book.Now.CertificateAt(address, port) is { Length: > 0 };
             var (dialogs, longest, isWarned) = (0, 0L, false);
-            for (var i = 0; i < heard.Count; i++)
+            // Those that are open. Each "closed" ends one of them, the oldest.
+            var open = new Queue<(long At, long Told)>();
+            foreach (var (kind, at, told) in heard)
             {
-                if (heard[i].Kind != "dialog shown") continue;
-                var closed = heard.FindIndex(i + 1, r => r.Kind == "dialog closed");
-                var open = (closed < 0 ? Environment.TickCount64 : heard[closed].At) - heard[i].At;
-                (dialogs, longest, isWarned) = (dialogs + 1, Math.Max(longest, open), isWarned || closed < 0 || open >= 1000);
+                if (kind == "dialog shown")
+                {
+                    dialogs++;
+                    open.Enqueue((at, told));
+                }
+                else if (kind == "dialog closed" && open.TryDequeue(out var shown)) Took(Math.Max(at - shown.At, told - shown.Told));
+            }
+            foreach (var shown in open)
+            {
+                Took(Environment.TickCount64 - shown.At);
+                isWarned = true;
             }
             var isCard = IsCertificateCard(tab);
             Result("certificate", isKept && !isCard && !isWarned,
                 $"{which}: {(isCard ? "a card about the certificate" : "no card")}, {(isWarned ? "A WARNING of the control" : "no warning of the control")} "
                 + $"({dialogs} dialog(s), the longest {longest} ms), the certificate {(isKept ? "is" : "is NOT")} in the list");
+
+            void Took(long milliseconds) => (longest, isWarned) = (Math.Max(longest, milliseconds), isWarned || milliseconds >= 250);
         }
 
         // The question about a saved password: it is there, nothing has happened without it, and a real click says yes.

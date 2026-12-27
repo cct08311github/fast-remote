@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using FastRemote.Core;
 using FastRemote.Rdp;
 
 namespace FastRemote.WindowsCheck;
@@ -11,7 +12,10 @@ namespace FastRemote.WindowsCheck;
 /// </summary>
 internal static unsafe partial class Isolation
 {
-    public static void Handles(string program, Action<string> fact)
+    /// <summary>A container as the product makes one for a connection, or none without <paramref name="containers"/>.</summary>
+    internal static AppContainer? Container(Containers? containers) => containers is null ? null : AppContainer.Create(containers, Containers.NewName());
+
+    public static void Handles(string program, Action<string> fact, Containers? containers = null)
     {
         // A handle that every process gets that is started with all inheritable ones.
         var security = new SecurityAttributes { Length = (uint)sizeof(SecurityAttributes), Inherit = 1 };
@@ -29,7 +33,7 @@ internal static unsafe partial class Isolation
                     plain.WaitForExit();
                 }
             }
-            using var session = new Session(program, "handles");
+            using var session = new Session(program, "handles", container: Container(containers));
             session.Ready();
             var arrived = Arrived(session.Process.Handle);
             fact($"handles of this program in a connection process: {arrived.Count}, the marker {(arrived.Contains(marker) ? "AMONG THEM" : "not among them")}");
@@ -106,10 +110,10 @@ internal static unsafe partial class Isolation
 
     internal static bool OnlyEveryonesPrivilege(string[] privileges) => privileges.All(p => p == "SeChangeNotifyPrivilege");
 
-    public static void NoChildren(string program, Action<string> fact)
+    public static void NoChildren(string program, Action<string> fact, Containers? containers = null)
     {
         const int childProcessPolicy = 13, extendedLimits = 9;
-        using var session = new Session(program, "children");
+        using var session = new Session(program, "children", container: Container(containers));
         session.Ready();
         uint policy = 0, own = 0;
         Require(GetProcessMitigationPolicy(session.Process.Handle, childProcessPolicy, &policy, sizeof(uint)) != 0

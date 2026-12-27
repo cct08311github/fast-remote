@@ -42,6 +42,13 @@ foreach ($store in 'Cert:\LocalMachine\Root', 'Cert:\CurrentUser\Root') {
 $address = '127.0.0.1'
 if ($version -eq 2) { $address = ((wsl -d target -u root -- hostname -I) -split '\s+')[0] }
 Add-Content "$env:windir\System32\drivers\etc\hosts" "`n127.0.0.1 target.test"
+# A second name at the address of WSL 2, which is not one of this computer: the product's own containers reach it without
+# a loopback exemption. WSL 1 has no such address, and the two values are then empty.
+$directHost, $directPort = '', ''
+if ($version -eq 2) {
+    Add-Content "$env:windir\System32\drivers\etc\hosts" "$address direct.test"
+    $directHost, $directPort = 'direct.test', '3390'
+}
 Start-Process wsl.exe -ArgumentList '-d', 'target', '-u', 'root', '--', 'bash', '/root/serve.sh' -WindowStyle Hidden
 $listening = $false
 foreach ($i in 1..30) {
@@ -50,13 +57,15 @@ foreach ($i in 1..30) {
     try { $probe.Connect($address, 3390); $listening = $true } catch { } finally { $probe.Dispose() }
     if ($listening) { break }
 }
-if (-not $listening) { Get-Content "$dir\server.log" | Where-Object { $_ -notmatch '^\s+[/+-]' } | Select-Object -Last 20; throw "no server on ${address}:3390" }
+if (-not $listening) { Get-Content "$dir\server.log" | Where-Object { $_ -notmatch '^\s+[/+-]|[0-9a-f]{32}|([0-9a-f]{2}[ :]){8}' } | Select-Object -Last 20; throw "no server on ${address}:3390" }
 "the server listens on ${address}:3390"
 
 "FASTREMOTE_TEST_USER=fr-target" >> $env:GITHUB_ENV
 "FASTREMOTE_TEST_PASSWORD=$password" >> $env:GITHUB_ENV
 "FASTREMOTE_TEST_HOST=target.test" >> $env:GITHUB_ENV
 "FASTREMOTE_NLA_SERVER=${address}:3390" >> $env:GITHUB_ENV
+"FASTREMOTE_NLA_DIRECT_HOST=$directHost" >> $env:GITHUB_ENV
+"FASTREMOTE_NLA_DIRECT_PORT=$directPort" >> $env:GITHUB_ENV
 "FASTREMOTE_NLA_EVENTS=$dir\events.txt" >> $env:GITHUB_ENV
 "FASTREMOTE_NLA_LOG=$dir\server.log" >> $env:GITHUB_ENV
 "FASTREMOTE_NLA_CERTIFICATE=$dir\target.cer" >> $env:GITHUB_ENV

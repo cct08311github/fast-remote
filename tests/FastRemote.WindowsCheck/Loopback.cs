@@ -55,6 +55,9 @@ internal sealed unsafe partial class Loopback : IDisposable
         if (left > 0) throw new InvalidOperationException($"{left} loopback exemptions of the test containers are still there.");
     }
 
+    /// <summary>Whether Windows lists an exemption for this SID, whoever added it.</summary>
+    public static bool IsExempt(string sid) => Run("-s").Contains(sid, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>The SID that Windows derives from the name of a container, as text.</summary>
     public static string SidOf(string name)
     {

@@ -258,6 +258,9 @@ internal sealed partial class RdpTab : Tab
         Set(TabState.Ended, ConnectLimit.Title);
     }
 
+    /// <summary>For the self-test: how the attempt ended, as the trial says it.</summary>
+    public string? TrialEnd => _trial?.End;
+
     /// <summary>For the self-test: sees each report before the tab acts on it.</summary>
     public Action<SessionEvent>? Reported { get; set; }
 
@@ -297,7 +300,10 @@ internal sealed partial class RdpTab : Tab
                 IsAsking = false;
                 Set(State, State == TabState.Connected ? "已連線" : "連線中");
                 break;
-            case "prompt shown" or "prompt answered" or "prompt closed" or "prompt keys" or "ime window" or "fronted" or "bar window": TestPrompt = report; break;
+            // Only a connection of a self-test sends these; from another one they are not kept.
+            case "prompt shown" or "prompt answered" or "prompt closed" or "prompt keys" or "ime window" or "fronted" or "bar window":
+                if (RdpProcess.ForTests) TestPrompt = report;
+                break;
             case "focus":
                 if (OperatingSystem.IsWindows() && _process is { } asked) Keyboard.FocusReported(asked, report.Code != 0, report.Text);
                 break;

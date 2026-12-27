@@ -98,8 +98,9 @@ internal static class CertificateLiveTest
     /// <summary>
     /// For the check of containers in the Windows checks, which looks from outside: connections as the person gets them,
     /// each up against the server here, which never answers the sign-in. Each line of the input is "open N" or "close".
-    /// A connection is up once something reaches the server inside TLS: the control has then taken the certificate that
-    /// is written down for it.
+    /// A connection is up once something reaches the server inside TLS. That shows only that the connection process passed
+    /// its own check of the record and connected. It does not show that the control has accepted the certificate: the
+    /// control sends NTLM before it evaluates it.
     /// </summary>
     public static async Task Containers(MainWindow window)
     {

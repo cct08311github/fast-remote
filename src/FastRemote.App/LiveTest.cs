@@ -1135,6 +1135,9 @@ internal static partial class LiveTest
             var tab = OpenOdd($"憑證卡 {level} {accepts}");
             var connected = false;
             tab.Changed += () => connected |= tab.State == TabState.Connected;
+            // Heard from the start: nothing is connected before the answer.
+            List<SessionEvent> heard = [];
+            tab.Reported = heard.Add;
             await Until(20, () => IsCard(tab), "", required: false);
             var isAsked = IsCard(tab) && tab.ProcessId == 0 && tab.NothingSent;
             Require(isAsked, $"No {about} before a connection process: the connection is {tab.State}, \"{tab.CardText.ReplaceLineEndings(" | ")}\".");
@@ -1166,8 +1169,13 @@ internal static partial class LiveTest
                         var isPast = tab.State == TabState.Connected || tab.State == TabState.Ended && !tab.NothingSent;
                         Require(prompt == 0, "the control does not read the certificate record in the container");
                         Require(prompt != 0 || isPast, $"After the {about} no sign-in was tried, so the missing warning says nothing.");
+                        // The control got as far as the server and ended there by itself, and the connection process did not
+                        // stop before it because of the record.
+                        var isRead = heard.Exists(r => r.Kind == "connecting") && heard.Exists(r => r is { Kind: "disconnected", Code: 2308, Extended: 7 })
+                            && !heard.Exists(r => r.Kind == "certificate differs") && tab.TrialEnd != "憑證紀錄不符";
+                        Require(isRead, $"After the {about} the control did not end by itself after it had connected: {string.Join(", ", heard.Select(r => $"{r.Kind} {r.Code}/{r.Extended}"))}.");
                         // The check looks whether this process was in a container.
-                        if (prompt == 0 && isPast) Console.WriteLine($"record-read {process}");
+                        if (prompt == 0 && isRead) Console.WriteLine($"record-read {process}");
                     }
                     // At low Windows lets nobody sign in to this computer.
                     if (prompt == 0 && level == "medium") Require(tab.State == TabState.Connected, $"After the {about} there is no sign-in.");

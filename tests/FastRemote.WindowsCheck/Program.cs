@@ -115,6 +115,16 @@ Check("A connection process is refused the list, the key, the program's memory a
 
 Check("What a connection process can open of another is told", () => Probe.Siblings(program, Fact));
 
+// The same in a container as the program starts each connection: under a new name of the product, made and removed as the
+// product does it. The keys, hooks and other attacks that are not measured are left out.
+var containers = new Containers(Path.Combine(results, "check-containers"));
+
+Check("In a container, a connection process gets no handle of this program but its pipes", () => Isolation.Handles(program, Fact, containers));
+
+Check("In a container, a connection process cannot start a process", () => Isolation.NoChildren(program, Fact, containers));
+
+Check("In a container, a connection process is refused the list, the key, the program's memory and the person's folders", () => Probe.Check(program, results, Fact, containers));
+
 Check("A low process does not see the keys of the main window", () => KeysCheck.Run(Fact));
 
 Check("A low process gets no hook into a program of ordinary rights", () => KeysCheck.Reach(Fact));
@@ -484,7 +494,8 @@ void Stacks(string id, int main, long left)
 }
 
 // Of every container of all the starts of the program above.
-Check("the time a container costs", () =>
+// Only the making of the container, timed by the program itself. It is not the time from the click to "ready".
+Check("the time to make a container, as the program reports it", () =>
 {
     int[] times = [.. Containment.Times];
     Require(times.Length > 0, "No container was made.");

@@ -20,7 +20,7 @@ kill $! || true
 certificate=$(find /root -name shadow.crt | head -n 1)
 [ -n "$certificate" ] || { tail -n 20 /tmp/first.log; echo "no certificate was made"; exit 1; }
 folder=$(dirname "$certificate")
-openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=target.test -addext subjectAltName=DNS:target.test \
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=target.test -addext subjectAltName=DNS:target.test,DNS:direct.test \
     -addext extendedKeyUsage=serverAuth -addext basicConstraints=critical,CA:FALSE \
     -keyout "$folder/shadow.key" -out "$folder/shadow.crt" 2> /dev/null
 cp "$folder/shadow.crt" /mnt/c/target/target.cer

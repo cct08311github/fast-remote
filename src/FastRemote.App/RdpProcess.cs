@@ -46,7 +46,7 @@ internal sealed partial class RdpProcess : IDisposable
     /// For a self-test that runs a connection as the person gets it, without <see cref="ForTests"/>: what the process writes
     /// to its standard error, as when it crashes, is written out here.
     /// </summary>
-    public static bool ShowsErrors { get; set; }
+    public static bool ShowsErrors { get => field && Program.IsSelfTest; set; }
 
     /// <summary>For the checks: how long the last container took to make, with the read entry for it.</summary>
     public static long LastContainerMilliseconds { get; private set; }
