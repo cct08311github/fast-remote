@@ -127,7 +127,24 @@ internal sealed partial class MainWindow : Window
     public Control StatusLine => _foot;
     public Control Side => _sidebar;
 
-    public Tab? TabOf(Host host) => _tabs.FirstOrDefault(t => t.Host.Id == host.Id);
+    public Tab? TabOf(Host host) => _tabs.FirstOrDefault(t => t.Host.Id == host.Id && !t.IsFiles);
+    /// <summary>The tab for the files of this host, which can be there beside the other one.</summary>
+    public FilesTab? FilesOf(Host host) => _tabs.OfType<FilesTab>().FirstOrDefault(t => t.Host.Id == host.Id);
+
+    /// <summary>Goes to the file tab of this host, or opens one.</summary>
+    /// <param name="host">An SSH host.</param>
+    /// <param name="another">It signs in with what the person types, as the terminal that it was opened from does.</param>
+    /// <param name="typed">The user name that was typed there, offered again. Never a password.</param>
+    public void OpenFiles(Host host, bool another, string? typed = null)
+    {
+        if (host.Protocol != Protocol.Ssh) return;
+        if (FilesOf(host) is { } open) { Select(open); return; }
+        var tab = new FilesTab(this, host, typed) { Another = another };
+        Add(tab);
+        _justOpened = tab;
+        tab.Connect();
+        Dispatcher.UIThread.Post(() => Remember(host.Id), DispatcherPriority.Background);
+    }
 
     /// <summary>Goes to the open connection of this host, or opens one.</summary>
     /// <param name="host">The host to go to.</param>
@@ -243,8 +260,29 @@ internal sealed partial class MainWindow : Window
 
     public void Close(Tab tab)
     {
+        if (!_tabs.Contains(tab) || IsKeptByQuestion(tab)) return;
+        if (tab.IsBusy) AskToClose(tab);
+        else CloseNow(tab);
+    }
+
+    private Tab? _asked;
+
+    private async void AskToClose(Tab tab)
+    {
+        if (_asked is not null) return;
+        _asked = tab;
+        try
+        {
+            // The question comes over the tab that it is about.
+            Select(tab);
+            if (await Ask.Show(Front, "傳輸還沒完成", $"關閉「{tab.Host.Name}」的檔案分頁會停止傳輸。已經傳完的檔案會留著，未完成的暫存檔會清除。", "停止並關閉", danger: true) && _tabs.Contains(tab)) CloseNow(tab);
+        }
+        finally { _asked = null; }
+    }
+
+    private void CloseNow(Tab tab)
+    {
         var at = _tabs.IndexOf(tab);
-        if (at < 0 || IsKeptByQuestion(tab)) return;
         tab.Changed -= ShowTabs;
         tab.Close();
         SignIns.Over(tab, tab.NothingSent);
@@ -296,7 +334,7 @@ internal sealed partial class MainWindow : Window
 
     private void ShowHeads()
     {
-        var show = string.Join('\n', _tabs.Select(t => string.Join('\t', t.Host.Id, t.Host.Name, Book.Now.PlaceOf(t.Host), t.State, t == Current, IsApart(t), t.IsWaitingForAnswer, t.Another, t.Typed)))
+        var show = string.Join('\n', _tabs.Select(t => string.Join('\t', t.Host.Id, t.Host.Name, Book.Now.PlaceOf(t.Host), t.State, t == Current, IsApart(t), t.IsWaitingForAnswer, t.Another, t.Typed, t.IsFiles)))
             + $"\n{Screens.All.Count} {Spread(Home()).Refusal}";
         if (show != _headsShow || _heads.Children.Count != _tabs.Count)
         {
@@ -327,6 +365,7 @@ internal sealed partial class MainWindow : Window
             CornerRadius = new CornerRadius(5, 5, 0, 0), Height = 35, Padding = new Thickness(12, 0, 5, 0), Child = Look.Row(8, square, name, close),
         };
         if (tab.Another) ((StackPanel)head.Child).Children.Insert(2, Look.Text(tab.Typed is { } who ? $"帳號 {who}" : "其他帳號", Look.Quiet, 11));
+        if (tab.IsFiles) ((StackPanel)head.Child).Children.Insert(2, Look.Text("檔案", Look.Quiet, 11));
         // A question waits until the person comes here.
         if (IsApart(tab)) ((StackPanel)head.Child).Children.Insert(2, Look.Text("獨立視窗", Look.Quiet, 11));
         if (tab.IsWaitingForAnswer) ((StackPanel)head.Child).Children.Insert(2, Look.Text("需要回答", Look.Danger, 11, FontWeight.SemiBold));
@@ -357,6 +396,9 @@ internal sealed partial class MainWindow : Window
             }
             menu.Items.Add(Item("尋找（Ctrl+Shift+F）", terminal.OpenFind));
             menu.Items.Add(Item("常用指令（Ctrl+Shift+P）", terminal.OpenSnippets));
+            var files = new MenuItem { Header = "傳送檔案" };
+            files.Click += (_, _) => Dispatcher.UIThread.Post(terminal.OpenFiles, DispatcherPriority.Background);
+            menu.Items.Add(files);
         }
         if (OperatingSystem.IsWindows() && tab is RdpTab { State: TabState.Connected } remote)
         {
@@ -505,11 +547,15 @@ internal sealed partial class MainWindow : Window
     {
         base.OnClosing(e);
         var open = _tabs.Count(t => t.State == TabState.Connected);
-        if (!_closing && open > 0 && e.CloseReason != WindowCloseReason.OSShutdown)
+        var busy = _tabs.Any(t => t.IsBusy);
+        if (!_closing && (open > 0 || busy) && e.CloseReason != WindowCloseReason.OSShutdown)
         {
             e.Cancel = true;
-            if (!await Ask.Show(this, $"關閉並中斷 {open} 條連線？", "遠端桌面上開著的程式會留在主機上。SSH 裡正在執行的指令可能會停止。", "關閉")) return;
+            if (!await Ask.Show(this, busy ? "傳輸還沒完成" : $"關閉並中斷 {open} 條連線？",
+                (busy ? "關閉 FastRemote 會停止傳輸，未完成的暫存檔會清除。" : "") + "遠端桌面上開著的程式會留在主機上。SSH 裡正在執行的指令可能會停止。", "關閉", danger: busy)) return;
             _closing = true;
+            // The unfinished files are removed while the connections are still there, but a server that is gone is not waited for long.
+            await Task.WhenAny(Task.WhenAll(_tabs.Select(t => t.Finish())), Task.Delay(TimeSpan.FromSeconds(8)));
             Close();
             return;
         }

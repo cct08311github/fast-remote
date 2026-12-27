@@ -145,7 +145,7 @@ public sealed class TransferPlan
                 if (deep > 1) { Leave(item.Path, "資料夾裡的連結不會跟隨"); continue; }
                 RemoteItem? end;
                 try { end = await remote.Follow(item.Path, stop).ConfigureAwait(false); }
-                catch (RemoteFault fault) when (fault.Problem != RemoteProblem.Lost) { Leave(item.Path, Reason(fault)); continue; }
+                catch (RemoteFault fault) when (fault.Problem != RemoteProblem.Lost) { Leave(item.Path, fault.ForPerson()); continue; }
                 if (end is not { Kind: RemoteKind.File }) { Leave(item.Path, end is { Kind: RemoteKind.Folder } ? "指向資料夾的連結不會跟隨" : "連結指向的不是檔案"); continue; }
                 source = end;
             }
@@ -194,20 +194,13 @@ public sealed class TransferPlan
     {
         RemoteList list;
         try { list = await remote.List(path, stop).ConfigureAwait(false); }
-        catch (RemoteFault fault) when (fault.Problem != RemoteProblem.Lost) { Leave(path, Reason(fault)); return null; }
+        catch (RemoteFault fault) when (fault.Problem != RemoteProblem.Lost) { Leave(path, fault.ForPerson()); return null; }
         // Another path means that it has become a link since.
         if (list.Path != path) { Leave(path, "資料夾變成了連結"); return null; }
         if (list.IsCut) throw new PlanRefused("資料夾裡的項目太多，沒有傳輸任何東西。");
         if (list.Hidden > 0) Leave(path, $"有 {list.Hidden} 個項目的名稱無法使用");
         return list.Items;
     }
-
-    private static string Reason(RemoteFault fault) => fault.Problem switch
-    {
-        RemoteProblem.Denied => "沒有權限",
-        RemoteProblem.Gone => "主機上找不到",
-        _ => $"無法讀取：{fault.Message}",
-    };
 
     /// <summary>A folder of the server that files go to.</summary>
     private sealed record Remote(string Path, Dictionary<string, RemoteItem> There, bool IsCut, HashSet<string> Claimed, HashSet<string> Taken);
@@ -267,7 +260,7 @@ public sealed class TransferPlan
                 if (found is not null)
                 {
                     try { list = await remote.List(to, stop).ConfigureAwait(false); }
-                    catch (RemoteFault fault) when (fault.Problem != RemoteProblem.Lost) { Leave(entry.FullName, Reason(fault)); continue; }
+                    catch (RemoteFault fault) when (fault.Problem != RemoteProblem.Lost) { Leave(entry.FullName, fault.ForPerson()); continue; }
                     if (list.Path != to) { Leave(entry.FullName, "主機上的同名項目是連結"); continue; }
                 }
                 else _folders.Add(new(entry.FullName, to));

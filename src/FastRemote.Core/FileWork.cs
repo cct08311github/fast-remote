@@ -3,7 +3,11 @@ namespace FastRemote.Core;
 public sealed record WorkCount(int Folders, int Files);
 
 /// <summary>What was deleted and what was not. <see cref="Stopped"/> says why the rest was not tried.</summary>
-public sealed record DeleteReport(int Folders, int Files, IReadOnlyList<LeftOut> Failed, string? Stopped);
+public sealed record DeleteReport(int Folders, int Files, IReadOnlyList<LeftOut> Failed, string? Stopped)
+{
+    /// <summary>Of this computer: meant for the recycle bin, and deleted for good all the same.</summary>
+    public IReadOnlyList<string> Destroyed { get; init; } = [];
+}
 
 /// <summary>Deleting on the server. A link is deleted as a link, and what it leads to is never touched.</summary>
 public static class FileWork
@@ -42,7 +46,7 @@ public static class FileWork
             if (!item.IsUsable || !RemotePath.IsName(item.Name)) { Failed.Add(new(item.Path, "名稱無法使用")); return; }
             RemoteItem? now;
             try { now = await remote.Find(item.Path, stop).ConfigureAwait(false); }
-            catch (RemoteFault fault) when (fault.Problem != RemoteProblem.Lost) { Failed.Add(new(item.Path, fault.Message)); return; }
+            catch (RemoteFault fault) when (fault.Problem != RemoteProblem.Lost) { Failed.Add(new(item.Path, fault.ForPerson())); return; }
             // The person agreed to delete what was on the screen, not what has taken its place.
             if (now is null || now.Kind != item.Kind || now.Path != item.Path) { Failed.Add(new(item.Path, "這個項目已經改變")); return; }
             await One(now, 1).ConfigureAwait(false);
@@ -83,7 +87,7 @@ public static class FileWork
             }
             catch (RemoteFault fault) when (fault.Problem != RemoteProblem.Lost)
             {
-                Failed.Add(new(item.Path, fault.Problem switch { RemoteProblem.Denied => "沒有權限", RemoteProblem.Gone => "主機上找不到", _ => fault.Message }));
+                Failed.Add(new(item.Path, fault.ForPerson()));
                 return false;
             }
         }

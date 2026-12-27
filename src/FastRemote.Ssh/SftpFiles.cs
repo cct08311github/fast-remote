@@ -95,7 +95,7 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
 
     public Task Rename(RemoteItem item, string newName, CancellationToken stop) => Do(async () =>
     {
-        if (!RemotePath.IsName(newName)) throw new RemoteFault(RemoteProblem.Other, "The name cannot be used.");
+        if (!RemotePath.IsName(newName)) throw new RemoteFault(RemoteProblem.Other, "The name cannot be used.") { Reason = RemoteReason.UnusableName };
         var handle = Handle(item);
         await Move(handle, RemotePath.Join(RemotePath.Parent(handle.FullName), newName), stop).ConfigureAwait(false);
         return true;
@@ -197,10 +197,10 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
 
     private static RemoteFault Exists(Exception? inner = null) => new(RemoteProblem.Exists, "There is something with this name.", inner);
 
-    private static string Checked(string path) => RemotePath.IsSayable(path) ? path : throw new RemoteFault(RemoteProblem.Other, "The path cannot be used.");
+    private static string Checked(string path) => RemotePath.IsSayable(path) ? path : throw new RemoteFault(RemoteProblem.Other, "The path cannot be used.") { Reason = RemoteReason.UnusableName };
 
     private static SftpFile Handle(RemoteItem item) =>
-        item.IsUsable && item.Handle is SftpFile file ? file : throw new RemoteFault(RemoteProblem.Other, "The item cannot be used.");
+        item.IsUsable && item.Handle is SftpFile file ? file : throw new RemoteFault(RemoteProblem.Other, "The item cannot be used.") { Reason = RemoteReason.UnusableName };
 
     private static short Octal(int mode) => short.Parse(Convert.ToString(mode & 511, 8), CultureInfo.InvariantCulture);
 
@@ -215,7 +215,7 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
     {
         if (path == "/") return await Try(path, stop).ConfigureAwait(false) is { } root ? Item(root) : null;
         var name = RemotePath.Name(path);
-        if (!RemotePath.IsName(name)) throw new RemoteFault(RemoteProblem.Other, "The path cannot be used.");
+        if (!RemotePath.IsName(name)) throw new RemoteFault(RemoteProblem.Other, "The path cannot be used.") { Reason = RemoteReason.UnusableName };
         if (await Try(RemotePath.Parent(path), stop).ConfigureAwait(false) is not { } parent) return null;
         var wanted = RemotePath.Join(parent.FullName, name);
         if (await Try(wanted, stop).ConfigureAwait(false) is { } file && file.FullName == wanted) return Item(file);
@@ -226,7 +226,7 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
             await foreach (var entry in _client.ListDirectoryAsync(parent.FullName, stop).ConfigureAwait(false))
             {
                 if (entry.Name == name && entry.FullName == wanted) return Item((SftpFile)entry);
-                if (++seen > MostSearched) throw new RemoteFault(RemoteProblem.Other, "The folder has too many items to look through.");
+                if (++seen > MostSearched) throw new RemoteFault(RemoteProblem.Other, "The folder has too many items to look through.") { Reason = RemoteReason.TooManyToSearch };
             }
         }
         catch (SftpPathNotFoundException) { }
@@ -236,13 +236,13 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
     private async Task RequireFile(string path, CancellationToken stop)
     {
         if (await FindItem(Checked(path), stop).ConfigureAwait(false) is not { Kind: RemoteKind.File })
-            throw new RemoteFault(RemoteProblem.Other, "This is not a file.");
+            throw new RemoteFault(RemoteProblem.Other, "This is not a file.") { Reason = RemoteReason.NotAFile };
     }
 
     private async Task RequireNoLink(string path, CancellationToken stop)
     {
         var item = await FindItem(Checked(path), stop).ConfigureAwait(false) ?? throw new RemoteFault(RemoteProblem.Gone, "There is nothing there.");
-        if (item.Kind == RemoteKind.Link) throw new RemoteFault(RemoteProblem.Unsupported, "A link is not changed.");
+        if (item.Kind == RemoteKind.Link) throw new RemoteFault(RemoteProblem.Unsupported, "A link is not changed.") { Reason = RemoteReason.LinkNotChanged };
     }
 
     private async Task Change(string path, Action<SftpFileAttributes> change, CancellationToken stop)
@@ -309,7 +309,9 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
         };
         // An error of the local file that is being sent is the caller's.
         if (what == RemoteProblem.Other && problem is IOException) return problem;
-        return new RemoteFault(what, ReportedText.Line(problem.Message, 200), problem);
+        var words = ReportedText.Line(problem.Message, 200);
+        // Only an answer of the server carries its words; the rest is what the library says.
+        return new RemoteFault(what, words, problem) { Reported = problem is SftpException ? words : null };
     }
 
     private bool IsConnected()

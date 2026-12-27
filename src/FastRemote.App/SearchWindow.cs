@@ -124,7 +124,7 @@ internal sealed class SearchWindow : Window
         var address = Look.Text(host.Address, Look.Quiet, 12);
         address.FontFamily = Look.Fixed;
         var name = Look.Text(host.Name, weight: FontWeight.SemiBold);
-        if (_main.TabOf(host) is { State: TabState.Connected }) name.Text += "　已連線";
+        if (_main.Tabs.Any(t => t.Host.Id == host.Id && t.State == TabState.Connected)) name.Text += "　已連線";
         Control[] parts = [Look.Square(place), name, path, address, Look.Text(Look.Name(host.Protocol), Look.Quiet, 12)];
         for (var i = 0; i < parts.Length; i++) { Grid.SetColumn(parts[i], i); grid.Children.Add(parts[i]); }
         return grid;

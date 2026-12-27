@@ -123,7 +123,12 @@ internal static class Look
         yield return Face(x => x.OfType<Button>().Class("danger"), Danger, Card);
         yield return Face(x => x.OfType<Button>().Class("danger").Class(":pointerover"), Production, Card);
         yield return Face(x => x.OfType<ListBoxItem>().Class(":pointerover"), Hover, Ink);
+        // Else the theme greys a row that is pressed, or was when a drag took the pointer from it.
+        yield return Face(x => x.OfType<ListBoxItem>().Class(":pressed"), Hover, Ink);
         yield return Face(x => x.OfType<ListBoxItem>().Class(":selected"), Selected, Ink);
+        // A chosen row has one colour, whatever else is true of it.
+        foreach (var also in new[] { ":pointerover", ":pressed", ":focus" })
+            yield return Face(x => x.OfType<ListBoxItem>().Class(":selected").Class(also), Selected, Ink);
         yield return new Style(x => x.OfType<ListBoxItem>())
         {
             Setters = { new Setter(TemplatedControl.PaddingProperty, new Thickness(0)), new Setter(TemplatedControl.CornerRadiusProperty, new CornerRadius(5)), new Setter(Layoutable.MinHeightProperty, 0.0) },

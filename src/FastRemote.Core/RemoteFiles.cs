@@ -18,10 +18,35 @@ public sealed record RemoteList(string Path, IReadOnlyList<RemoteItem> Items, in
 
 public enum RemoteProblem { Gone, Denied, Exists, Unsupported, Lost, Other }
 
-/// <summary>The server did not do it. The message has been made safe to show.</summary>
+/// <summary>Which of the refusals of this program a fault is, so that it can be said in the person's language.</summary>
+public enum RemoteReason { None, TooManyToSearch, LinkNotChanged, NotAFile, UnusableName }
+
+/// <summary>The server did not do it. The message is for developers; <see cref="ForPerson"/> is what is shown.</summary>
 public sealed class RemoteFault(RemoteProblem problem, string message, Exception? inner = null) : Exception(message, inner)
 {
     public RemoteProblem Problem => problem;
+    public RemoteReason Reason { get; init; }
+    /// <summary>The words of the server itself, made safe to show, or null. Nothing else is shown untranslated.</summary>
+    public string? Reported { get; init; }
+
+    /// <summary>Why, in Chinese and without a full stop.</summary>
+    public string ForPerson() => Reason switch
+    {
+        RemoteReason.TooManyToSearch => "資料夾裡的項目太多，找不到要處理的項目",
+        RemoteReason.LinkNotChanged => "不會變更連結",
+        RemoteReason.NotAFile => "這不是一般檔案",
+        RemoteReason.UnusableName => "名稱或路徑無法使用",
+        _ => Problem switch
+        {
+            RemoteProblem.Lost => "連線中斷",
+            RemoteProblem.Denied => "沒有權限",
+            RemoteProblem.Gone => "主機上找不到",
+            RemoteProblem.Exists => "已經有同名的項目",
+            _ when Reported is { Length: > 0 } words => $"主機回報：{words}",
+            RemoteProblem.Unsupported => "主機不支援這個操作",
+            _ => "主機上的操作沒有成功",
+        },
+    };
 }
 
 /// <summary>The files of a server. Every method throws <see cref="RemoteFault"/> or <see cref="OperationCanceledException"/>.</summary>

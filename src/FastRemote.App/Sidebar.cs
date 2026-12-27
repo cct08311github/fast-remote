@@ -150,7 +150,8 @@ internal sealed class Sidebar : Border
         window.Book.Changed += Fill;
         window.TabsChanged += () =>
         {
-            var states = window.Tabs.GroupBy(t => t.Host.Id).ToDictionary(g => g.Key, g => g.First().State);
+            // A host can have a tab for its files too. Either connection makes it one that this program is connected to.
+            var states = window.Tabs.GroupBy(t => t.Host.Id).ToDictionary(g => g.Key, g => g.Any(t => t.State == TabState.Connected) ? TabState.Connected : g.First().State);
             var same = states.Count == _states.Count && states.All(s => _states.TryGetValue(s.Key, out var old) && old == s.Value);
             if (!same) { _states = states; Fill(); }
             // Several that are chosen stay chosen, until the person goes to another tab.
@@ -354,6 +355,7 @@ internal sealed class Sidebar : Border
         if (line.Host is { } host)
             return Menu([("連線", () => { _window.Open(Latest(host)); return Task.CompletedTask; }),
                 .. host.Protocol is Protocol.Rdp or Protocol.Ssh ? new (string, Func<Task>)[] { ("用其他帳號連線…", () => _window.OpenAs(Latest(host))) } : [],
+                .. host.Protocol == Protocol.Ssh ? new (string, Func<Task>)[] { ("傳送檔案", () => { _window.OpenFiles(Latest(host), another: false); return Task.CompletedTask; }) } : [],
                 (host.Favorite ? "移出常用" : "放進常用", () => ListCommands.Set(_window, [host.Id], !host.Favorite)), ("編輯…", () => _window.Edit(Latest(host))),
                 .. host.Protocol is Protocol.Rdp or Protocol.Ssh ? new (string, Func<Task>)[] { ("連線設定…", () => _window.EditOptions(Latest(host))) } : [],
                 ("搬到群組…", () => ListCommands.Move(_window, [host.Id])), ("加上標籤…", () => ListCommands.Tag(_window, [host.Id], add: true)), ("移除標籤…", () => ListCommands.Tag(_window, [host.Id], add: false)), ("刪除…", () => _window.Remove(host))]);

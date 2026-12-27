@@ -60,6 +60,10 @@ public sealed partial class Transfer
     public TransferFile? Current => _current;
     /// <summary>Why the whole run has stopped, when not because of the connection or the person.</summary>
     public string? Stopped => _stopped;
+    /// <summary>The last run ended before everything was tried: the connection was lost, or it was cancelled.</summary>
+    public bool IsInterrupted { get; private set; }
+    /// <summary>An unfinished file of this object is still there, here or on the server.</summary>
+    public bool HasUnfinished => _files.Any(file => file.Part is not null);
     /// <summary>Folders that could not be made.</summary>
     public IReadOnlyList<LeftOut> FailedFolders { get; private set; } = [];
 
@@ -80,17 +84,25 @@ public sealed partial class Transfer
         if (Interlocked.Exchange(ref _running, 1) != 0) throw new InvalidOperationException("The transfer is running.");
         try
         {
-            _stopped = null;
+            (_stopped, IsInterrupted) = (null, false);
             foreach (var file in _files.Where(file => file.Status.State == FileState.Waiting && !file.Plan.WillRun)) file.Status = new(FileState.Skipped);
             var broken = new List<LeftOut>();
             try { await MakeFolders(remote, broken, stop).ConfigureAwait(false); }
-            catch (Exception problem) when (IsInterruption(problem, stop)) { return; }
+            catch (Exception problem) when (IsInterruption(problem, stop))
+            {
+                IsInterrupted = true;
+                return;
+            }
             finally { FailedFolders = broken; }
 
             foreach (var file in _files)
             {
                 if (file.Status.State is not (FileState.Waiting or FileState.Interrupted)) continue;
-                if (stop.IsCancellationRequested) return;
+                if (stop.IsCancellationRequested)
+                {
+                    IsInterrupted = true;
+                    return;
+                }
                 _current = file;
                 file.Status = new(FileState.Running);
                 try
@@ -104,6 +116,7 @@ public sealed partial class Transfer
                 catch (Exception problem) when (IsInterruption(problem, stop))
                 {
                     file.Status = new(FileState.Interrupted);
+                    IsInterrupted = true;
                     return;
                 }
                 catch (Exception problem) when (problem is not OutOfMemoryException) // The boundary: whatever it is, it is told.
@@ -112,9 +125,9 @@ public sealed partial class Transfer
                     var reason = full ? "磁碟空間不足" : problem switch
                     {
                         Failed => problem.Message,
+                        // Said with the side, since this computer can refuse too.
                         RemoteFault { Problem: RemoteProblem.Denied } => "主機上沒有權限",
-                        RemoteFault { Problem: RemoteProblem.Gone } => "主機上找不到",
-                        RemoteFault => $"主機回報錯誤：{problem.Message}",
+                        RemoteFault fault => fault.ForPerson(),
                         UnauthorizedAccessException => "本機沒有權限",
                         IOException => "本機檔案讀寫失敗",
                         _ => $"發生未預期的錯誤（{problem.GetType().Name}）",
@@ -186,7 +199,7 @@ public sealed partial class Transfer
             }
             catch (Exception problem) when (problem is Failed or IOException or UnauthorizedAccessException || (problem is RemoteFault fault && fault.Problem != RemoteProblem.Lost))
             {
-                broken.Add(new(folder.To, problem is Failed or RemoteFault ? problem.Message : "無法建立資料夾"));
+                broken.Add(new(folder.To, problem switch { Failed => problem.Message, RemoteFault remoteFault => remoteFault.ForPerson(), _ => "無法建立資料夾" }));
             }
         }
     }

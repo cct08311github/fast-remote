@@ -24,7 +24,7 @@ internal static class TerminalSelfTest
             target.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key, KeyModifiers = modifiers, Source = target });
         (int Columns, int Rows) Size() { using (view.Enter()) return (view.Text.Columns, view.Text.Rows); }
         bool Focused(Control control) => ReferenceEquals(window.FocusManager?.GetFocusedElement(), control);
-        require(tab.Tools.Count == 2 && tab.Tools.All(t => t.IsEffectivelyVisible && TopLevel.GetTopLevel(t) == window), "The buttons of the terminal are not at the top.");
+        require(tab.Tools.Count == 3 && tab.Tools.All(t => t.IsEffectivelyVisible && TopLevel.GetTopLevel(t) == window), "The buttons of the terminal are not at the top.");
 
         // The search.
         var size = Size();

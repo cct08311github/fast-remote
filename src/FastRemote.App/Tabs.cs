@@ -51,7 +51,13 @@ internal abstract class Tab : ISigningIn
     /// <summary>Title and text of the last card, for the self-test.</summary>
     public string CardText { get; private set; } = "";
     private const string Waiting = "需要您回答";
-    public bool IsWaitingForAnswer => State == TabState.Connecting && Detail == Waiting;
+    public virtual bool IsWaitingForAnswer => State == TabState.Connecting && Detail == Waiting;
+    /// <summary>A tab for the files of a host, which can be there beside the usual one.</summary>
+    public virtual bool IsFiles => false;
+    /// <summary>Something is under way that closing would cut off, so the person is asked first.</summary>
+    public virtual bool IsBusy => false;
+    /// <summary>For before the program ends: stops what is under way and tidies up after it.</summary>
+    public virtual Task Finish() => Task.CompletedTask;
     public event Action? Changed;
 
     /// <summary>Buttons of this tab for the top of the main window, the same ones each time.</summary>
@@ -64,7 +70,7 @@ internal abstract class Tab : ISigningIn
     {
         var now = Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) ?? Host;
         // A tab speaks one protocol, and so does an account.
-        if (now.Protocol != Host.Protocol) { Window.Close(this); if (!Another) Window.Open(now, byPerson: false); return; }
+        if (now.Protocol != Host.Protocol) { Window.Close(this); if (!Another && !IsFiles) Window.Open(now, byPerson: false); return; }
         Host = now;
         NothingSent = true;
         (_sent, _proving, _attempt, _dontWait) = (null, false, null, false);
@@ -81,6 +87,9 @@ internal abstract class Tab : ISigningIn
         ShowCard("已取消連線", "清單裡這台主機的位址、連接埠、連線方式或登入帳號改過了，或主機已刪除，所以取消了這次使用儲存密碼的連線。", Again("連線"));
         Set(TabState.Ended, "已取消");
     }
+
+    /// <summary>For what a head or a bar shows that is not the state.</summary>
+    protected void RaiseChanged() => Changed?.Invoke();
 
     protected virtual void AfterListChanged() { }
     /// <summary>Stops what is under way. Nothing is shown here.</summary>

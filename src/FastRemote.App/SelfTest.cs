@@ -748,6 +748,7 @@ internal static class SelfTest
                 await OwnWindow(window, tab, other, Require, Save, Settle);
 
                 await TerminalSelfTest.Run(window, tab, other, Require, Save, Settle);
+                var files = await FilesSelfTest.Run(window, tab, folder, Require, Save, Settle);
 
                 window.Find("資料");
                 await Settle(400);
@@ -813,7 +814,7 @@ internal static class SelfTest
                 await Questions(window, Require);
                 Refusal(window, Require);
                 OldFiles(folder, Require);
-                measured = $"{steps}\n20000 lines in {flood} ms\nlongest wait in ms during a flood:{worst}";
+                measured = $"{steps}\n{files}\n20000 lines in {flood} ms\nlongest wait in ms during a flood:{worst}";
                 Console.WriteLine($"time {time.Elapsed.TotalSeconds:0.0} s: the window without a connection");
                 Console.WriteLine("ran: the window without a connection");
             }

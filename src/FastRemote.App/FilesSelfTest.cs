@@ -1,0 +1,540 @@
+using System.Diagnostics;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using FastRemote.Core;
+
+namespace FastRemote.App;
+
+/// <summary>The file tab with a server in memory and a made-up folder below that of the self-test. No network.</summary>
+internal static class FilesSelfTest
+{
+    /// <summary>A server in memory that can be slow, lose the connection and send a name that is not UTF-8.</summary>
+    private sealed class PretendFiles : IRemoteFiles
+    {
+        public sealed record Node(RemoteKind Kind, byte[] Data, DateTime Modified);
+
+        public static readonly DateTime Then = new(2026, 3, 4, 5, 6, 0, DateTimeKind.Utc);
+        private readonly Lock _lock = new();
+        public Dictionary<string, Node> Nodes { get; } = new(StringComparer.Ordinal) { ["/"] = new(RemoteKind.Folder, [], Then) };
+        /// <summary>Reading this folder waits until the source is completed.</summary>
+        public (string Folder, TaskCompletionSource Open)? Gate;
+        /// <summary>Milliseconds that each block of a file takes, and the number of bytes after which the connection is lost.</summary>
+        public int Slow;
+        public long LoseAfter = long.MaxValue;
+        /// <summary>A delete fails in a way that nothing expects.</summary>
+        public bool Breaks;
+        /// <summary>The connection goes when content is to be sent.</summary>
+        public bool LoseOnUpload;
+        private long _sent;
+        private bool _gone;
+
+        public void Folder(string path) => Nodes[path] = new(RemoteKind.Folder, [], Then);
+        public void File(string path, int size, DateTime? time = null) => Nodes[path] = new(RemoteKind.File, [.. Enumerable.Range(0, size).Select(i => (byte)(i * 7))], time ?? Then);
+
+        private T Do<T>(Func<T> work)
+        {
+            lock (_lock) return _gone ? throw new RemoteFault(RemoteProblem.Lost, "lost") : work();
+        }
+
+        private static RemoteItem Item(string path, Node node) => new(RemotePath.Name(path), path, node.Kind, node.Data.Length, node.Modified, 420, 1000, 1000);
+        private Node Existing(string path) => Nodes.TryGetValue(path, out var node) ? node : throw new RemoteFault(RemoteProblem.Gone, "gone");
+
+        public Task<string> Home(CancellationToken stop) => Task.FromResult("/data/demo");
+
+        public async Task<RemoteList> List(string path, CancellationToken stop)
+        {
+            if (Gate is { } gate && gate.Folder == path) await gate.Open.Task;
+            return Do(() => Existing(path).Kind != RemoteKind.Folder ? throw new RemoteFault(RemoteProblem.Other, "Not a folder")
+                : new RemoteList(path, [.. Nodes.Where(n => n.Key != "/" && RemotePath.Parent(n.Key) == path).Select(n => Item(n.Key, n.Value))], 0, false));
+        }
+
+        public Task<RemoteItem?> Find(string path, CancellationToken stop) => Task.FromResult(Do(() => Nodes.TryGetValue(path, out var node) ? Item(path, node) : null));
+        public Task<RemoteItem?> Follow(string path, CancellationToken stop) => Find(path, stop);
+
+        private Task Change(Action change) => Task.FromResult(Do(() => { change(); return true; }));
+        private void Add(string path, Node node)
+        {
+            if (!Nodes.TryAdd(path, node)) throw new RemoteFault(RemoteProblem.Exists, "exists");
+        }
+        private void Move(string from, string to)
+        {
+            Add(to, Existing(from));
+            Nodes.Remove(from);
+        }
+
+        public Task MakeFolder(string path, CancellationToken stop) => Change(() => Add(path, new(RemoteKind.Folder, [], Then)));
+        public Task Delete(RemoteItem item, CancellationToken stop) => Breaks ? throw new InvalidOperationException("broken") : Change(() => Nodes.Remove(item.Path));
+        public Task Rename(RemoteItem item, string newName, CancellationToken stop) => Change(() => Move(item.Path, RemotePath.Join(RemotePath.Parent(item.Path), newName)));
+        public Task Create(string path, int mode, CancellationToken stop) => Change(() => Add(path, new(RemoteKind.File, [], Then)));
+        public Task SetOwner(string path, int owner, int group, CancellationToken stop) => Task.CompletedTask;
+        public Task SetMode(string path, int mode, CancellationToken stop) => Task.CompletedTask;
+        public Task MoveNew(string from, string to, CancellationToken stop) => Change(() => Move(from, to));
+        public Task Replace(string from, string to, CancellationToken stop) => Change(() => { Nodes.Remove(to); Move(from, to); });
+        public Task<bool> IsFull(string folder, CancellationToken stop) => Task.FromResult(false);
+        public Task<Stream> OpenWrite(string path, long offset, CancellationToken stop) => throw new RemoteFault(RemoteProblem.Unsupported, "not here");
+
+        public async Task Upload(Stream source, string path, IProgress<long> arrived, CancellationToken stop)
+        {
+            if (LoseOnUpload) Do(() => _gone = true);
+            var data = new MemoryStream();
+            await source.CopyToAsync(data, stop);
+            Do(() => Nodes[path] = Existing(path) with { Data = data.ToArray() });
+            arrived.Report(data.Length);
+        }
+
+        public Task<Stream> OpenRead(string path, CancellationToken stop) => Task.FromResult<Stream>(Do(() => new Content(this, Existing(path).Data)));
+
+        private sealed class Content(PretendFiles files, byte[] data) : MemoryStream(data, writable: false)
+        {
+            public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken stop = default)
+            {
+                if (files.Slow > 0) await Task.Delay(files.Slow, stop);
+                if (files._sent >= files.LoseAfter) files._gone = true;
+                if (files._gone) throw new RemoteFault(RemoteProblem.Lost, "lost");
+                var count = Read(buffer.Span[..Math.Min(buffer.Length, 16 * 1024)]);
+                files._sent += count;
+                return count;
+            }
+        }
+    }
+
+    private const int Large = 6 * 1024 * 1024;
+
+    private static PretendFiles Server()
+    {
+        var server = new PretendFiles();
+        foreach (var folder in (string[])["/data", "/data/demo", "/data/demo/conf", "/data/demo/logs", "/data/demo/slow", "/data/demo/many"]) server.Folder(folder);
+        server.File("/data/demo/logs/access.log", 4000);
+        server.File("/data/demo/conf/nginx.conf", 1800);
+        server.File("/data/demo/notes.txt", 2400, new(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc));
+        server.File("/data/demo/部署說明.md", 5200, new(2026, 12, 20, 8, 30, 0, DateTimeKind.Utc));
+        server.File("/data/demo/backup-2026-11-完整資料庫匯出與設定檔.tar.gz", Large);
+        server.File("/data/demo/run.sh", 300);
+        server.File("/data/demo/caf\uFFFD.txt", 12);
+        server.Nodes["/data/demo/current"] = new(RemoteKind.Link, [], PretendFiles.Then);
+        return server;
+    }
+
+    private static string MakeLocal(string root)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root, "files-local")).FullName;
+        Directory.CreateDirectory(Path.Combine(folder, "報表"));
+        Directory.CreateDirectory(Path.Combine(folder, "設定"));
+        foreach (var (name, size) in new[] { ("notes.txt", 3100), ("部署說明.md", 4800), ("2026 年 11 月系統維護紀錄與問題追蹤清單.xlsx", 88_000), ("安裝包.zip", 2_400_000) })
+        {
+            var path = Path.Combine(folder, name);
+            File.WriteAllBytes(path, new byte[size]);
+            File.SetLastWriteTimeUtc(path, new(2026, 12, 1, 3, 20, 0, DateTimeKind.Utc));
+        }
+        return folder;
+    }
+
+    public static async Task<string> Run(MainWindow window, SshTab terminal, string folder, Action<bool, string> require, Action<Window, string> save, Func<int, Task> settle)
+    {
+        var before = window.Book.Now;
+        var size = (window.Width, window.Height);
+        var local = MakeLocal(folder);
+        var server = Server();
+        var host = terminal.Host;
+        var tab = new FilesTab(window, host);
+        window.Add(tab);
+        tab.Pretend(server, local);
+        var measured = "";
+
+        async Task<bool> Until(Func<bool> what, int milliseconds = 8000)
+        {
+            var clock = Stopwatch.StartNew();
+            while (!what() && clock.ElapsedMilliseconds < milliseconds) await settle(40);
+            return what();
+        }
+        Task<bool> Shows(FilePane pane, string at) => Until(() => pane.Folder == at && !pane.IsReading);
+        static void Key(Control target, Key key, KeyModifiers modifiers = KeyModifiers.None) =>
+            target.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key, KeyModifiers = modifiers, Source = target });
+        static void Press(Window from, string text) => from.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == text).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        void Choose(FilePane pane, params string[] names)
+        {
+            pane.List.SelectedItems!.Clear();
+            foreach (var entry in pane.Items.Where(e => names.Contains(e.Name))) pane.List.SelectedItems.Add(entry);
+        }
+        T? Dialog<T>() where T : Window => window.OwnedWindows.OfType<T>().FirstOrDefault(w => w.IsVisible);
+        async Task<T?> Comes<T>() where T : Window
+        {
+            await Until(() => Dialog<T>() is not null);
+            return Dialog<T>();
+        }
+        Button PanelButton(string text) => tab.Content.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == text && b.IsEffectivelyVisible);
+        // What has no room is cut with an ellipsis; names may be, nothing else.
+        async Task Sizes(string name)
+        {
+            (window.Width, window.Height) = (1280, 800);
+            await settle(500);
+            save(window, name);
+            (window.Width, window.Height) = (760, 480);
+            await settle(500);
+            save(window, name + "-small");
+            (window.Width, window.Height) = (1280, 800);
+            await settle(300);
+        }
+
+        require(await Shows(tab.Local, local) && await Shows(tab.Remote, "/data/demo"), "The panes do not show the two folders.");
+        require(window.TabOf(host) == terminal && window.FilesOf(host) == tab, "A terminal and a file tab of one host are not told apart.");
+        window.Select(terminal);
+        window.OpenFiles(host, another: false);
+        require(window.Current == tab && window.Tabs.Count(t => t.Host.Id == host.Id) == 2, "Opening the files of a host does not go to the open tab.");
+        require(tab.Local.Items[0].Kind == EntryKind.Folder && tab.Remote.Items.TakeWhile(e => e.Kind == EntryKind.Folder).Count() == 4, "Folders are not first.");
+        require(!tab.Remote.Items.Single(e => e.Name.StartsWith("caf", StringComparison.Ordinal)).IsUsable, "A name that is not UTF-8 counts as usable.");
+        Choose(tab.Remote, "caf\uFFFD.txt");
+        require(tab.Remote.Chosen.Count == 0 && !tab.DownloadButton.IsEnabled, "A name that is not UTF-8 can be downloaded.");
+        Choose(tab.Local, "notes.txt", "部署說明.md");
+        Choose(tab.Remote, "run.sh");
+        require(tab.UploadButton.IsEnabled && tab.DownloadButton.IsEnabled && tab.Local.Chosen.Count == 2, "The buttons between the panes do not count what is chosen.");
+        await Sizes("files");
+        foreach (var column in (FileColumn[])[FileColumn.Size, FileColumn.Time, FileColumn.Name]) tab.Remote.Sort(column, descending: true);
+        require(tab.Remote.Chosen.Select(e => e.Name).SequenceEqual(["run.sh"]) && tab.Remote.Items[0].Kind == EntryKind.Folder, "Sorting loses what is chosen, or folders do not stay first.");
+        tab.Remote.Sort(FileColumn.Name, descending: false);
+
+        // Folders: Enter, Backspace, F5, the path box, and a folder that cannot be read.
+        Choose(tab.Remote, "logs");
+        Key(tab.Remote.List, Avalonia.Input.Key.Enter);
+        require(await Shows(tab.Remote, "/data/demo/logs"), "Enter does not open a folder.");
+        Key(tab.Remote.List, Avalonia.Input.Key.Back);
+        require(await Shows(tab.Remote, "/data/demo"), "Backspace does not go up.");
+        server.File("/data/demo/new.txt", 5);
+        Choose(tab.Remote, "run.sh");
+        Key(tab.Remote.List, Avalonia.Input.Key.F5);
+        require(await Until(() => tab.Remote.Items.Any(e => e.Name == "new.txt")) && tab.Remote.Chosen.Select(e => e.Name).SequenceEqual(["run.sh"]), "F5 does not read again, or loses the choice.");
+        server.Nodes.Remove("/data/demo/new.txt");
+        tab.Remote.PathBox.Text = "~/nothing-here";
+        Key(tab.Remote.PathBox, Avalonia.Input.Key.Enter);
+        require(await Until(() => tab.Remote.Note.Contains("找不到這個資料夾", StringComparison.Ordinal)) && tab.Remote.Folder == "/data/demo" && tab.Remote.PathBox.Text == "/data/demo", "A folder that is not there moves the pane.");
+        tab.Local.PathBox.Text = "報表";
+        Key(tab.Local.PathBox, Avalonia.Input.Key.Enter);
+        require(await Shows(tab.Local, Path.Combine(local, "報表")), "A typed path is not opened.");
+        tab.Local.Up();
+        require(await Shows(tab.Local, local), "Up does not go to the folder above.");
+
+        // An answer that comes after the person went elsewhere is thrown away.
+        var open = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Gate = ("/data/demo/slow", open);
+        var late = tab.Remote.Go("/data/demo/slow");
+        await settle(100);
+        require(tab.Remote.IsReading && tab.Remote.Folder == "/data/demo", "While a folder is read the last one does not stay.");
+        await tab.Remote.Go("/data/demo/conf");
+        open.SetResult();
+        await late;
+        await settle(100);
+        require(tab.Remote.Folder == "/data/demo/conf", "A late answer takes the pane elsewhere.");
+        server.Gate = null;
+
+        // Very many entries.
+        for (var i = 0; i < 50_000; i++) server.Nodes[$"/data/demo/many/file-{i:00000}.log"] = new(RemoteKind.File, [], PretendFiles.Then);
+        var clock = Stopwatch.StartNew();
+        await tab.Remote.Go("/data/demo/many");
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+        var shown = clock.ElapsedMilliseconds;
+        require(tab.Remote.Items.Count == 50_000 && tab.Remote.List.GetRealizedContainers().Count() is > 0 and < 80, $"50000 entries make {tab.Remote.List.GetRealizedContainers().Count()} rows.");
+        var longest = 0.0;
+        for (var i = 0; i < 50_000; i += 1777)
+        {
+            var one = Stopwatch.StartNew();
+            tab.Remote.List.ScrollIntoView(i);
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            longest = Math.Max(longest, one.Elapsed.TotalMilliseconds);
+        }
+        clock.Restart();
+        tab.Remote.List.SelectAll();
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+        var all = clock.ElapsedMilliseconds;
+        require(tab.Remote.Chosen.Count == 50_000, "Not all of 50000 are chosen.");
+        clock.Restart();
+        tab.Remote.Sort(FileColumn.Name, descending: true);
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+        var sorting = clock.ElapsedMilliseconds;
+        require(longest < 250 && all < 1000 && sorting < 2000, $"50000 entries: step {longest:0} ms, choose all {all} ms, sort {sorting} ms.");
+        measured = $"50000 files: shown in {shown} ms, longest scroll step {longest:0} ms, choose all {all} ms, sort all chosen {sorting} ms";
+        tab.Remote.Sort(FileColumn.Name, descending: false);
+        await tab.Remote.Go("/data/demo");
+
+        // Names that are taken at the target. This host is in production.
+        require(window.Book.Now.PlaceOf(host) == Place.Production, "The made-up host is not in production.");
+        Choose(tab.Local, "notes.txt", "部署說明.md");
+        Click(tab.UploadButton);
+        var conflicts = await Comes<ConflictWindow>();
+        require(conflicts is not null, "Nothing is asked about names that are taken.");
+        if (conflicts is null) return measured;
+        await settle(400);
+        save(conflicts, "files-conflict");
+        bool Says(Window from, string text) => from.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains(text, StringComparison.Ordinal) == true);
+        require(Says(conflicts, "正式環境") && Says(conflicts, "較新") && conflicts.GetVisualDescendants().OfType<ComboBox>().All(c => c.SelectedIndex == 0), "The list of taken names does not start as it should.");
+        Press(conflicts, "覆寫");
+        await settle(300);
+        var replace = conflicts.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => b.Content as string == "開始，覆寫 2 個");
+        require(replace is not null && replace.Classes.Contains("danger"), "The button does not say how many are replaced.");
+        save(conflicts, "files-conflict-replace");
+        var notes = server.Nodes["/data/demo/notes.txt"].Data.Length;
+        Key(conflicts, Avalonia.Input.Key.Escape);
+        require(await Until(() => tab.Panel.Contains("已取消", StringComparison.Ordinal) && !tab.IsBusy) && server.Nodes["/data/demo/notes.txt"].Data.Length == notes, "Escape does not cancel everything.");
+
+        Choose(tab.Local, "notes.txt", "部署說明.md");
+        Click(tab.UploadButton);
+        // The person went elsewhere before the question came: it waits, as a sign-in does.
+        window.Select(terminal);
+        require(await Until(() => tab.IsWaitingForAnswer) && Dialog<ConflictWindow>() is null && tab.Panel.Contains("需要您回答", StringComparison.Ordinal), $"The question does not wait for its tab: {tab.Panel}");
+        window.Select(tab);
+        conflicts = await Comes<ConflictWindow>();
+        if (conflicts is null) { require(false, "The second question does not come."); return measured; }
+        require(!tab.IsWaitingForAnswer, "The tab still waits for an answer that is being asked.");
+        await settle(200);
+        Press(conflicts, "兩個都留");
+        Press(conflicts, "開始傳輸");
+        require(conflicts.IsVisible, "A yes counts in the first moment.");
+        await settle(700);
+        Press(conflicts, "開始傳輸");
+        require(await Until(() => tab.Panel.Contains("完成 2 個，略過 0 個，失敗 0 個", StringComparison.Ordinal)), $"The upload did not end well: {tab.Panel}");
+        require(server.Nodes.ContainsKey("/data/demo/notes (2).txt") && server.Nodes["/data/demo/notes.txt"].Data.Length == notes && await Until(() => tab.Remote.Items.Any(e => e.Name == "notes (2).txt")), "Keeping both did not keep both, or the target is not read again.");
+        await settle(200);
+        save(window, "files-result");
+
+        // In production an upload asks also when no name is taken.
+        Choose(tab.Local, "安裝包.zip");
+        Click(tab.UploadButton);
+        var sure = await Comes<Ask>();
+        require(sure is not null && Says(sure, "正式環境") && Says(sure, "/data/demo"), "An upload to production starts without a question.");
+        if (sure is not null)
+        {
+            await settle(300);
+            save(sure, "files-production");
+            Press(sure, "取消");
+        }
+        require(await Until(() => !tab.IsBusy) && !server.Nodes.ContainsKey("/data/demo/安裝包.zip"), "A refused upload was made.");
+        // Files from the file manager of the system go onto the side of the host only.
+        var dropped = await window.StorageProvider.TryGetFileFromPathAsync(Path.Combine(local, "安裝包.zip"));
+        foreach (var (pane, counts) in new[] { (tab.Local, false), (tab.Remote, true) })
+        {
+            var data = new DataTransfer();
+            data.Add(DataTransferItem.CreateFile(dropped));
+            pane.List.RaiseEvent(new DragEventArgs(DragDrop.DropEvent, data, pane.List, default, KeyModifiers.None));
+            sure = counts ? await Comes<Ask>() : Dialog<Ask>();
+            require(sure is not null == counts, $"A file dropped on the {(counts ? "right" : "left")} side is taken wrongly.");
+            sure?.Close();
+            await Until(() => !tab.IsBusy);
+        }
+
+        // Dragging from one side to the other.
+        var held = new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed);
+        var let = new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased);
+        var pointer = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, true);
+        Choose(tab.Local, "notes.txt", "安裝包.zip");
+        var index = tab.Local.Items.ToList().FindIndex(e => e.Name == "安裝包.zip");
+        var row = tab.Local.List.ContainerFromIndex(index)!.GetVisualDescendants().OfType<Grid>().First();
+        var from = row.TranslatePoint(new Point(40, 10), window)!.Value;
+        var to = tab.Remote.TranslatePoint(new Point(tab.Remote.Bounds.Width / 2, tab.Remote.Bounds.Height / 2), window)!.Value;
+        row.RaiseEvent(new PointerPressedEventArgs(row, pointer, window, from, 0, held, KeyModifiers.None));
+        row.RaiseEvent(new PointerEventArgs(InputElement.PointerMovedEvent, row, pointer, window, to, 0, held, KeyModifiers.None));
+        require(tab.Local.Chosen.Count == 2, "A drag loses the choice.");
+        tab.Local.List.RaiseEvent(new PointerReleasedEventArgs(tab.Local.List, pointer, window, to, 0, let, KeyModifiers.None, MouseButton.Left));
+        conflicts = await Comes<ConflictWindow>();
+        require(conflicts is not null && Says(conflicts, "共 ") , "Dragging to the other side does not start a transfer.");
+        conflicts?.Close();
+        await Until(() => !tab.IsBusy);
+
+        // Progress, one more that waits, and cancel.
+        const string big = "backup-2026-11-完整資料庫匯出與設定檔.tar.gz";
+        server.Slow = 25;
+        Choose(tab.Remote, big);
+        Click(tab.DownloadButton);
+        require(await Until(() => tab.IsTransferring), "A download does not start.");
+        require(await Until(() => tab.Panel.StartsWith("上一個傳輸：", StringComparison.Ordinal)), $"The line of the one before reads as if about this one: {tab.Panel}");
+        Choose(tab.Remote, "run.sh");
+        Click(tab.DownloadButton);
+        await settle(3800);
+        require(tab.Panel.Contains("MB", StringComparison.Ordinal) && tab.Panel.Contains("/秒", StringComparison.Ordinal) && tab.Panel.Contains("剩 ", StringComparison.Ordinal), $"The progress does not say how far, how fast and how long: {tab.Panel}");
+        await Sizes("files-progress");
+        Click(PanelButton("取消等待中的"));
+        Click(PanelButton("取消"));
+        require(await Until(() => !tab.IsBusy) && tab.Panel.Contains("已取消", StringComparison.Ordinal), $"Cancel does not end the transfer: {tab.Panel}");
+        require(!tab.IsTransferring && !Directory.EnumerateFiles(local, "*.part").Any() && !File.Exists(Path.Combine(local, big)), "Something is left of a cancelled download.");
+
+        // The connection is lost, and the transfer goes on after the next sign-in.
+        server.Slow = 2;
+        server.LoseAfter = Large / 2;
+        Choose(tab.Remote, big);
+        Click(tab.DownloadButton);
+        require(await Until(() => tab.Panel.Contains("連線中斷，已傳 ", StringComparison.Ordinal), 20000) && tab.State == TabState.Ended && tab.IsBusy, $"A lost connection is not said: {tab.Panel}");
+        require(!tab.IsTransferring && PanelButton("重新連線並繼續").IsEnabled && Directory.EnumerateFiles(local, "*.part").Count() == 1, "After a lost connection the unfinished file or the button is missing.");
+        // A chosen row has one colour also with the keyboard on it, which is shown by an outline.
+        if (tab.Local.List.GetVisualDescendants().OfType<ListBoxItem>().FirstOrDefault(r => r.IsSelected) is { } chosenRow)
+        {
+            chosenRow.Focus(NavigationMethod.Directional);
+            await settle(200);
+            var painted = chosenRow.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.ContentPresenter>().First().Background as Avalonia.Media.ISolidColorBrush;
+            require(painted?.Color == (Look.Selected as Avalonia.Media.ISolidColorBrush)?.Color, "A chosen row with the keyboard has another colour.");
+        }
+        await Sizes("files-lost");
+
+        // Signed in anew as another: the unfinished file is not touched there, whatever stands at its path.
+        {
+            var first = new FilesTab(window, host);
+            window.Add(first);
+            window.Select(first);
+            var own = Server();
+            var target = Directory.CreateDirectory(Path.Combine(local, "報表")).FullName;
+            first.Pretend(own, target);
+            require(await Shows(first.Local, target) && await Shows(first.Remote, "/data/demo"), "The second file tab does not show its folders.");
+            File.WriteAllBytes(Path.Combine(target, "upload.bin"), new byte[200_000]);
+            await first.Local.Reload();
+            // The connection goes while the content is sent, so the unfinished file stays on the server.
+            own.LoseOnUpload = true;
+            Choose(first.Local, "upload.bin");
+            Click(first.UploadButton);
+            var upload = await Comes<Ask>();
+            if (upload is not null)
+            {
+                await settle(700);
+                Press(upload, "開始上傳");
+            }
+            require(await Until(() => first.Panel.Contains("連線中斷，已傳 ", StringComparison.Ordinal)), $"The upload does not lose its connection: {first.Panel}");
+            var other = Server();
+            foreach (var (path, node) in own.Nodes) other.Nodes[path] = node;
+            var parts = other.Nodes.Keys.Count(path => path.EndsWith(".part", StringComparison.Ordinal));
+            var had = other.Nodes.Count;
+            first.Pretend(other, user: "another");
+            require(parts == 1 && await Until(() => first.Panel.Contains("主機或帳號已經改變", StringComparison.Ordinal)), $"Another account is not noticed: {first.Panel}");
+            Click(first.Content.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == "放棄" && b.IsEffectivelyVisible));
+            require(await Until(() => !first.IsBusy && first.Panel.Contains("可能留下未完成的暫存檔", StringComparison.Ordinal)) && other.Nodes.Count == had, $"Giving up removes something on another server: {first.Panel}");
+            window.Close(first);
+            File.Delete(Path.Combine(target, "upload.bin"));
+            window.Select(tab);
+        }
+        var again = Server();
+        tab.Pretend(again);
+        require(await Until(() => !tab.IsBusy, 20000) && File.ReadAllBytes(Path.Combine(local, big)).AsSpan().SequenceEqual(again.Nodes["/data/demo/" + big].Data), $"The transfer does not go on by itself: {tab.Panel}");
+        require(tab.State == TabState.Connected && await Shows(tab.Remote, "/data/demo") && await Until(() => tab.Local.Items.Any(e => e.Name == big)), "After going on the panes are not as they should be.");
+        server = again;
+        File.Delete(Path.Combine(local, big));
+
+        // Delete, rename and new folder on the host. First a delete that fails as nothing expects.
+        server.Breaks = true;
+        Choose(tab.Remote, "run.sh");
+        Key(tab.Remote.List, Avalonia.Input.Key.Delete);
+        sure = await Comes<Ask>();
+        if (sure is not null)
+        {
+            await settle(700);
+            Press(sure, "刪除");
+        }
+        require(await Until(() => tab.Remote.Note.Contains("刪除沒有完成", StringComparison.Ordinal)), $"A delete that fails says nothing: {tab.Remote.Note}");
+        server.Breaks = false;
+        Choose(tab.Remote, "conf", "run.sh");
+        Key(tab.Remote.List, Avalonia.Input.Key.Delete);
+        sure = await Comes<Ask>();
+        require(sure is not null && Says(sure, "1 個資料夾、2 個檔案") && Says(sure, "找不回來"), "Deleting does not ask with the number.");
+        if (sure is not null)
+        {
+            await settle(700);
+            save(sure, "files-delete");
+            Press(sure, "刪除");
+        }
+        require(await Until(() => tab.Remote.Items.All(e => e.Name != "conf" && e.Name != "run.sh")) && !server.Nodes.ContainsKey("/data/demo/conf/nginx.conf"), "Delete did not delete.");
+        Choose(tab.Remote, "notes.txt");
+        Key(tab.Remote.List, Avalonia.Input.Key.F2);
+        var naming = await Comes<NameWindow>();
+        if (naming is not null)
+        {
+            var box = naming.GetVisualDescendants().OfType<TextBox>().First();
+            require(box.SelectedText == "notes", "Renaming does not select the name without its ending.");
+            box.Text = "a/b";
+            Press(naming, "確定");
+            require(naming.IsVisible, "A name with a slash is taken.");
+            box.Text = "筆記.txt";
+            await settle(200);
+            save(naming, "files-rename");
+            Press(naming, "確定");
+        }
+        require(naming is not null && await Until(() => server.Nodes.ContainsKey("/data/demo/筆記.txt")), "F2 does not rename.");
+        Key(tab.Remote.List, Avalonia.Input.Key.N, KeyModifiers.Control | KeyModifiers.Shift);
+        naming = await Comes<NameWindow>();
+        if (naming is not null)
+        {
+            naming.GetVisualDescendants().OfType<TextBox>().First().Text = "logs";
+            Press(naming, "確定");
+        }
+        require(naming is not null && await Until(() => tab.Remote.Note.Contains("已經有同名", StringComparison.Ordinal)), "A new folder over an old one is not refused.");
+        Key(tab.Local.List, Avalonia.Input.Key.N, KeyModifiers.Control | KeyModifiers.Shift);
+        naming = await Comes<NameWindow>();
+        if (naming is not null)
+        {
+            naming.GetVisualDescendants().OfType<TextBox>().First().Text = "新資料夾";
+            Press(naming, "確定");
+        }
+        require(naming is not null && await Until(() => Directory.Exists(Path.Combine(local, "新資料夾"))), "No new folder on this computer.");
+
+        // Only on Windows is anything deleted here, and only into the recycle bin.
+        if (OperatingSystem.IsWindows())
+        {
+            var doomed = Path.Combine(local, "to-the-bin.txt");
+            File.WriteAllText(doomed, "made up");
+            string[] gone = [doomed, Path.Combine(local, "設定")];
+            var bin = Path.Combine(Path.GetPathRoot(doomed)!, "$Recycle.Bin", System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value);
+            HashSet<string> Records() => Directory.Exists(bin) ? [.. Directory.EnumerateFiles(bin, "$I*")] : [];
+            var earlier = Records();
+            var report = await RecycleBin.Move(gone, window.TryGetPlatformHandle()?.Handle ?? 0, CancellationToken.None);
+            require(report is { Files: 1, Folders: 1, Failed.Count: 0, Destroyed.Count: 0 } && !File.Exists(doomed), $"The recycle bin did not take them: {string.Join(' ', report.Failed.Select(f => f.Reason))}");
+            // Gone from the folder is not enough. A $I file of the bin names where its $R file came from; only ours are removed.
+            var found = 0;
+            foreach (var record in Records().Except(earlier))
+            {
+                var bytes = File.ReadAllBytes(record);
+                if (bytes.Length < 28) continue;
+                var start = BitConverter.ToInt64(bytes, 0) == 2 ? 28 : 24;
+                var origin = System.Text.Encoding.Unicode.GetString(bytes, start, (bytes.Length - start) & ~1).Split('\0')[0];
+                if (!gone.Any(path => origin.EndsWith(Path.Combine("files-local", Path.GetFileName(path)), StringComparison.OrdinalIgnoreCase))) continue;
+                var kept = Path.Combine(bin, "$R" + Path.GetFileName(record)[2..]);
+                if (Directory.Exists(kept)) Directory.Delete(kept, true);
+                else if (File.Exists(kept)) File.Delete(kept);
+                else continue;
+                File.Delete(record);
+                found++;
+            }
+            require(found == 2, $"{found} of 2 are in the recycle bin.");
+        }
+        else require(tab.Menu(tab.Local).Items.OfType<MenuItem>().All(i => i.Header as string is { } header && !header.Contains("刪除", StringComparison.Ordinal)), "Deleting here is offered without a recycle bin.");
+
+        // Closing asks while a transfer runs.
+        server.Slow = 25;
+        Choose(tab.Remote, big);
+        Click(tab.DownloadButton);
+        require(await Until(() => tab.IsTransferring), "The last download does not start.");
+        window.Close(tab);
+        sure = await Comes<Ask>();
+        require(sure is not null && Says(sure, "傳輸還沒完成") && window.Tabs.Contains(tab), "A tab with a transfer closes without a question.");
+        if (sure is not null)
+        {
+            await settle(300);
+            save(sure, "files-close");
+            Press(sure, "取消");
+        }
+        await settle(200);
+        require(window.Tabs.Contains(tab) && tab.IsTransferring, "A refused close stops the transfer.");
+        window.Close(tab);
+        sure = await Comes<Ask>();
+        if (sure is not null)
+        {
+            await settle(700);
+            Press(sure, "停止並關閉");
+        }
+        require(await Until(() => !window.Tabs.Contains(tab)) && await Until(() => !Directory.EnumerateFiles(local, "*.part").Any()), "Closing leaves the tab or the unfinished file.");
+        require(window.Tabs.Contains(terminal) && terminal.State == TabState.Connected, "Closing the file tab touches the terminal.");
+
+        (window.Width, window.Height) = size;
+        window.Select(terminal);
+        window.Book.Change(_ => before);
+        return measured;
+    }
+}

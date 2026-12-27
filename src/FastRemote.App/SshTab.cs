@@ -14,7 +14,7 @@ using FastRemote.Terminal;
 
 namespace FastRemote.App;
 
-internal sealed class SshTab : Tab
+internal sealed class SshTab : SshSignInTab<SshTerminal>
 {
     // A server that asks questions without reading the answers cannot fill the memory.
     private const int MostWaiting = 4 * 1024 * 1024;
@@ -28,8 +28,6 @@ internal sealed class SshTab : Tab
     // The keyboard was last in the search or the list of commands, not in the terminal.
     private bool _inBox;
     private Link? _link;
-    private CancellationTokenSource? _stop;
-    private Trial.Connection? _trial;
 
     /// <summary>One connection and what waits to be sent to it.</summary>
     private sealed class Link(SshTerminal terminal)
@@ -81,7 +79,7 @@ internal sealed class SshTab : Tab
             if (e.Key == Key.F) OpenFind();
             else OpenSnippets();
         }, RoutingStrategies.Tunnel);
-        _tools = [Tool("尋找", "尋找（Ctrl+Shift+F）", OpenFind), Tool("常用指令", "常用指令（Ctrl+Shift+P）", OpenSnippets)];
+        _tools = [Tool("尋找", "尋找（Ctrl+Shift+F）", OpenFind), Tool("常用指令", "常用指令（Ctrl+Shift+P）", OpenSnippets), Tool("檔案", "傳送檔案", OpenFiles)];
         // Only while the terminal is shown, and what lies over it goes with it.
         _screen.PropertyChanged += (_, e) =>
         {
@@ -104,6 +102,8 @@ internal sealed class SshTab : Tab
     }
 
     public override IReadOnlyList<Control> Tools => _tools;
+    /// <summary>With another account the file tab is one too, and asks with the same name.</summary>
+    public void OpenFiles() => Window.OpenFiles(Listed, Another, Typed);
     public bool ShowsTerminal => _screen.IsVisible;
     /// <summary>For the self-test.</summary>
     public FindBar Finder => _find;
@@ -207,178 +207,20 @@ internal sealed class SshTab : Tab
         _view.Redraw();
     }
 
-    protected override async void ConnectNow()
-    {
-        End();
-        var stop = _stop = new CancellationTokenSource();
-        try { await SignIn(stop.Token); }
-        catch (OperationCanceledException) { /* The tab was closed. */ }
-        // A late failure of an attempt that was cancelled or replaced says nothing about the one after it.
-        catch (SshFailure failure) { if (!stop.IsCancellationRequested) ShowFailure(failure); }
-        catch (Exception problem) when (problem is not OutOfMemoryException)
-        {
-            if (stop.IsCancellationRequested) return;
-            ShowCard("無法連線", problem.Message, Again());
-            Set(TabState.Ended, "無法連線");
-        }
-    }
-
-    private async Task SignIn(CancellationToken stop)
-    {
-        if (Book.Now.HasTwoServers(Host.Address, Host.RealPort))
-        {
-            ShowCard("這台主機記下了兩個不同的身分", "清單裡同一個位址和連接埠有兩個不同的指紋，FastRemote 不會替您挑一個，所以沒有連線，也沒有送出帳號或密碼。請向主機管理員確認後清除舊紀錄，下次連線時重新核對指紋。", ForgetButton(), Again());
-            Set(TabState.Ended, "身分不明確");
-            return;
-        }
-        bool IsWanted() => !stop.IsCancellationRequested;
-        var answer = await Credentials(IsWanted);
-        stop.ThrowIfCancellationRequested();
-        if (answer is not { } sign)
-        {
-            if (!IsListed) SayDeleted();
-            else NotConnected("沒有送出任何帳號或密碼。");
-            return;
-        }
-        var (account, saved) = sign;
-        if (saved && !await MayTry(account!, IsWanted)) return;
-        string? passphrase = null;
-        byte[]? password = null;
-        try
-        {
-            var user = Another ? Typed : account?.User;
-            if (saved && OperatingSystem.IsWindows()) password = Secrets.Open(account!.Secret!, account.Id.ToString());
-            else if (Another || Host.KeyFile is null || user is null)
-            {
-                while (!Window.MayAsk(this))
-                    if (!await WaitToAsk("登入這台主機需要帳號或密碼。", account, false, IsWanted)) return;
-                if (await PasswordWindow.Ask(Window.Front, Host, user, withPassword: Another || Host.KeyFile is null) is not { } typed) { stop.ThrowIfCancellationRequested(); NotConnected("沒有送出任何帳號或密碼。"); return; }
-                (user, password) = (typed.User, typed.Password);
-                if (Another) Typed = user;
-            }
-            stop.ThrowIfCancellationRequested();
-            _trial = Trial.Begin("SSH");
-
-            while (true)
-            {
-                // The turn was given up if a question had to wait. Without one this goes straight on.
-                if (saved && !await MayTry(account!, IsWanted)) return;
-                ShowCard("連線中", $"{Host.Address}，連接埠 {Host.RealPort}", Look.Button("取消", () => { _stop?.Cancel(); NotConnected("已取消。"); }));
-                Set(TabState.Connecting, "連線中");
-                int columns, rows;
-                using (_view.Enter()) (columns, rows) = (_view.Text.Columns, _view.Text.Rows);
-                // Each time round, directly before the password is handed over.
-                if (saved && !MayStillSendHere(account!)) return;
-                var settings = new SshSettings
-                {
-                    Host = Host.Address, Port = Host.RealPort, User = user!, Password = password is { Length: > 0 } ? password : null, KeyFile = Another ? null : Host.KeyFile, KeyPassphrase = passphrase,
-                    Columns = columns, Rows = rows,
-                };
-                var keys = new HostKeys(Book.Now.Servers.Where(s => s.Kind != CertificateRule.Kind).Select(s => new HostKey(s.Host, s.Port, s.Kind, s.Fingerprint)));
-                HostKey? shown = null;
-                try
-                {
-                    _trial.Asked ??= _trial.Clock.ElapsedMilliseconds;
-                    // The first look at a new server ends before anything secret is sent. The person decides in peace.
-                    var terminal = await Task.Run(() => SshTerminal.Open(settings, keys, key => { shown = key; return false; }, stop), CancellationToken.None);
-                    if (stop.IsCancellationRequested) { terminal.Dispose(); return; }
-                    Begin(terminal);
-                    return;
-                }
-                catch (SshFailure failure) when (failure.Problem == SshProblem.ServerNotAccepted && shown is not null)
-                {
-                    stop.ThrowIfCancellationRequested();
-                    var state = await AcceptServer(shown, account, saved, IsWanted);
-                    stop.ThrowIfCancellationRequested();
-                    if (state is null) return;
-                    // Another identity was accepted for this address while the question was open.
-                    if (state == ServerState.Changed) throw new SshFailure(SshProblem.ServerChanged, "Another key is known for this address.");
-                    if (state == ServerState.New) { NotConnected("沒有接受這台主機的身分，也沒有送出密碼。"); return; }
-                    stop.ThrowIfCancellationRequested();
-                }
-                catch (SshFailure failure) when (failure.Problem == SshProblem.KeyFileLocked)
-                {
-                    stop.ThrowIfCancellationRequested();
-                    while (!Window.MayAsk(this))
-                        if (!await WaitToAsk("金鑰檔需要密碼。", account, saved, IsWanted)) return;
-                    if (await PasswordWindow.Passphrase(Window.Front, Host, again: passphrase is not null) is not { } typed) { NotConnected("金鑰檔沒有開啟。"); return; }
-                    passphrase = typed;
-                    stop.ThrowIfCancellationRequested();
-                }
-                catch (SshFailure failure) when (failure.Problem == SshProblem.WrongSignIn && saved && !stop.IsCancellationRequested)
-                {
-                    Refuse(account!);
-                    throw;
-                }
-            }
-        }
-        finally { if (password is not null) System.Security.Cryptography.CryptographicOperations.ZeroMemory(password); }
-    }
-
-    /// <summary>New when the server is not accepted, null when the question is not wanted any more.</summary>
-    private async Task<ServerState?> AcceptServer(HostKey key, Account? account, bool saved, Func<bool> isWanted)
-    {
-        var server = new KnownServer(key.Host, key.Port, key.Kind, key.Fingerprint);
-        while (!Window.MayAsk(this))
-            if (!await WaitToAsk("第一次連到這台主機，要請您核對主機的身分。", account, saved, isWanted)) return null;
-        // Another tab can have accepted this address while this one waited.
-        if (Book.Now.StateOf(server) is var known and not ServerState.New) return known;
-        var good = await Ask.Show(Window.Front, "第一次連到這台主機", $"請和主機管理員核對指紋，確認沒有連到假的主機。之後指紋不同就會停止連線。", "指紋正確，連線", careful: true,
-            more: Look.Column(6, Look.Text($"{key.Host}，連接埠 {key.Port}", Look.Quiet), Fingerprint(key)));
-        if (!good) return ServerState.New;
-        // Against the list as it is now: another tab can have accepted this address while the question was open.
-        await Window.Change(() => Book.Change(i => i.WithServer(server)));
-        // One that could not be saved is not accepted: nothing is sent, and the question does not come round again and again.
-        return Book.Now.StateOf(server);
-    }
-
-    private static SelectableTextBlock Fingerprint(HostKey key) => new() { Text = $"{key.Kind}\nSHA256:{key.Fingerprint}", FontFamily = Look.Fixed, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
-
-    private void NotConnected(string text)
-    {
-        ShowCard("尚未連線", text, Again("連線"));
-        Set(TabState.Ended, "尚未連線");
-    }
-
-    private void ShowFailure(SshFailure failure)
-    {
-        var (title, text) = failure.Problem switch
-        {
-            SshProblem.WrongSignIn => ("登入被拒絕", "主機不接受這組帳號、密碼或金鑰。密碼只送出一次，不會自動重試。"),
-            SshProblem.ServerChanged => ("主機身分和上次不同，已停止連線", "可能是主機重灌過，也可能有人冒充這台主機。沒有送出帳號或密碼。請先向主機管理員確認。"),
-            SshProblem.Unreachable => ("主機沒有回應", "可能是主機關機、位址或連接埠不對，或被防火牆擋下。"),
-            SshProblem.NoCommonSecurity => ("主機的加密方式太舊", "這台主機只提供已知有弱點的加密方式，所以沒有連線。請管理員更新主機的 SSH。"),
-            SshProblem.KeyFile => ("金鑰檔無法使用", "找不到金鑰檔，或格式不支援。"),
-            _ => ("無法連線", failure.Message),
-        };
-        if (failure.Problem == SshProblem.ServerChanged) ShowCard(title, text, ForgetButton(), Again());
-        else ShowCard(title, text, Again());
-        NothingSent = !failure.SignInBegan;
-        if (_trial is not null) _trial.End = failure.Problem.ToString();
-        Set(TabState.Ended, title);
-    }
-
-    private Button ForgetButton() => Look.Button("主機已重灌，重新確認身分", Forget);
-
-    private async void Forget()
-    {
-        // Only from the card that the person sees.
-        if (Window.Current != this) return;
-        if (!await Ask.Show(Window.Front, "忘記這台主機原本的身分？", $"只有在管理員確認 {Host.Address} 已重灌或更換金鑰時才這樣做。下次連線會請您核對新的指紋。", "已向管理員確認", danger: true)) return;
-        await Window.Change(() =>
-        {
-            Book.Change(i => i.WithoutServers(Host.Address, Host.RealPort));
-            Connect();
-        });
-    }
-
     // The open connection
 
-    private void Begin(SshTerminal terminal)
+    protected override Task<SshTerminal> Open(SshSettings settings, HostKeys keys, Func<HostKey, bool> accept, CancellationToken stop)
+    {
+        int columns, rows;
+        using (_view.Enter()) (columns, rows) = (_view.Text.Columns, _view.Text.Rows);
+        var sized = settings with { Columns = columns, Rows = rows };
+        return Task.Run(() => SshTerminal.Open(sized, keys, accept, stop), CancellationToken.None);
+    }
+
+    protected override void Begin(SshTerminal terminal)
     {
         var link = _link = new Link(terminal);
         using (_view.Enter()) _parser.Take("\ec"u8);
-        _trial!.SignedIn = _trial.Clock.ElapsedMilliseconds;
         ShowScreen();
         Set(TabState.Connected, "已連線");
         // Not while a search or a question is in front. The main window gives the keyboard on when it comes back.
@@ -497,21 +339,15 @@ internal sealed class SshTab : Tab
         else _view.Focus();
     }
 
-    private void End()
+    protected override void End()
     {
-        _stop?.Cancel();
+        base.End();
         if (_link is not { } link) return;
         _link = null;
         link.Resize?.Stop();
         link.Out.Writer.TryComplete();
         // Saying goodbye can take a while when the server is gone.
         Task.Run(link.Terminal.Dispose);
-    }
-
-    protected override void CancelAttempt()
-    {
-        End();
-        if (_trial is not null) _trial.End = "已取消";
     }
 
     public override void Close()
