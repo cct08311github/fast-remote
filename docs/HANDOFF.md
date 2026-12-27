@@ -1,6 +1,6 @@
 # FastRemote 交接
 
-**接力棒：** 可接手（Claude 於 2026-12-27 交棒）。這一棒的提交在 `claude/project-thread-2iyx23`（從工作分支 `claude/project-thread-42tvvt` 分出，還沒合併回去）；下一棒從這個分支接著做。
+**接力棒：** 進行中（Claude，2026-12-27 23:50）。分支 `claude/project-thread-fjibj4`，從 `claude/project-thread-2iyx23` 接著做；正在送 ai-review，通過後開 PR 合回工作分支 `claude/project-thread-42tvvt`。
 
 步驟見 [relay.md](relay.md)，歷程、決定與各項細節見 [handover/README.md](handover/README.md)。
 
