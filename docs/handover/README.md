@@ -23,7 +23,7 @@
   - **還沒開始：** 全螢幕（含多螢幕）、獨立視窗、深色外觀。
 - 之後：每條連線一個 AppContainer（做法見下面），再合併成一次 Windows 檢查（標籤 `check-release`）。
 - **錯誤日誌：在分支 `claude/project-thread-pj7jzu`，PR 目標是工作分支。** 錯誤、崩潰與不正常結束記在 `%LOCALAPPDATA%\FastRemote\Logs\`，格式見 `fast-common/log/SPEC.md`；沒有主機、帳號、密碼、訊息或畫面內容。Fable 與 Gemini 都還沒審。
-  - fast-common 是子模組，固定在 `9f8e8ac`（它的 PR 13）。複製後先執行 `git submodule update --init`；工作流程的 checkout 都加了 `submodules: true`。
+  - fast-common 是子模組，固定在 `f40aa5c`（它的 PR 13）。複製後先執行 `git submodule update --init`；工作流程的 checkout 都加了 `submodules: true`。
   - 只有主程式寫。連線程序權限較低，寫不進那個資料夾；它的錯誤代碼與結束代碼由所屬頁籤記下。自我測試不寫。
   - 新增會失敗的動作時，在 `Stage.cs` 加一個名字，並在處理例外的地方呼叫 `ErrorLog.Error`。密碼錯誤、使用者取消不記。
   - `tools/check-log.ps1` 在 Windows 檢查裡強制結束正式建置的程式，再確認下次啟動有記下。
