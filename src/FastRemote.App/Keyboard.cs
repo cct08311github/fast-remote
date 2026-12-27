@@ -35,6 +35,8 @@ internal static unsafe partial class Keyboard
     private static readonly GrabRule<RdpProcess> Grabs = new();
     private static readonly BarGuard<RdpProcess> OffBar = new();
     private static readonly HeldWindow Dragged = new();
+    // When the bars were looked at before.
+    private static long _barsLookedAt;
     private static readonly LatePress Late = new();
     // The visible windows of connections, for the look at the bars.
     private static readonly List<nint> Shown = [];
@@ -240,7 +242,12 @@ internal static unsafe partial class Keyboard
     // Took the keyboard too often, or covered a bar too often.
     private static void End(RdpProcess connection, string why = RdpProcess.Grabbing)
     {
-        Note(why == RdpProcess.Grabbing ? "a connection took the keyboard again and again, it is ended" : "a connection covered the bar again and again, it is ended");
+        Note(why switch
+        {
+            RdpProcess.Grabbing => "a connection took the keyboard again and again, it is ended",
+            RdpProcess.Covering => "a connection covered the bar again and again, it is ended",
+            _ => "it cannot be made sure that the bar is free, the connection is ended",
+        });
         // While its window is still there: the front goes from it to this program, never away from another one.
         if (ProcessOf(GetForegroundWindow()) == connection.Id)
         {
@@ -258,8 +265,17 @@ internal static unsafe partial class Keyboard
     /// </summary>
     private static bool KeepOffBars(MainWindow? main, (nint Window, bool IsOwn) held, long now)
     {
+        var since = now - _barsLookedAt;
+        _barsLookedAt = now;
         if (main is null || !Watchdog.HasAny) return false;
-        var bars = main.Bars.ToList();
+        List<PlaceBox> bars;
+        // Without them nothing is known. The rest of the look, about the keyboard, goes on, and the next one asks again.
+        try { bars = [.. main.Bars]; }
+        catch (Exception problem) when (problem is not OutOfMemoryException)
+        {
+            Note($"the places of the bars are not known: {problem.GetType().Name}");
+            return false;
+        }
         if (bars.Count == 0) return false;
         Shown.Clear();
         EnumWindows(&AddShown, 0);
@@ -277,8 +293,9 @@ internal static unsafe partial class Keyboard
                 var on = bars.FindIndex(bar => BarRule.Covers(its, bar, isCloaked));
                 if (on < 0) continue;
                 isCovered = true;
-                // Not moved and not counted while the button is held, and seen to at the first look after it.
-                if (BarRule.Waits(window, held.Window, held.IsOwn) || Watchdog.Find(ProcessOf(window)) is not { } connection) continue;
+                if (Watchdog.Find(ProcessOf(window)) is not { } connection) continue;
+                // Not moved and not counted while the button is held, for as long as the connection has time for that.
+                if (BarRule.Waits(window, held.Window, held.IsOwn) && OffBar.Stays(connection, now, since)) continue;
                 var (move, end) = OffBar.Act(connection, window, now);
                 if (move)
                 {
@@ -294,7 +311,7 @@ internal static unsafe partial class Keyboard
             catch (Exception problem) when (problem is not OutOfMemoryException)
             {
                 Note($"a window of a connection could not be kept off the bar: {problem.GetType().Name}");
-                if (Watchdog.Find(ProcessOf(window)) is { } connection) End(connection, RdpProcess.Covering);
+                if (Watchdog.Find(ProcessOf(window)) is { } connection) End(connection, RdpProcess.Unseen);
             }
         }
         return isCovered;

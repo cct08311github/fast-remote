@@ -201,35 +201,53 @@ public sealed class BarRuleTests
     }
 
     [Fact]
-    public void NothingIsHeldForLongerThanTheMost()
+    public void APressOnAWindowOfTheProgramHoldsAlsoAfterASlowLook()
     {
         var held = new HeldWindow();
         held.Look(false, false, 0, false, 1000);
-        Assert.Equal((7, true), held.Look(true, true, 7, true, 1030));
-        Assert.Equal((7, true), held.Look(true, false, 0, false, 1000 + HeldWindow.Most));
-        Assert.Equal(default, held.Look(true, false, 0, false, 1001 + HeldWindow.Most));
+        Assert.Equal((7, true), held.Look(true, true, 7, true, 1250));
     }
 
     [Fact]
-    public void PressingAgainBetweenLooksDoesNotStartTheTimeAgain()
+    public void PressingAgainAndAgainKeepsTheBarHiddenForASmallPartOfTheTime()
     {
-        var held = new HeldWindow();
-        held.Look(false, false, 0, false, 0);
-        for (var now = 30; now <= HeldWindow.Most; now += 30) Assert.Equal((7, false), held.Look(true, true, 7, false, now));
-        Assert.Equal(default, held.Look(true, true, 7, false, HeldWindow.Most + 30));
-        // A click that was over before the look is no release that was seen either.
-        held.Look(false, true, 0, false, HeldWindow.Most + 60);
-        Assert.Equal(default, held.Look(true, true, 7, false, HeldWindow.Most + 90));
+        var (held, guard) = (new HeldWindow(), new BarGuard<string>());
+        var (covered, wasDown) = (0, false);
+        for (var now = 0; now < 600_000; now += 30)
+        {
+            var isDown = now % 3000 >= 30;
+            var its = held.Look(isDown, isDown && !wasDown, isDown && !wasDown ? 7 : 0, true, now);
+            if (BarRule.Waits(7, its.Window, its.IsOwn) && guard.Stays(One, now, 30)) covered += 30;
+            wasDown = isDown;
+        }
+        Assert.InRange(covered, 1, 600_000 / 5);
     }
 
     [Fact]
-    public void AfterTheButtonsWereSeenUpItIsHeldAgain()
+    public void ADragOfAFewSecondsMovesAndCountsNothing()
     {
-        var held = new HeldWindow();
-        held.Look(false, false, 0, false, 0);
-        held.Look(true, true, 7, true, 30);
-        held.Look(false, false, 0, false, 2 * HeldWindow.Most);
-        Assert.Equal((7, true), held.Look(true, true, 7, true, 2 * HeldWindow.Most + 30));
+        var guard = new BarGuard<string>();
+        for (var now = 0; now <= 2000; now += 30) Assert.True(guard.Stays(One, now, 30));
+        Assert.False(guard.HasMovedRecently(2000));
+    }
+
+    [Fact]
+    public void EachConnectionHasItsOwnTimeAndItComesBack()
+    {
+        var guard = new BarGuard<string>();
+        var looks = BarGuard<string>.MostHeld / BarGuard<string>.Step;
+        for (var i = 0; i < looks; i++)
+        {
+            Assert.True(guard.Stays(One, i * 250, 60_000));
+            // Another window of the same connection at the same look takes no more of it.
+            Assert.True(guard.Stays(One, i * 250, 60_000));
+        }
+        Assert.False(guard.Stays(One, looks * 250, 250));
+        Assert.True(guard.Stays(Two, looks * 250, 250));
+        Assert.True(guard.Stays(One, BarGuard<string>.Long, 250));
+        Assert.False(guard.Stays(One, BarGuard<string>.Long + 1, 250));
+        guard.Forget(One);
+        Assert.True(guard.Stays(One, BarGuard<string>.Long + 2, 250));
     }
 
     [Fact]

@@ -126,6 +126,10 @@ public sealed class PromptClicks
 
     // The keyboard can arrive a moment after the press. An older press is about something else.
     private const long Fresh = 1000, Arrival = 500;
+    // For so long after a click, at most, a held button keeps it from running out of time.
+    private const long LongestHeld = 10_000;
+    private long _takenAt;
+    private bool _isReleased;
     // Where each prompt is, and since when it could be clicked there, and since when it is there at all. At this look and at
     // the one before.
     private Dictionary<nint, (SeenPrompt Prompt, long Since, long Placed)> _seen = [], _before = [];
@@ -160,8 +164,13 @@ public sealed class PromptClicks
             (_on, _early, _pressedAt) = (counts ? underPointer : 0, isPrompt && !counts && underPointer != Answering ? underPointer : 0, now);
             if (underPointer != Answering) Answering = 0;
         }
-        // While it is held, a click that the program has not yet seen to does not run out of time.
-        else if (isDown && _toFront != 0) _clickedAt = now;
+        // While the press of a click is held, one that the program has not yet seen to does not run out of time. Not for long,
+        // and not again once the button was up.
+        if (_toFront != 0)
+        {
+            if (isNew || !isDown) _isReleased = true;
+            else if (!_isReleased && now - _takenAt <= LongestHeld) _clickedAt = now;
+        }
         (_isDown, _isMainDown, _under) = (isDown, isMainDown, underPointer);
         return isNew ? underPointer : 0;
     }
@@ -219,6 +228,7 @@ public sealed class PromptClicks
         _on = 0;
         if (on == 0 || on == Answering || now - _pressedAt > Fresh) return 0;
         (Answering, _arrived, _clickedAt, _toFront) = (on, false, now, on);
+        (_takenAt, _isReleased) = (now, !_isDown);
         return on;
     }
 

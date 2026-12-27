@@ -238,6 +238,24 @@ public sealed class PromptTests
         Assert.Equal(0, clicks.Answering);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AHeldButtonKeepsAClickOnlyForSoLongAndNotAfterItWasUp(bool wasUp)
+    {
+        var clicks = Seeing(Prompt);
+        Look(clicks, true, true, Prompt, 30, Prompt);
+        if (wasUp) Look(clicks, false, false, Prompt, 60, Prompt);
+        var dropped = 0;
+        for (var now = 90; now <= 20_000 && dropped == 0; now += 30)
+        {
+            Look(clicks, true, false, Prompt, now, Prompt);
+            clicks.Focus(Other, now);
+            if (clicks.Answering == 0) dropped = now;
+        }
+        Assert.InRange(dropped, wasUp ? 500 : 10_000, wasUp ? 600 : 10_600);
+    }
+
     [Fact]
     public void APressElsewhereLeavesNothingToBringForward()
     {

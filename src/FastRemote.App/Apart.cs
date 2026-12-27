@@ -109,7 +109,7 @@ internal sealed partial class MainWindow
     public IEnumerable<Window> Frames => [this, .. _apart.Values];
     /// <summary>
     /// The places on the screen now that tell the person which host they are at, in pixels of the desktop: the bars over
-    /// pictures, and out of full screen, with a connection in the current tab, the head of that tab and the status line.
+    /// pictures, and out of full screen the strip of the tabs and the status line, whichever tab is in front.
     /// </summary>
     public IEnumerable<PlaceBox> Bars
     {
@@ -118,14 +118,8 @@ internal sealed partial class MainWindow
             if (BoxOf(this, _bar) is { } own) yield return own;
             foreach (var window in _apart.Values)
                 if (BoxOf(window, window.Bar) is { } its) yield return its;
-            // In full screen neither of the two is shown.
-            if (!OperatingSystem.IsWindows() || Current is not RdpTab { ProcessId: not 0 } current) yield break;
-            // Only the part of the head that the strip shows.
-            if (HeadOf(current) is { } head && _heads.FindAncestorOfType<ScrollViewer>() is { } strip && BoxOf(this, head) is { } all && BoxOf(this, strip) is { } shown)
-            {
-                var seen = new PlaceBox(Math.Max(all.Left, shown.Left), Math.Max(all.Top, shown.Top), Math.Min(all.Right, shown.Right), Math.Min(all.Bottom, shown.Bottom));
-                if (seen.Right > seen.Left && seen.Bottom > seen.Top) yield return seen;
-            }
+            // In full screen neither of the two is shown. Only the part of the strip that shows.
+            if (_heads.FindAncestorOfType<ScrollViewer>() is { } strip && BoxOf(this, strip) is { } tabs) yield return tabs;
             if (BoxOf(this, _foot) is { } foot) yield return foot;
         }
     }

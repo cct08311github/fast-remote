@@ -18,6 +18,7 @@ internal sealed partial class RdpProcess : IDisposable
     /// <summary>The text of that report when it was ended for taking the keyboard again and again.</summary>
     public const string Grabbing = "keyboard";
     public const string Covering = "bar";
+    public const string Unseen = "bar unseen";
     private readonly ReportLimit _limit = new();
     private readonly ConnectionProcess _process;
     private readonly Channel<SessionCommand> _commands = Channel.CreateUnbounded<SessionCommand>(new UnboundedChannelOptions { SingleReader = true });
@@ -228,7 +229,7 @@ internal sealed partial class RdpProcess : IDisposable
 
     /// <summary>
     /// Ends a process that takes the keyboard again and again (<see cref="Grabbing"/>), or keeps covering the bar
-    /// (<see cref="Covering"/>), and tells the tab as of other bad behaviour. One whose tab is closing gets no more time to
+    /// (<see cref="Covering"/>), or one for which it cannot be made sure that the bar is free (<see cref="Unseen"/>), and tells the tab as of other bad behaviour. One whose tab is closing gets no more time to
     /// end by itself, and there is nobody to tell.
     /// </summary>
     public void EndForMisbehaving(string why)

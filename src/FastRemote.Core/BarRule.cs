@@ -76,11 +76,22 @@ public sealed class BarGuard<T> where T : notnull
     /// </summary>
     public const int MostInLong = 60;
 
+    /// <summary>
+    /// For so long within <see cref="Long"/>, in milliseconds, the windows of a connection are left on a bar because a button
+    /// is held. Longer than a drag usually takes.
+    /// </summary>
+    public const int MostHeld = 5000;
+
+    /// <summary>One look counts for no more than this, the longest time between two looks.</summary>
+    public const int Step = 250;
+
     private sealed class Moves
     {
         public readonly Queue<long> Times = [];
         public readonly Dictionary<nint, long> Last = [];
-        public long MovedAt;
+        public long? MovedAt, StayedAt;
+        public readonly Queue<(long At, int For)> Stayed = [];
+        public int Total;
     }
 
     private readonly Dictionary<T, Moves> _all = [];
@@ -99,6 +110,23 @@ public sealed class BarGuard<T> where T : notnull
         return (true, its.Times.Count > MostInLong || its.Times.Count(at => now - at < Span) > Most);
     }
 
+    /// <summary>
+    /// A window of this connection is on a bar while a button is held: whether it may stay at this look. The time since the
+    /// look before counts against <see cref="MostHeld"/>, once however many of its windows are there.
+    /// </summary>
+    /// <param name="since">Since the look before, in milliseconds.</param>
+    public bool Stays(T who, long now, long since)
+    {
+        if (!_all.TryGetValue(who, out var its)) _all[who] = its = new();
+        if (its.StayedAt == now) return true;
+        while (its.Stayed.TryPeek(out var first) && now - first.At >= Long) its.Total -= its.Stayed.Dequeue().For;
+        var time = (int)Math.Clamp(since, 0, Step);
+        if (its.Total + time > MostHeld) return false;
+        its.Stayed.Enqueue((now, time));
+        (its.Total, its.StayedAt) = (its.Total + time, now);
+        return true;
+    }
+
     /// <summary>Whether a window of any connection was moved within <see cref="Span"/>, and can so come back.</summary>
     public bool HasMovedRecently(long now) => _all.Values.Any(its => now - its.MovedAt < Span);
 
@@ -108,7 +136,7 @@ public sealed class BarGuard<T> where T : notnull
 
 /// <summary>
 /// The window that the person may be dragging: the one that was under the pointer when a button went down, for as long as
-/// it is held. It is not moved off a bar meanwhile.
+/// it is held. It is not moved off a bar meanwhile, within what <see cref="BarGuard{T}.Stays"/> allows.
 /// </summary>
 public sealed class HeldWindow
 {
@@ -118,13 +146,7 @@ public sealed class HeldWindow
     /// </summary>
     public const int Seen = 100;
 
-    /// <summary>
-    /// For no longer than this is anything held, counted from the last look without a button down or pressed. Nobody drags
-    /// for that long, and a button that seems to stay down must not keep a window on a bar.
-    /// </summary>
-    public const int Most = 10_000;
-
-    private long? _lookedAt, _freeAt;
+    private long? _lookedAt;
     private nint _window;
     private bool _isOwn;
 
@@ -137,11 +159,11 @@ public sealed class HeldWindow
     /// <param name="isPressOwn">At a new press: what is right under the pointer belongs to the program, not only the top window.</param>
     public (nint Window, bool IsOwn) Look(bool isDown, bool wasPressed, nint pressedOn, bool isPressOwn, long now)
     {
-        if (!isDown && !wasPressed) _freeAt = now;
         var isKnown = now - _lookedAt <= Seen;
         _lookedAt = now;
         if (wasPressed || !isDown) _window = 0;
-        if (pressedOn != 0) (_window, _isOwn) = (isDown && isKnown ? pressedOn : 0, isPressOwn);
-        return _window != 0 && now - _freeAt <= Most ? (_window, _isOwn) : default;
+        // A press on a window of the program also counts after a slow look.
+        if (pressedOn != 0) (_window, _isOwn) = (isDown && (isKnown || isPressOwn) ? pressedOn : 0, isPressOwn);
+        return _window != 0 ? (_window, _isOwn) : default;
     }
 }
