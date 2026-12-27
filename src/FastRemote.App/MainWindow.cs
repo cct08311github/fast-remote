@@ -195,20 +195,23 @@ internal sealed partial class MainWindow : Window
         // Until the end of this, a window that Windows brings up by itself does not change what was chosen.
         var wasSelecting = _selecting;
         _selecting = true;
-        // Away from a text box of another tab, which would get what is typed though it cannot be seen.
-        KeepToFrame();
-        // Choosing a tab ends a search, and asks for that connection.
-        if (_search.IsVisible) _search.Hide();
-        if (OperatingSystem.IsWindows())
+        try
         {
-            Keyboard.Release();
-            if (tab is RdpTab chosen) Keyboard.PersonChose(chosen.ProcessId);
+            // Away from a text box of another tab, which would get what is typed though it cannot be seen.
+            KeepToFrame();
+            // Choosing a tab ends a search, and asks for that connection.
+            if (_search.IsVisible) _search.Hide();
+            if (OperatingSystem.IsWindows())
+            {
+                Keyboard.Release();
+                if (tab is RdpTab chosen) Keyboard.PersonChose(chosen.ProcessId);
+            }
+            if (!_apart.ContainsKey(tab)) ShowInMain(tab);
+            ShowTabs();
+            // Its window comes up, but never over another program.
+            if (isActive && !Front.IsActive) Front.Activate();
         }
-        if (!_apart.ContainsKey(tab)) ShowInMain(tab);
-        ShowTabs();
-        // Its window comes up, but never over another program.
-        if (isActive && !Front.IsActive) Front.Activate();
-        _selecting = wasSelecting;
+        finally { _selecting = wasSelecting; }
         // Away from the last connection in any case, so that nothing typed now still goes there.
         TakeKeyboardBack();
         AllowKeyboard();

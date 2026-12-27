@@ -119,17 +119,29 @@ internal sealed partial class MainWindow
         Wire(window);
         // Nothing is chosen by the activation of a window that has nothing in it yet.
         _selecting = true;
-        // Shown first, so that the content goes from one window to the other in one step and nothing in it is made anew.
-        window.Show();
-        // No connection has the keyboard while its window is moved.
-        KeepToFrame();
-        TakeKeyboardBack();
-        _contents.Children.Remove(tab.Content);
-        tab.Content.IsVisible = true;
-        window.Pictures.Children.Add(tab.Content);
-        _apart[tab] = window;
-        if (_shown == tab) ShowInMain(_tabs.FirstOrDefault(t => !_apart.ContainsKey(t)));
-        _selecting = false;
+        try
+        {
+            // Shown first, so that the content goes from one window to the other in one step and nothing in it is made anew.
+            window.Show();
+            // No connection has the keyboard while its window is moved.
+            KeepToFrame();
+            TakeKeyboardBack();
+            _contents.Children.Remove(tab.Content);
+            tab.Content.IsVisible = true;
+            window.Pictures.Children.Add(tab.Content);
+            _apart[tab] = window;
+            if (_shown == tab) ShowInMain(_tabs.FirstOrDefault(t => !_apart.ContainsKey(t)));
+        }
+        catch (Exception problem) when (problem is not OutOfMemoryException)
+        {
+            // The tab stays in the main window, with its connection.
+            _apart.Remove(tab);
+            window.Pictures.Children.Remove(tab.Content);
+            if (!_contents.Children.Contains(tab.Content)) _contents.Children.Add(tab.Content);
+            window.Done();
+            _ = Ask.Tell(this, "無法移到獨立視窗", $"分頁留在主視窗。錯誤類型：{problem.GetType().Name}");
+        }
+        finally { _selecting = false; }
         Select(tab);
     }
 
