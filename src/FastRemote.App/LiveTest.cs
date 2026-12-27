@@ -241,8 +241,9 @@ internal static partial class LiveTest
         var first = window.Current!;
         window.Open(window.Book.Now.Hosts.Single(h => h.Id == twin.Id));
         var second = window.Current!;
-        await Until(5, () => second.Detail.Length > 0, "The second host does nothing.");
-        Require(second != first && second.Detail == "等待中", $"The second host with an unproven password does not wait: {second.Detail}.");
+        // Both check the certificate first. Whether it waits shows after that, and before a process gets the password.
+        await Until(15, () => second.Detail is not ("" or "核對憑證中"), "The second host does nothing.");
+        Require(second != first && second.Detail == "等待中" && ((RdpTab)second).ProcessId == 0, $"The second host with an unproven password does not wait: {second.Detail}.");
         await Until(30, () => first.State == TabState.Ended && second.State == TabState.Ended, "The wrong password is not reported.");
         Require(second.Detail == "沒有送出密碼", $"The second host ended with: {second.Detail}.");
         window.Close(second);
@@ -857,9 +858,18 @@ internal static partial class LiveTest
             Host slow = desk with { Id = Guid.NewGuid(), Name = "沒有回應", Address = "127.0.0.1", Port = ((System.Net.IPEndPoint)silent.LocalEndpoint).Port };
             window.Book.Change(i => i with { Hosts = [slow, .. i.Hosts] });
             window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == slow.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
-            window.Open(window.Book.Now.Hosts.Single(h => h.Id == slow.Id));
-            var late = (RdpTab)window.Current!;
-            window.Select(remote);
+            // It says nothing, so only this tab is opened with the check of the certificate left out.
+            var skipped = RdpTab.SkipsCertificateForTests;
+            RdpTab late;
+            try
+            {
+                RdpTab.SkipsCertificateForTests = true;
+                window.Open(window.Book.Now.Hosts.Single(h => h.Id == slow.Id));
+                late = (RdpTab)window.Current!;
+                window.Select(remote);
+                await Until(10, () => late.ProcessId != 0, "The connection to the server that says nothing has no process.");
+            }
+            finally { RdpTab.SkipsCertificateForTests = skipped; }
             await Task.Delay(1500);
             var (one, ax, ay) = await ShowPrompt();
             await Task.Delay(300);
@@ -869,7 +879,7 @@ internal static partial class LiveTest
             var takenBack = Keyboard.TakenBack;
             late.Send(new SessionCommand("prompt"));
             await Until(5, () => late.TestPrompt != its && late.TestPrompt is { Kind: "prompt shown" }, "", required: false);
-            if (late.TestPrompt is not { Kind: "prompt shown" }) Console.WriteLine($"fact NOT TESTED: no second prompt, the other connection is {late.State} {late.Detail}");
+            if (late.TestPrompt is not { Kind: "prompt shown" }) Require(false, $"NOT MEASURED: no second prompt, the other connection is {late.State} {late.Detail}.");
             else
             {
                 var two = (nint)long.Parse(late.TestPrompt.Text!);
@@ -918,7 +928,92 @@ internal static partial class LiveTest
             // With the rights that the person's connections have, as the last ones above.
             await WarnedWhileTyping("the accounts");
             await WarnedWhileTyping("the search");
+            // With the check of the program, whose card comes first. After the warnings of the control: an accepted card
+            // writes down the certificate for the control.
+            foreach (var isMedium in new[] { true, false })
+                foreach (var accepts in new[] { false, true })
+                {
+                    RdpProcess.SignsInHere = isMedium;
+                    await Carded(isMedium ? "medium" : "low", accepts);
+                }
+            await CardedWhileTyping("the accounts");
+            await CardedWhileTyping("the search");
             RdpProcess.SignsInHere = true;
+        }
+
+        bool IsCard(RdpTab tab) => tab.CardText.StartsWith("第一次連到這台主機", StringComparison.Ordinal);
+
+        // So that the next card is asked again, and the control has nothing written down.
+        void ForgetOdd() => window.Book.Change(i => i with
+        {
+            Hosts = [.. i.Hosts.Where(h => h.Address != "127.0.0.2")], Servers = [.. i.Servers.Where(s => s.Host != "127.0.0.2")],
+        });
+
+        // The card of the program: nothing is started before the answer, nor after a no. After a yes the connection goes
+        // on, and it is written down whether the control still warns by itself.
+        async Task Carded(string level, bool accepts)
+        {
+            var about = $"certificate card at {level}, {(accepts ? "accepted" : "refused")}";
+            var tab = OpenOdd($"憑證卡 {level} {accepts}");
+            var connected = false;
+            tab.Changed += () => connected |= tab.State == TabState.Connected;
+            await Until(20, () => IsCard(tab), "", required: false);
+            var isAsked = IsCard(tab) && tab.ProcessId == 0 && tab.NothingSent;
+            Require(isAsked, $"No {about} before a connection process: the connection is {tab.State}, \"{tab.CardText.ReplaceLineEndings(" | ")}\".");
+            if (isAsked)
+            {
+                // A yes in the first moment does not count.
+                await Task.Delay(1500);
+                var answer = accepts ? "連線並記住" : "取消";
+                tab.Content.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == answer).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (!accepts)
+                {
+                    await Task.Delay(3000);
+                    Console.WriteLine($"fact {about}: the connection is {tab.State}, \"{tab.CardText.ReplaceLineEndings(" | ")}\", process {tab.ProcessId}");
+                    Require(tab.State == TabState.Ended && tab.ProcessId == 0 && tab.NothingSent && !connected, $"After the {about} something was started.");
+                }
+                else
+                {
+                    await Until(20, () => tab.ProcessId != 0, "", required: false);
+                    var process = tab.ProcessId;
+                    Require(process != 0, $"After the {about} the connection does not go on.");
+                    nint prompt = 0;
+                    await Until(40, () => (prompt = Native.PromptOf(process)) != 0 || tab.State != TabState.Connecting, "", required: false);
+                    Console.WriteLine($"fact {about}: with its certificate written down the control {(prompt != 0 ? $"STILL warns, \"{Native.TextOf(prompt)}\"" : "shows no warning of its own")}, the connection is {tab.State}, \"{tab.CardText.ReplaceLineEndings(" | ")}\"");
+                    Require(tab.Detail is not ("停止運作" or "行為異常"), $"After the {about} the connection did not end well.");
+                    // At low Windows lets nobody sign in to this computer.
+                    if (prompt == 0 && level == "medium") Require(tab.State == TabState.Connected, $"After the {about} there is no sign-in.");
+                }
+            }
+            window.Close(tab);
+            ForgetOdd();
+            await Task.Delay(500);
+            if (connected) await BringBack(about);
+        }
+
+        // The card takes no keyboard from the search or the accounts.
+        async Task CardedWhileTyping(string place)
+        {
+            var about = $"certificate card with {place} open";
+            window.Activate();
+            await Task.Delay(300);
+            var tab = OpenOdd($"憑證卡 {place}");
+            if (place == "the search") window.Find("zzzz");
+            else _ = window.ShowAccounts();
+            bool IsOpen() => place == "the search" ? window.SearchBox.IsOpen : window.HasOtherWindow;
+            var wasOpen = IsOpen() && !IsCard(tab);
+            await Until(20, () => IsCard(tab), "", required: false);
+            await Task.Delay(3000);
+            var (isThere, isOpen) = (IsCard(tab) && tab.ProcessId == 0, IsOpen());
+            var isLeft = !tab.Content.IsKeyboardFocusWithin && Keyboard.Owner() == Environment.ProcessId && Native.GetForegroundWindow() != frame;
+            Console.WriteLine($"fact {about}: {place} {(wasOpen ? "was open before it" : "was NOT open before it")} and {(isOpen ? "still is" : "is NOT any more")}, the card {(isThere ? "is there" : "is NOT there")}, the keyboard {(isLeft ? "stayed where it was" : "did NOT stay")}");
+            Require(wasOpen && isOpen && isThere && isLeft, $"The {about} takes the keyboard.");
+            if (place == "the search") window.SearchBox.Hide();
+            else foreach (var accounts in window.OwnedWindows.OfType<AccountsWindow>().ToArray()) accounts.Close();
+            await Task.Delay(300);
+            window.Close(tab);
+            ForgetOdd();
+            await Task.Delay(500);
         }
 
         RdpTab OpenOdd(string name)
@@ -930,6 +1025,22 @@ internal static partial class LiveTest
             return (RdpTab)window.Current!;
         }
 
+        // Only for a tab that is to get the warning of the control: the check of the program is left out while it starts.
+        async Task<(RdpTab, nint)> OpenUnchecked(string name, Func<RdpTab, Task> then)
+        {
+            var skipped = RdpTab.SkipsCertificateForTests;
+            try
+            {
+                RdpTab.SkipsCertificateForTests = true;
+                var tab = OpenOdd(name);
+                await then(tab);
+                nint prompt = 0;
+                await Until(20, () => (prompt = Native.PromptOf(tab.ProcessId)) != 0 || tab.State != TabState.Connecting, "", required: false);
+                return (tab, prompt);
+            }
+            finally { RdpTab.SkipsCertificateForTests = skipped; }
+        }
+
         // The warning comes up while the person types in the program, where a connection that takes the keyboard back twice is
         // ended. The warning is no such one. Nobody answers it, so nobody signs in.
         async Task WarnedWhileTyping(string place)
@@ -938,12 +1049,15 @@ internal static partial class LiveTest
             window.Activate();
             await Task.Delay(300);
             var takenBack = Keyboard.TakenBack;
-            var tab = OpenOdd($"憑證不符 {place}");
-            if (place == "the search") window.Find("zzzz");
-            else _ = window.ShowAccounts();
             bool IsOpen() => place == "the search" ? window.SearchBox.IsOpen : window.HasOtherWindow;
-            var wasFirst = IsOpen() && Native.PromptOf(tab.ProcessId) == 0;
-            nint prompt = 0;
+            var wasFirst = false;
+            var (tab, prompt) = await OpenUnchecked($"憑證不符 {place}", opened =>
+            {
+                if (place == "the search") window.Find("zzzz");
+                else _ = window.ShowAccounts();
+                wasFirst = IsOpen() && Native.PromptOf(opened.ProcessId) == 0;
+                return Task.CompletedTask;
+            });
             var (most, hasUndone) = (0, false);
             async Task Watch(int time, Func<bool> isDone)
             {
@@ -956,7 +1070,7 @@ internal static partial class LiveTest
             var took = Keyboard.TakenBack - takenBack;
             Console.WriteLine($"fact {about}: {place} {(wasFirst ? "was open before it" : "was NOT open before it")} and {(isOpen ? "still is" : "is NOT any more")}, the warning {(prompt == 0 ? "never came" : isThere ? "is still there" : "is GONE")}, the connection is {tab.State}, \"{tab.CardText.ReplaceLineEndings(" | ")}\", "
                 + $"the keyboard was taken back {took} times and is {(isHere ? "with the program" : "NOT with the program")}, {most} grabs counted of {GrabRule<RdpProcess>.Most}, {(hasUndone ? "1 take-back" : "no take-back")} undone, the 2nd ends it");
-            if (took == 0) Console.WriteLine($"fact NOT TESTED: the {about} never took the keyboard by itself, so taking it back was not checked");
+            Require(took > 0, $"NOT MEASURED: the {about} never took the keyboard by itself, so taking it back was not checked.");
             Require(wasFirst && isOpen && isThere && isHere, $"The {about} is not left alone without the keyboard.");
             if (place == "the search") window.SearchBox.Hide();
             else foreach (var accounts in window.OwnedWindows.OfType<AccountsWindow>().ToArray()) accounts.Close();
@@ -969,16 +1083,17 @@ internal static partial class LiveTest
         {
             var about = $"certificate warning at {level}, {(accepts ? "accepted" : "refused")}";
             var takenBack = Keyboard.TakenBack;
-            var tab = OpenOdd($"憑證不符 {level} {accepts}");
             var connected = false;
-            tab.Changed += () => connected |= tab.State == TabState.Connected;
-            // Every report, with its codes and the exit code of the process. None has a user name or password.
-            tab.Reported = report =>
+            var (tab, prompt) = await OpenUnchecked($"憑證不符 {level} {accepts}", opened =>
             {
-                if (report.Kind is not ("focus" or "listening")) Console.WriteLine($"fact {about}: report at {report.At} ms: {report.Kind} {report.Code}/{report.Extended} {report.Text?.ReplaceLineEndings(" ")}");
-            };
-            nint prompt = 0;
-            await Until(20, () => (prompt = Native.PromptOf(tab.ProcessId)) != 0 || tab.State != TabState.Connecting, "", required: false);
+                opened.Changed += () => connected |= opened.State == TabState.Connected;
+                // Every report, with its codes and the exit code of the process. None has a user name or password.
+                opened.Reported = report =>
+                {
+                    if (report.Kind is not ("focus" or "listening")) Console.WriteLine($"fact {about}: report at {report.At} ms: {report.Kind} {report.Code}/{report.Extended} {report.Text?.ReplaceLineEndings(" ")}");
+                };
+                return Task.CompletedTask;
+            });
             Console.WriteLine($"fact {about}: integrity 0x{Native.Integrity(tab.ProcessId):X} of the connection, 0x{Native.Integrity(Environment.ProcessId):X} of the program");
             if (prompt == 0)
             {
@@ -1011,7 +1126,7 @@ internal static partial class LiveTest
                 await Task.Delay(500);
                 var alone = Native.IsShown(prompt) && Native.Root(Keyboard.WindowWithKeyboard()) != prompt;
                 var took = Keyboard.TakenBack > takenBack;
-                if (!tookFirst && !took && !had) Console.WriteLine($"fact NOT TESTED: the {about} never had the keyboard by itself, so taking it back was not checked");
+                Require(tookFirst || took || had, $"NOT MEASURED: the {about} never had the keyboard by itself, so taking it back was not checked.");
                 // On the title bar, where there is nothing that could accept.
                 var (x, y) = Native.Title(prompt);
                 var seen = Native.RootAt(x, y) == prompt;
@@ -1043,7 +1158,11 @@ internal static partial class LiveTest
             else Require(!connected && tab.State == TabState.Ended, $"After the {about} the connection did not end without a sign-in.");
             window.Close(tab);
             await Task.Delay(500);
-            if (!accepts || level != "medium") return;
+            if (accepts && level == "medium") await BringBack(about);
+        }
+
+        async Task BringBack(string about)
+        {
             // That sign-in was to the same computer with the same account as `remote`, so Windows gave the session to it and
             // the connection of `remote` ended. What comes after needs `remote` connected, in front and with the keyboard.
             Console.WriteLine($"fact {about}: after its tab was closed, the remote desktop opened before it is {remote.State}, \"{remote.Detail}\"");

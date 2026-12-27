@@ -84,20 +84,25 @@ internal static unsafe partial class Probe
             Save("first");
             Save("second");
             // As after a power cut: the list is broken, the backup is used, and the next save keeps the broken one aside.
-            var list = Path.Combine(folder, "hosts.json");
+            var list = Path.Combine(folder, "hosts2.json");
             File.WriteAllText(list, "broken");
             store = new Store(folder, new WindowsProtection());
             store.Load();
             Save("third");
             var files = Directory.GetFiles(folder);
             fact($"files that were tried: {string.Join(", ", files.Select(Path.GetFileName))}");
-            Require(files.Any(f => f.Contains("broken")) && files.Any(f => f.EndsWith("hosts.backup.json")) && files.Any(f => f.EndsWith("file.key")), "Not all kinds of files were made.");
+            Require(files.Any(f => f.Contains("broken")) && files.Any(f => f.EndsWith("hosts2.backup.json")) && files.Any(f => f.EndsWith("file.key")), "Not all kinds of files were made.");
 
             // Gives the main program the time to start and set its label.
             Thread.Sleep(5000);
             var after = main.Label();
             fact($"label that the main program has set itself: \"{after}\"");
             Require(LabelRule.Protects(after, false, true), "The main program did not protect its process.");
+            // Each kind of file by its name, so that none is left out of what is tried: the list in its format, its backup
+            // and its mark, the list from before, which stays as it was, the lock and the key. The broken one is asked for above.
+            var names = files.Select(Path.GetFileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            string[] missing = [.. new[] { "hosts2.json", "hosts2.backup.json", "hosts2.mark", "hosts.json", "hosts.lock", "file.key" }.Where(n => !names.Contains(n))];
+            Require(missing.Length == 0, $"Not among the files that are tried: {string.Join(", ", missing)}.");
             string[] targets =
             [
                 .. files.SelectMany(f => new[] { $"read|{f}", $"write|{f}" }),
