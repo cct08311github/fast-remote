@@ -95,48 +95,7 @@ internal sealed partial class MainWindow : Window
         ShowBanner();
         ShowStatus();
         WatchFullScreen();
-        AddHandler(KeyDownEvent, Keys, RoutingStrategies.Tunnel);
-        AddHandler(KeyDownEvent, (_, _) => _justOpened = null, RoutingStrategies.Tunnel, handledEventsToo: true);
-        Deactivated += (_, _) => _justOpened = null;
-        // A click on the frame takes the keyboard away from the remote screen, which is a window of another process.
-        AddHandler(PointerPressedEvent, (_, _) =>
-        {
-            _frameClicked = true;
-            _justOpened = null;
-            TakeKeyboardBack();
-        }, RoutingStrategies.Tunnel);
-        Activated += (_, _) =>
-        {
-            _frameClicked = false;
-            if (OperatingSystem.IsWindows())
-            {
-                Keyboard.Note("the main window was activated");
-                // At once, not later: a terminal in this window has the keys as soon as the window is active.
-                if (_search.IsOpen)
-                {
-                    KeepToFrame();
-                    // Not for a click in this window, which closes the search or is a press on the picture: the looks see
-                    // to it, and give the search the keyboard back if it was neither.
-                    if (!Keyboard.IsPointerOnMain()) _search.Activate();
-                }
-                else if (Keyboard.IsHeld) KeepToFrame();
-            }
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (_frameClicked || !IsActive || _search.IsVisible || Current is not { State: TabState.Connected } tab) return;
-                if (OperatingSystem.IsWindows())
-                {
-                    if (!Keyboard.MayTakeOnActivation())
-                    {
-                        if (Keyboard.IsHeld) KeepToFrame();
-                        return;
-                    }
-                    Keyboard.Note("TakeKeyboard, called for the activation of the main window");
-                }
-                tab.TakeKeyboard();
-            }, DispatcherPriority.Background);
-        };
-        Deactivated += (_, _) => { if (OperatingSystem.IsWindows()) Keyboard.Note("the main window was deactivated"); };
+        Wire(this);
         Opened += (_, _) => Dispatcher.UIThread.Post(() => Trial.SearchableAfter ??= Trial.SinceStart, DispatcherPriority.Background);
 
         static void Place(Control control, int row, int column, int rows = 1, int columns = 1)
@@ -200,13 +159,13 @@ internal sealed partial class MainWindow : Window
     /// Whether a question inside a tab may take the keyboard: only that of the tab in front, when the person has just opened
     /// it and has pressed nothing since, here or elsewhere.
     /// </summary>
-    public bool MayAskForKeyboard(Tab tab) => _justOpened == tab && Current == tab && IsActive && !_search.IsVisible;
+    public bool MayAskForKeyboard(Tab tab) => _justOpened == tab && Current == tab && FrontIsActive && !_search.IsVisible;
 
     /// <summary>Whether a window of this program other than the search is open, like a question or the choice of a file.</summary>
-    public bool HasOtherWindow => _picking || OwnedWindows.Any(w => w != _search && w.IsVisible);
+    public bool HasOtherWindow => _picking || Frames.Any(f => f.OwnedWindows.Any(w => w != _search && w.IsVisible));
 
     /// <summary>Whether this tab may open a question in a window of its own now.</summary>
-    public bool MayAsk(Tab tab) => QuestionRule.MayAsk(Current == tab, IsActive, _search.IsOpen, HasOtherWindow,
+    public bool MayAsk(Tab tab) => QuestionRule.MayAsk(Current == tab, FrontIsActive, _search.IsOpen, HasOtherWindow,
         OperatingSystem.IsWindows() && Keyboard.HasPrompt());
 
     private Tab Make(Host host) => host.Protocol switch
@@ -228,8 +187,12 @@ internal sealed partial class MainWindow : Window
     {
         var clock = Stopwatch.StartNew();
         var isSwitch = Current is not null && Current != tab && tab.State == TabState.Connected;
+        var isActive = Frames.Any(f => f.IsActive) || _search.IsVisible;
         Current = tab;
         _justOpened = null;
+        // Until the end of this, a window that Windows brings up by itself does not change what was chosen.
+        var wasSelecting = _selecting;
+        _selecting = true;
         // Away from a text box of another tab, which would get what is typed though it cannot be seen.
         KeepToFrame();
         // Choosing a tab ends a search, and asks for that connection.
@@ -239,8 +202,11 @@ internal sealed partial class MainWindow : Window
             Keyboard.Release();
             if (tab is RdpTab chosen) Keyboard.PersonChose(chosen.ProcessId);
         }
-        foreach (var other in _tabs) other.Content.IsVisible = other == tab;
+        if (!_apart.ContainsKey(tab)) ShowInMain(tab);
         ShowTabs();
+        // Its window comes up, but never over another program.
+        if (isActive && !Front.IsActive) Front.Activate();
+        _selecting = wasSelecting;
         // Away from the last connection in any case, so that nothing typed now still goes there.
         TakeKeyboardBack();
         AllowKeyboard();
@@ -260,11 +226,22 @@ internal sealed partial class MainWindow : Window
         tab.Close();
         SignIns.Over(tab, tab.NothingSent);
         _tabs.RemoveAt(at);
-        _contents.Children.Remove(tab.Content);
-        if (Current == tab)
+        var wasCurrent = Current == tab;
+        if (wasCurrent) Current = null;
+        if (_apart.Remove(tab, out var window))
         {
-            Current = null;
+            // The search can belong to the window that goes.
+            if (_search.IsVisible) _search.Hide();
+            window.Pictures.Children.Remove(tab.Content);
+            window.Done();
+        }
+        else _contents.Children.Remove(tab.Content);
+        // The next one in the main window. The tab of another window keeps its own.
+        if (_shown == tab) ShowInMain(_tabs.Skip(at).Concat(_tabs.Take(at).Reverse()).FirstOrDefault(t => !_apart.ContainsKey(t)));
+        if (wasCurrent)
+        {
             TakeKeyboardBack();
+            if (_shown is { } next) { Select(next); return; }
             if (_tabs.Count > 0) { Select(_tabs[Math.Min(at, _tabs.Count - 1)]); return; }
         }
         ShowTabs();
@@ -272,14 +249,15 @@ internal sealed partial class MainWindow : Window
 
     private void ShowTabs()
     {
-        _empty.IsVisible = Current is null;
-        _enter.IsVisible = Current is not null;
-        // The last tab went: nothing is left to be full screen.
-        if (Current is null) Show(FullScreenMode.Off);
+        _empty.IsVisible = _shown is null;
+        _enter.IsVisible = _shown is not null;
+        // Nothing is left to be full screen.
+        if (_shown is null) Show(FullScreenMode.Off);
         ShowBar();
         _heads.Children.Clear();
         foreach (var tab in _tabs) _heads.Children.Add(Head(tab));
         ShowStatus();
+        foreach (var (tab, window) in _apart) window.ShowBar(Book.Now.PlaceOf(tab.Host));
         TabsChanged?.Invoke();
     }
 
@@ -300,6 +278,7 @@ internal sealed partial class MainWindow : Window
         };
         if (tab.Another) ((StackPanel)head.Child).Children.Insert(2, Look.Text(tab.Typed is { } who ? $"帳號 {who}" : "其他帳號", Look.Quiet, 11));
         // A question waits until the person comes here.
+        if (IsApart(tab)) ((StackPanel)head.Child).Children.Insert(2, Look.Text("獨立視窗", Look.Quiet, 11));
         if (tab.IsWaitingForAnswer) ((StackPanel)head.Child).Children.Insert(2, Look.Text("需要回答", Look.Danger, 11, FontWeight.SemiBold));
         ToolTip.SetTip(head, $"{Book.Now.PathOf(tab.Host)}\n{tab.Host.Address}　{tab.Detail}".Trim());
         var full = new MenuItem { Header = "全螢幕（F11）" };
@@ -308,7 +287,10 @@ internal sealed partial class MainWindow : Window
             Select(tab);
             ToggleFullScreen();
         };
-        var menu = new MenuFlyout { Items = { full } };
+        var apart = new MenuItem { Header = IsApart(tab) ? "收回主視窗" : "移到獨立視窗" };
+        apart.Click += (_, _) => { if (IsApart(tab)) Return(tab); else Detach(tab); };
+        full.IsEnabled = !IsApart(tab);
+        var menu = new MenuFlyout { Items = { full, apart } };
         head.ContextFlyout = menu;
         if (OperatingSystem.IsWindows() && tab is RdpTab { State: TabState.Connected } remote)
         {
@@ -388,8 +370,9 @@ internal sealed partial class MainWindow : Window
     {
         var (control, shift) = (e.KeyModifiers.HasFlag(KeyModifiers.Control), e.KeyModifiers.HasFlag(KeyModifiers.Shift));
         // Also out of a terminal, as F11 is in a terminal of Windows. Ctrl+Alt+Break is what Remote Desktop itself uses.
-        if (e.Key == Key.F11 && e.KeyModifiers == KeyModifiers.None
-            || e.Key is Key.Pause or Key.Cancel && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Alt))
+        // Not in a window with one tab, where these keys stay with the terminal.
+        if (Front == this && (e.Key == Key.F11 && e.KeyModifiers == KeyModifiers.None
+            || e.Key is Key.Pause or Key.Cancel && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Alt)))
         {
             e.Handled = true;
             if (OperatingSystem.IsWindows() && e.Key != Key.F11) Keyboard.ShortcutUsed(0x03);
@@ -401,7 +384,7 @@ internal sealed partial class MainWindow : Window
         switch (e.Key)
         {
             // Ctrl+K alone means something in a shell.
-            case Key.K when shift || FocusManager?.GetFocusedElement() is not TerminalView:
+            case Key.K when shift || Front.FocusManager?.GetFocusedElement() is not TerminalView:
                 if (OperatingSystem.IsWindows()) Keyboard.ShortcutUsed(0x4B);
                 Find();
                 break;
@@ -435,14 +418,15 @@ internal sealed partial class MainWindow : Window
     /// <summary>What is typed goes to this window itself, not to a terminal in it.</summary>
     public void KeepToFrame()
     {
-        Focusable = true;
-        Focus();
-        Focusable = false;
+        var front = Front;
+        front.Focusable = true;
+        front.Focus();
+        front.Focusable = false;
     }
 
     public void TakeKeyboardBack()
     {
-        if (OperatingSystem.IsWindows()) Keyboard.Here(this);
+        if (OperatingSystem.IsWindows()) Keyboard.Here(Front);
     }
 
     public void ComeForward()
@@ -464,6 +448,7 @@ internal sealed partial class MainWindow : Window
             return;
         }
         foreach (var tab in _tabs) tab.Close();
+        foreach (var window in _apart.Values.ToArray()) window.Done();
     }
 
     // Commands of the list
@@ -479,7 +464,7 @@ internal sealed partial class MainWindow : Window
     public async Task<bool> EditAccount(Account account, string reason)
     {
         var window = new AccountWindow(this, account, account.Protocol, reason);
-        await window.ShowDialog(this);
+        await window.ShowDialog(Front);
         return window.Saved is not null;
     }
 

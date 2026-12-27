@@ -131,10 +131,13 @@ internal static unsafe partial class Keyboard
         if (Watchdog.Find(process) is { } connection) Grabs.Chosen(connection);
     }
 
-    private static nint Shell => (Application.Current as FastRemoteApp)?.Window?.TryGetPlatformHandle()?.Handle ?? 0;
+    // The window of the program that has the tab in front. With no tab in a window of its own it is the main window.
+    private static nint Shell => (Application.Current as FastRemoteApp)?.Window?.Front.TryGetPlatformHandle()?.Handle ?? 0;
+
+    private static bool IsFrame(nint window) => (Application.Current as FastRemoteApp)?.Window?.IsFrame(window) == true;
 
     // A window that came after the start of this look is not in the list yet, and at the next look it is.
-    private static int ApartFor(nint root) => GrabRule<RdpProcess>.Apart(root == Shell, Visible.Contains(root));
+    private static int ApartFor(nint root) => GrabRule<RdpProcess>.Apart(IsFrame(root), Visible.Contains(root));
 
     /// <summary>
     /// Whether the person is typing in a place of this program: the search, a window like the management of the accounts, or
@@ -213,7 +216,7 @@ internal static unsafe partial class Keyboard
 
     // Without a click only while the main window is in front: with a search or a question open, the typing is meant for that.
     private static bool IsRightlyInFront(MainWindow? main, int process, bool isSearching, bool hasPrompt) =>
-        main?.Current is RdpTab tab && tab.ProcessId == process && Environment.TickCount64 - _since >= OftenFor && main.IsActive && Rule.MayGive(isSearching, hasPrompt);
+        main?.Current is RdpTab tab && tab.ProcessId == process && Environment.TickCount64 - _since >= OftenFor && main.FrontIsActive && Rule.MayGive(isSearching, hasPrompt);
 
     // Took the keyboard too often.
     private static void End(RdpProcess connection)
@@ -394,8 +397,27 @@ internal static unsafe partial class Keyboard
         GetAsyncKeyState(2);
     }
 
-    /// <summary>Whether the pointer is over the main window, as it is when a click activates it.</summary>
-    public static bool IsPointerOnMain() => UnderPointer() is not 0 and var under && under == (Application.Current as FastRemoteApp)?.Window?.TryGetPlatformHandle()?.Handle;
+    /// <summary>Whether the pointer is over this window, as it is when a click activates it.</summary>
+    public static bool IsPointerOn(TopLevel window) => UnderPointer() is not 0 and var under && under == window.TryGetPlatformHandle()?.Handle;
+
+    /// <summary>
+    /// Whether the main button is down on the picture in this window: then a press brought the window up. Asked while the
+    /// window is activated, when the tab in front may still be that of another window.
+    /// </summary>
+    public static bool IsPressOnPicture(Window window)
+    {
+        const int isSwapped = 23;
+        if (!IsDown(GetSystemMetrics(isSwapped) != 0 ? 2 : 1) || !IsPointerOn(window)) return false;
+        var main = (Application.Current as FastRemoteApp)?.Window;
+        var its = window is TabWindow apart ? apart.Tab : null;
+        Point point;
+        if (main is null || GetCursorPos(&point) == 0) return false;
+        var area = stackalloc int[4];
+        foreach (var tab in main.Tabs)
+            if (tab is RdpTab { Holder: not 0 and var holder } && (its is null ? !main.IsApart(tab) : tab == its) && IsWindowVisible(holder) != 0 && GetWindowRect(holder, area) != 0
+                && point.X >= area[0] && point.X < area[2] && point.Y >= area[1] && point.Y < area[3]) return true;
+        return false;
+    }
 
     /// <summary>Another window is active now than the search. The looks that follow decide what that means.</summary>
     public static void SearchLeft()
@@ -537,7 +559,7 @@ internal static unsafe partial class Keyboard
         if (GetLastInputInfo(&input) != 0 && GetCursorPos(&at) != 0) Keys.Look(input.Time, (at.X, at.Y), down || pressed, now);
         if (Clicks.TakeEarly() is not 0 and var early && Watchdog.Find(ProcessOf(early)) is { } its) Grabs.Pressed(its, now);
         var main = (Application.Current as FastRemoteApp)?.Window;
-        var shell = main?.TryGetPlatformHandle()?.Handle ?? 0;
+        var shell = Shell;
         var box = main?.SearchBox is { IsVisible: true } shown ? shown : null;
         var isGone = _prompt != 0 && (IsWindow(_prompt) == 0 || IsWindowVisible(_prompt) == 0 || ProcessOf(_prompt) != _promptOwner);
         var hasPrompt = Visible.Count > 0 || _prompt != 0 && !isGone;
@@ -627,7 +649,7 @@ internal static unsafe partial class Keyboard
         Grabs.NowWith(Watchdog.Find(owner));
         // A window of a connection that is not inside the main window is a prompt, whichever tab it belongs to.
         var root = RootOf(keys);
-        var isPrompt = root != 0 && root != shell && Watchdog.Has(owner);
+        var isPrompt = FrameRule.IsAway(root, IsFrame(root), Watchdog.Has(owner));
         var answered = Clicks.Answering is not 0 and var a && IsWindowVisible(a) != 0 ? a : 0;
         var isSecond = isPrompt && answered != 0 && root != answered;
         // The main window can be active for a moment before the focus is anywhere. That is not yet away from the prompt.
@@ -692,7 +714,7 @@ internal static unsafe partial class Keyboard
         // A prompt of a connection does not belong to the main window, so nothing else keeps it above that one. Raised
         // without giving it the keyboard. Only while the person is at the main window itself: it must not come up over what
         // they are about to click in a search, a question or another program.
-        if (box is null && shell != 0 && main is { IsActive: true, HasOtherWindow: false } && IsIconic(shell) == 0)
+        if (box is null && shell != 0 && main is { FrontIsActive: true, HasOtherWindow: false } && IsIconic(shell) == 0)
             foreach (var prompt in Visible)
                 if (IsBelow(prompt, shell)) Raise(prompt, shell);
         if (focus != 0) _refused = 0;
@@ -753,7 +775,7 @@ internal static unsafe partial class Keyboard
     {
         var keys = WindowWithKeyboard();
         var root = RootOf(keys);
-        return root != 0 && root != shell && root != answered && Watchdog.Has(ProcessOf(keys));
+        return root != answered && FrameRule.IsAway(root, root == shell || IsFrame(root), Watchdog.Has(ProcessOf(keys)));
     }
 
     /// <summary>One look while the search is open. True when it has closed.</summary>
@@ -776,7 +798,7 @@ internal static unsafe partial class Keyboard
             return true;
         }
         // In doubt it stays and gets the keyboard back. A question of this program that is open keeps it.
-        if (front == shell && shell != 0)
+        if (IsFrame(front))
         {
             Note("the search gets the keyboard back");
             (_window, _connection, _isInPicture, _return) = (search, null, false, null);
@@ -958,7 +980,7 @@ internal static unsafe partial class Keyboard
         Point point;
         // Also while it is still connecting and shows the sign-in screen of the server.
         if (main?.Current is not { State: not TabState.Ended } tab || GetCursorPos(&point) == 0) return null;
-        var shell = main.TryGetPlatformHandle()?.Handle ?? 0;
+        var shell = Shell;
         var under = WindowFromPoint(point);
         if (tab is RdpTab { ProcessId: not 0, Holder: not 0 and var holder })
         {

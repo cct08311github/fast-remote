@@ -17,11 +17,15 @@ internal sealed partial class MainWindow
 
     public FullScreenMode FullScreen { get; private set; }
 
-    public void ToggleFullScreen() => Show(FullScreenRule.Toggle(FullScreen));
+    /// <summary>Only for the main window: a window with one tab can be maximized.</summary>
+    public void ToggleFullScreen()
+    {
+        if (Front == this) Show(FullScreenRule.Toggle(FullScreen));
+    }
 
     private void Show(FullScreenMode asked)
     {
-        var mode = FullScreenRule.Wanted(asked, Current is not null);
+        var mode = FullScreenRule.Wanted(asked, _shown is not null);
         if (mode == FullScreen) return;
         if (FullScreen == FullScreenMode.Off) _before = WindowState == WindowState.Maximized ? WindowState.Maximized : WindowState.Normal;
         FullScreen = mode;
@@ -49,7 +53,7 @@ internal sealed partial class MainWindow
 
     private void ShowBar()
     {
-        if (!_bar.IsVisible || Current is not { } tab) return;
+        if (!_bar.IsVisible || _shown is not { } tab) return;
         var place = Book.Now.PlaceOf(tab.Host);
         var name = Look.Row(8, Look.Square(place), Look.Text(tab.Host.Name, weight: FontWeight.SemiBold));
         if (place != Place.None) name.Children.Add(Look.Text(Look.Name(place), Look.Of(place), 12, FontWeight.SemiBold));

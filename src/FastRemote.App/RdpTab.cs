@@ -206,14 +206,17 @@ internal sealed partial class RdpTab : Tab
     /// <summary>In pixels, the size of the place for the picture. Null until the layout has given it one.</summary>
     private (int Width, int Height)? LaidOut()
     {
-        var (width, height) = ((int)Math.Round(Content.Bounds.Width * Window.RenderScaling), (int)Math.Round(Content.Bounds.Height * Window.RenderScaling));
+        var (width, height) = ((int)Math.Round(Content.Bounds.Width * Home.RenderScaling), (int)Math.Round(Content.Bounds.Height * Home.RenderScaling));
         return width >= 200 && height >= 200 ? (width, height) : null;
     }
 
     private (int Width, int Height) WorkingArea() =>
-        (Window.Screens.ScreenFromWindow(Window) ?? Window.Screens.Primary)?.WorkingArea is { } area ? (area.Width, area.Height) : (1280, 800);
+        (Home.Screens.ScreenFromWindow(Home) ?? Home.Screens.Primary)?.WorkingArea is { } area ? (area.Width, area.Height) : (1280, 800);
 
-    private int Scale => (int)Math.Round(Window.RenderScaling * 100);
+    private int Scale => (int)Math.Round(Home.RenderScaling * 100);
+
+    // The window that the tab is in, the main window or one of its own.
+    private Avalonia.Controls.Window Home => TopLevel.GetTopLevel(Content) as Avalonia.Controls.Window ?? Window;
 
     private void Place()
     {
@@ -252,7 +255,7 @@ internal sealed partial class RdpTab : Tab
                 _trial!.SignedIn = _trial.Clock.ElapsedMilliseconds;
                 Set(TabState.Connected, "已連線");
                 // Not while a search or a question is in front. The main window gives the keyboard on when it comes back.
-                if (Window.Current == this && Window.IsActive)
+                if (Window.Current == this && Window.FrontIsActive)
                 {
                     Keyboard.Note("TakeKeyboard, called for a finished sign-in");
                     TakeKeyboard();
@@ -355,7 +358,7 @@ internal sealed partial class RdpTab : Tab
         Keyboard.Forget(_process);
         _process.Dispose();
         (_process, IsAsking) = (null, false);
-        if (Window.Current == this && Window.IsActive) Window.TakeKeyboardBack();
+        if (Window.Current == this && Window.FrontIsActive) Window.TakeKeyboardBack();
     }
 
     public override void Close()

@@ -232,7 +232,7 @@ internal abstract class Tab : ISigningIn
         var list = new ScrollViewer { MaxHeight = 150, Content = new SelectableTextBlock { Text = string.Join('\n', others.Select(h => $"{h.Address}　{h.Name}")), Foreground = Look.Quiet, Margin = new Thickness(28, 0, 0, 0) } };
         var more = Look.Column(6, all, list);
         more.IsVisible = others.Length > 0;
-        if (!await Ask.Show(Window, "把儲存的密碼送到這台主機？", Book.Now.PasswordQuestion(Host), "送出並連線", careful: true, more: more)) return null;
+        if (!await Ask.Show(Window.Front, "把儲存的密碼送到這台主機？", Book.Now.PasswordQuestion(Host), "送出並連線", careful: true, more: more)) return null;
         var yes = others.Where(_ => all.IsChecked == true).Select(h => (h.Id, h.Allowance)).Append((Host.Id, shown)).ToDictionary(p => p.Item1, p => p.Item2);
         // When it cannot be saved the list stays as it was, so the check below says that the saved password is not sent.
         await Window.Change(() => Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => yes.TryGetValue(h.Id, out var allowed) && allowed == i.AllowanceFor(h) ? h with { Allowed = allowed } : h)] }));

@@ -94,6 +94,32 @@ internal static class SelfTest
         require(Math.Abs(tab.Content.Bounds.Width - size.Width) < 2 && Math.Abs(tab.Content.Bounds.Height - size.Height) < 2, "The picture does not have its size again after full screen.");
     }
 
+    /// <summary>A tab in a window of its own, and the two ways back.</summary>
+    private static async Task OwnWindow(MainWindow window, SshTab tab, Tab other, Action<bool, string> require, Action<Window, string> save, Func<int, Task> settle)
+    {
+        TabWindow? Apart() => TopLevel.GetTopLevel(tab.Content) as TabWindow;
+        var view = tab.View;
+        foreach (var byClosing in new[] { false, true })
+        {
+            window.Detach(tab);
+            await settle(600);
+            var apart = Apart();
+            require(apart is not null && window.Front == apart && window.Current == tab && ReferenceEquals(tab.View, view), "The tab is not in a window of its own, or was made anew.");
+            require(other.Content.IsVisible && TopLevel.GetTopLevel(other.Content) == window, "The main window does not show another tab.");
+            if (apart is null) return;
+            if (!byClosing) save(apart, "own-window");
+            // F11 there is for the terminal, not for full screen.
+            tab.View.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.F11 });
+            require(window.FullScreen == FullScreenMode.Off, "F11 in a window of one tab made the main window full screen.");
+            window.Select(other);
+            require(window.Current == other && window.Front == window && TopLevel.GetTopLevel(tab.Content) == apart, "Choosing a tab of the main window does not put it in front.");
+            if (byClosing) apart.Close();
+            else window.Return(tab);
+            await settle(600);
+            require(TopLevel.GetTopLevel(tab.Content) == window && window.Current == tab && tab.Content.IsVisible && !apart.IsVisible, "The tab did not come back into the main window.");
+        }
+    }
+
     /// <summary>For made-up lists only.</summary>
     private sealed class PlainProtection : IProtection
     {
@@ -668,6 +694,7 @@ internal static class SelfTest
             }
             tab.Pretend("\ec$ ");
             await FullScreens(window, tab, Require, Save, Settle);
+            await OwnWindow(window, tab, other, Require, Save, Settle);
 
             window.Find("資料");
             await Settle(400);

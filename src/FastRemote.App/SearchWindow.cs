@@ -64,13 +64,15 @@ internal sealed class SearchWindow : Window
 
     public void Open(string start)
     {
-        var corner = _main.PointToScreen(new Point(Math.Max(0, (_main.Bounds.Width - Width) / 2), 90));
+        // Over the window that the person is at.
+        var front = _main.Front;
+        var corner = front.PointToScreen(new Point(Math.Max(0, (front.Bounds.Width - Width) / 2), 90));
         _text.Text = start;
         _text.CaretIndex = start.Length;
         Find();
         Position = corner;
         _isGoing = false;
-        if (!IsVisible) Show(_main);
+        if (!IsVisible) Show(front);
         Activate();
         if (OperatingSystem.IsWindows())
         {

@@ -123,7 +123,7 @@ internal sealed class SshTab : Tab
             {
                 while (!Window.MayAsk(this))
                     if (!await WaitToAsk("登入這台主機需要帳號或密碼。", account, false, IsWanted)) return;
-                if (await PasswordWindow.Ask(Window, Host, user, withPassword: Another || Host.KeyFile is null) is not { } typed) { stop.ThrowIfCancellationRequested(); NotConnected("沒有送出任何帳號或密碼。"); return; }
+                if (await PasswordWindow.Ask(Window.Front, Host, user, withPassword: Another || Host.KeyFile is null) is not { } typed) { stop.ThrowIfCancellationRequested(); NotConnected("沒有送出任何帳號或密碼。"); return; }
                 (user, password) = (typed.User, typed.Password);
                 if (Another) Typed = user;
             }
@@ -172,7 +172,7 @@ internal sealed class SshTab : Tab
                     stop.ThrowIfCancellationRequested();
                     while (!Window.MayAsk(this))
                         if (!await WaitToAsk("金鑰檔需要密碼。", account, saved, IsWanted)) return;
-                    if (await PasswordWindow.Passphrase(Window, Host, again: passphrase is not null) is not { } typed) { NotConnected("金鑰檔沒有開啟。"); return; }
+                    if (await PasswordWindow.Passphrase(Window.Front, Host, again: passphrase is not null) is not { } typed) { NotConnected("金鑰檔沒有開啟。"); return; }
                     passphrase = typed;
                     stop.ThrowIfCancellationRequested();
                 }
@@ -194,7 +194,7 @@ internal sealed class SshTab : Tab
             if (!await WaitToAsk("第一次連到這台主機，要請您核對主機的身分。", account, saved, isWanted)) return null;
         // Another tab can have accepted this address while this one waited.
         if (Book.Now.StateOf(server) is var known and not ServerState.New) return known;
-        var good = await Ask.Show(Window, "第一次連到這台主機", $"請和主機管理員核對指紋，確認沒有連到假的主機。之後指紋不同就會停止連線。", "指紋正確，連線", careful: true,
+        var good = await Ask.Show(Window.Front, "第一次連到這台主機", $"請和主機管理員核對指紋，確認沒有連到假的主機。之後指紋不同就會停止連線。", "指紋正確，連線", careful: true,
             more: Look.Column(6, Look.Text($"{key.Host}，連接埠 {key.Port}", Look.Quiet), Fingerprint(key)));
         if (!good) return ServerState.New;
         // Against the list as it is now: another tab can have accepted this address while the question was open.
@@ -235,7 +235,7 @@ internal sealed class SshTab : Tab
     {
         // Only from the card that the person sees.
         if (Window.Current != this) return;
-        if (!await Ask.Show(Window, "忘記這台主機原本的身分？", $"只有在管理員確認 {Host.Address} 已重灌或更換金鑰時才這樣做。下次連線會請您核對新的指紋。", "已向管理員確認", danger: true)) return;
+        if (!await Ask.Show(Window.Front, "忘記這台主機原本的身分？", $"只有在管理員確認 {Host.Address} 已重灌或更換金鑰時才這樣做。下次連線會請您核對新的指紋。", "已向管理員確認", danger: true)) return;
         await Window.Change(() =>
         {
             Book.Change(i => i.WithoutServers(Host.Address, Host.RealPort));
@@ -253,7 +253,7 @@ internal sealed class SshTab : Tab
         ShowScreen();
         Set(TabState.Connected, "已連線");
         // Not while a search or a question is in front. The main window gives the keyboard on when it comes back.
-        if (Window.Current == this && Window.IsActive) TakeKeyboard();
+        if (Window.Current == this && Window.FrontIsActive) TakeKeyboard();
         new Thread(() => ReadAll(link)) { IsBackground = true, Name = "SSH output" }.Start();
         _ = Task.Run(() => WriteAll(link));
         // The window can have changed its size while the sign-in was going on.
@@ -331,7 +331,7 @@ internal sealed class SshTab : Tab
         if (bracketed && !production) return Task.FromResult(true);
         var lines = Paste.Lines(text);
         var preview = new SelectableTextBlock { Text = string.Join('\n', Paste.Prepare(text, false).Split('\r').Take(8)), FontFamily = Look.Fixed, MaxHeight = 170 };
-        return Ask.Show(Window, $"貼上 {lines} 行到「{Host.Name}」？", production ? "這是正式環境。每一行都可能立刻執行。" : "每一行都可能立刻執行。", "貼上", danger: production, more: preview);
+        return Ask.Show(Window.Front, $"貼上 {lines} 行到「{Host.Name}」？", production ? "這是正式環境。每一行都可能立刻執行。" : "每一行都可能立刻執行。", "貼上", danger: production, more: preview);
     }
 
     /// <summary>While a window edge is dragged the server hears only about the last size.</summary>
