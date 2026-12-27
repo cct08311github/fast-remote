@@ -73,6 +73,8 @@ internal sealed class SearchWindow : Window
         _text.CaretIndex = start.Length;
         Find();
         Position = corner;
+        // A window keeps the owner that it was shown with.
+        if (IsVisible && Owner != front) Hide();
         _isGoing = false;
         if (!IsVisible) Show(front);
         Activate();
