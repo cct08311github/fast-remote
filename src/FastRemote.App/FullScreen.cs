@@ -110,6 +110,8 @@ internal sealed partial class MainWindow
         WindowState = WindowState.Normal;
         if (_place is not { } was) return;
         (Width, Height) = (was.Size.Width, was.Size.Height);
+        // Now, before the window is moved: until then the system reports the size from before, which would replace this one.
+        UpdateLayout();
         var (left, top) = FullScreenRule.Reachable(was.Place, Monitors());
         Position = new PixelPoint(left, top);
         _place = null;
