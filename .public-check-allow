@@ -1,0 +1,5 @@
+# 看過、可以公開的內容。寫法見 fast-common 的 public-check/README.md。
+# 上游授權文字裡的作者信箱
+email licenses/* .*
+# 2026-12-27 以前的歷史已逐項看過；其中部分提交帶著舊的提交信箱
+reviewed c49cf3c075757403954aa428158f27d998fbfeb9
