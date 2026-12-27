@@ -1,6 +1,6 @@
 # FastRemote 交接
 
-**接力棒：** 可接手（Claude 於 2026-12-25 15:10 交棒，台灣時間）。工作分支：claude/project-thread-42tvvt。沒有未推送的修改，也沒有半成品。做到哪裡、下一步是什麼，看 [`docs/handover/README.md`](handover/README.md)。
+**接力棒：** 進行中：Claude（1.0：Windows 檢查的失敗、全螢幕與獨立視窗、每條連線的隔離）。2026-12-27 13:55（台灣時間）起。工作分支：claude/project-thread-42tvvt。做到哪裡、下一步是什麼，看 [`docs/handover/README.md`](handover/README.md)。
 
 最後更新：2026-12-25，Claude。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
@@ -26,7 +26,7 @@
 
 1. 完成 #29：先修交接文件列出的兩項低風險，再做全螢幕（含多螢幕）、獨立視窗。防搶鍵盤的保護在每一種視窗都要有效。
 2. 每條連線一個 AppContainer（#10、#23）。做法與要先確認的事在交接文件「留到 1.0」。
-3. 合併成**一次** Windows 檢查：標籤 `check-release`，通過後才是 `run-low-sign-in`。會付費，本機測試全部通過後再觸發。要看的項目寫在交接文件各段與 #22、#24、#26。
+3. 合併成**一次** Windows 檢查：標籤 `check-release`，通過後才是 `run-low-sign-in`。公開儲存庫的標準執行機不計費，但仍要本機測試全部通過、收齊問題後再觸發。要看的項目寫在交接文件各段與 #22、#24、#26。
 4. 1.0 出版前：原版程式登入一台真實 Windows 主機的證據；Fable 與 Gemini 對 `5b354be` 之後的完整審查，含安全審查。
 5. 之後照 `docs/plan.md`：SSH 與 SFTP、批次指令、VNC、總覽與分割畫面、外觀（含深色）。
 6. 正式版前移除 `--selftest` 與 `--for-tests`；接上全家桶的 `search` 與 `open_item` 要另做安全審查。
