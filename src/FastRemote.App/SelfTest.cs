@@ -105,6 +105,14 @@ internal static class SelfTest
         require(Math.Abs(tab.Content.Bounds.Width - size.Width) < 2 && Math.Abs(tab.Content.Bounds.Height - size.Height) < 2, "The picture does not have its size again after full screen.");
     }
 
+    /// <summary>The places that the checks with a real connection click are found in the real window.</summary>
+    private static void Places(MainWindow window, Tab[] tabs, Action<bool, string> require)
+    {
+        foreach (var tab in tabs)
+            require(window.HeadOf(tab) is { Bounds.Width: > 30 } && CheckPlaces.IsOnHead(window, tab, CheckPlaces.OnHead(window, tab)), "The head of a tab is not where the checks click it.");
+        require(CheckPlaces.Harmless(window).Any(place => CheckPlaces.IsHarmless(window, place)), "There is no harmless place in the window for the checks to click.");
+    }
+
     /// <summary>A tab in a window of its own, and the two ways back.</summary>
     private static async Task OwnWindow(MainWindow window, SshTab tab, Tab other, Action<bool, string> require, Action<Window, string> save, Func<int, Task> settle)
     {
@@ -727,6 +735,7 @@ internal static class SelfTest
                 Require(longest < 400, $"The window waits {longest:0} ms while a server floods it with {name}.");
             }
             tab.Pretend("\ec$ ");
+            Places(window, [other, tab], Require);
             await FullScreens(window, tab, Require, Save, Settle);
             await AllMonitors(window, tab, Require, Settle);
             await OwnWindow(window, tab, other, Require, Save, Settle);
@@ -799,6 +808,7 @@ internal static class SelfTest
             {
                 await LiveTest.Run(window, host, problems, desktop);
                 await FrameLiveTest.Run(window, host, problems);
+                await CertificateLiveTest.Run(window);
             }
             File.WriteAllText(Path.Combine(folder, "selftest.txt"), $"searchable after {Trial.SearchableAfter:0} ms\n{steps}\n20000 lines in {flood} ms\nlongest wait in ms during a flood:{worst}\nsearch {Trial.Middle(Trial.Searches)}\nswitch {Trial.Middle(Trial.Switches)}\nrefused protections: {string.Join(", ", Trial.RefusedProtections)}\n{(problems.Count == 0 ? "passed" : "FAILED\n" + string.Join('\n', problems))}\n");
         }

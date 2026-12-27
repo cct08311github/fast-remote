@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Input;
 using Avalonia.VisualTree;
 
 namespace FastRemote.App;
@@ -18,4 +19,15 @@ internal static class CheckPlaces
 
     public static bool IsOnHead(MainWindow window, Tab tab, PixelPoint place) =>
         window.HeadOf(tab) is { } head && window.InputHitTest(window.PointToClient(place)) is Visual hit && (hit == head || head.IsVisualAncestorOf(hit));
+
+    /// <summary>Places where a press does nothing, the best first: the status line, or else the edge of the sidebar.</summary>
+    public static IEnumerable<PixelPoint> Harmless(MainWindow window)
+    {
+        var (foot, side) = (window.StatusLine, window.Side);
+        return new[] { 0.5, 0.4, 0.6, 0.3, 0.7, 0.2 }.Select(part => foot.PointToScreen(new Point(foot.Bounds.Width * part, foot.Bounds.Height / 2)))
+            .Concat(new[] { 2, 4, 6 }.Select(down => side.PointToScreen(new Point(side.Bounds.Width / 2, down))));
+    }
+
+    public static bool IsHarmless(MainWindow window, PixelPoint place) => window.InputHitTest(window.PointToClient(place)) is Visual hit
+        && (hit == window.Side || hit == window.StatusLine || window.StatusLine.IsVisualAncestorOf(hit));
 }

@@ -120,6 +120,10 @@ internal sealed partial class MainWindow : Window
     /// <summary>What shows this tab in the strip, for the self-tests. Null when there is none.</summary>
     public Control? HeadOf(Tab tab) => _tabs.IndexOf(tab) is >= 0 and var at && at < _heads.Children.Count ? _heads.Children[at] : null;
 
+    /// <summary>For the self-tests, which click where a press does nothing.</summary>
+    public Control StatusLine => _foot;
+    public Control Side => _sidebar;
+
     public Tab? TabOf(Host host) => _tabs.FirstOrDefault(t => t.Host.Id == host.Id);
 
     /// <summary>Goes to the open connection of this host, or opens one.</summary>

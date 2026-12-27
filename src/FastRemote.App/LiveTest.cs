@@ -676,15 +676,10 @@ internal static partial class LiveTest
             // A place in the window where a press does nothing: the status line, or else the edge of the sidebar.
             Task ClickElsewhere()
             {
-                var parts = ((Grid)window.Content!).Children;
-                var foot = parts.Single(c => Grid.GetRow(c) == 2);
-                var side = parts.OfType<Sidebar>().Single();
-                var places = new[] { 0.5, 0.4, 0.6, 0.3, 0.7, 0.2 }.Select(part => foot.PointToScreen(new Avalonia.Point(foot.Bounds.Width * part, foot.Bounds.Height / 2)))
-                    .Concat(new[] { 2, 4, 6 }.Select(down => side.PointToScreen(new Avalonia.Point(side.Bounds.Width / 2, down))));
-                foreach (var place in places)
+                foreach (var place in CheckPlaces.Harmless(window))
                 {
                     if (!window.Screens.All.Any(screen => screen.WorkingArea.Contains(place)) || Native.RootAt(place.X, place.Y) != frame) continue;
-                    if (window.InputHitTest(window.PointToClient(place)) is Visual hit && (hit == side || hit == foot || foot.IsVisualAncestorOf(hit))) return ClickAt((place.X, place.Y));
+                    if (CheckPlaces.IsHarmless(window, place)) return ClickAt((place.X, place.Y));
                 }
                 Require(false, "No harmless place in the window is on the screen.");
                 return Task.CompletedTask;
