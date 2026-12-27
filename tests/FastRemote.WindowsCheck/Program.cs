@@ -331,10 +331,20 @@ Check("Two connections inside one window: focus, size, crash and hang", () =>
     Require(resized, "The new size did not reach the remote desktop.");
 });
 
-Check("The whole program: connects, switches, and survives a hang and a crash", () =>
+// The whole program in parts, each a start of its own with its own time limit and its own result. The first keeps the
+// folder "app", which the workflow takes its pictures from.
+foreach (var (part, at, name) in new[]
 {
-    var folder = Directory.CreateDirectory($"{results}/app").FullName;
-    using var app = Process.Start(new ProcessStartInfo(program, ["--selftest", folder]) { RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = System.Text.Encoding.UTF8 })!;
+    ("connections", "app", "The whole program: connects, switches, and survives a hang and a crash"),
+    ("sign-ins", "app-sign-ins", "The whole program: certificate warnings and cards, and a host without an account"),
+    ("frames", "app-frames", "The whole program: full screen, windows of their own and the check of certificates"),
+})
+    Check(name, () => WholeProgram(part, at));
+
+void WholeProgram(string part, string at)
+{
+    var folder = Directory.CreateDirectory($"{results}/{at}").FullName;
+    using var app = Process.Start(new ProcessStartInfo(program, ["--selftest", folder, "--part", part]) { RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = System.Text.Encoding.UTF8 })!;
     using var done = new CancellationTokenSource();
     var far = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
     var watching = Task.Run(() => { while (!done.IsCancellationRequested) { foreach (var address in Network.FarAddresses()) far[address] = true; Thread.Sleep(300); } });
@@ -342,11 +352,13 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
     using var tooLong = new Timer(_ => { try { app.Kill(true); } catch (Exception) { } }, null, 480_000, Timeout.Infinite);
     IDisposable? other = null;
     var mark = DateTime.Now;
-    var wrongSignIns = false;
+    var (wrongSignIns, isDone) = (false, false);
     while (app.StandardOutput.ReadLine() is { } line)
     {
         Console.WriteLine($"    {clock.ElapsedMilliseconds,6} ms: {line}");
         if (line.StartsWith("fact ", StringComparison.Ordinal)) Fact(line[5..]);
+        // The names of the program, such as SignIns, not those of its argument.
+        if (line.StartsWith("done ", StringComparison.Ordinal)) isDone = line[5..].Equals(part.Replace("-", ""), StringComparison.OrdinalIgnoreCase);
         if (!line.StartsWith("stage ", StringComparison.Ordinal)) continue;
         if (line == "stage press-search")
         {
@@ -380,11 +392,12 @@ Check("The whole program: connects, switches, and survives a hang and a crash", 
     var report = File.Exists($"{folder}/selftest.txt") ? File.ReadAllText($"{folder}/selftest.txt") : "no report";
     Console.WriteLine(report);
     Fact($"addresses outside this computer: {(far.IsEmpty ? "none" : string.Join(", ", far.Keys))}");
+    Require(isDone, $"The part did not get to its end{(clock.ElapsedMilliseconds >= 480_000 ? ", it was ended by the time limit" : "")}.");
     Require(app.ExitCode == 0, $"The program ended with {app.ExitCode}.");
     Require(!wrongSignIns, "A typed password was not sent exactly once.");
     Require(far.IsEmpty, "The program connected to somewhere else.");
     Require(left.Count == 0, $"A process stayed behind: {string.Join("; ", left)}.");
-});
+}
 
 // Last, so that nothing that it does reaches another check.
 Check("What a label on a connection process would do is told", () =>

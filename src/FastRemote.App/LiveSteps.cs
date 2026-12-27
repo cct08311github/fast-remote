@@ -9,6 +9,7 @@ internal static class LiveSteps
     /// <summary>False when the step threw.</summary>
     public static async Task<bool> Run(List<string> problems, string name, Func<Task> step)
     {
+        var time = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             await step();
@@ -20,6 +21,7 @@ internal static class LiveSteps
             problems.Add($"step \"{name}\": {problem}");
             return false;
         }
+        finally { Console.WriteLine($"time {time.Elapsed.TotalSeconds:0.0} s: {name}"); }
     }
 
     public static void DidNotRun(List<string> problems, string name, string why)

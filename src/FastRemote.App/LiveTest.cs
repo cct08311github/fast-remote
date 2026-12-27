@@ -19,12 +19,18 @@ namespace FastRemote.App;
 [SupportedOSPlatform("windows")]
 internal static partial class LiveTest
 {
-    public static async Task Run(MainWindow window, string address, List<string> problems, IClassicDesktopStyleApplicationLifetime desktop)
+    /// <summary>For every part of the checks with a real connection, before the first of them.</summary>
+    public static void Prepare()
     {
         // It signs in to the computer it runs on.
         (RdpProcess.ForTests, RdpProcess.SignsInHere) = (true, true);
         // The texts are Chinese, and the other side reads UTF-8.
         Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+    }
+
+    public static async Task Run(MainWindow window, string address, List<string> problems, IClassicDesktopStyleApplicationLifetime desktop, SelfTestPart part)
+    {
+        var (connections, signIns) = (part is SelfTestPart.All or SelfTestPart.Connections, part is SelfTestPart.All or SelfTestPart.SignIns);
         var user = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_USER") ?? "";
         var password = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_PASSWORD") ?? "";
         Account Make(Protocol protocol, string domain, string secret)
@@ -62,265 +68,274 @@ internal static partial class LiveTest
             await Stage("remote-desktop");
         });
 
-        await Step("the size of the remote desktop", Need.Remote, async () =>
+        if (connections)
         {
-            // The remote desktop has the size of its place, as the remote session itself sees it.
-            await SameSize("on the first connection", default);
-            var normal = remote.HolderSize;
-            window.WindowState = WindowState.Maximized;
-            await SameSize("in the maximized window", normal);
-            window.WindowState = WindowState.Normal;
-            await Until(10, () => remote.HolderSize == normal, "", required: false);
-            (window.Width, window.Height) = (900, 640);
-            await SameSize("after the window changed its size", normal);
-            // Without a question the tab connects as soon as it is made, before its place has a size by itself. The correction
-            // after the sign-in would hide a wrong size at connecting, so this connection has none.
-            var narrow = remote.HolderSize;
-            window.Close(remote);
-            RdpProcess.AlsoSend = new SessionCommand("keep");
-            (window.Width, window.Height) = (1280, 800);
-            await Task.Delay(1000);
-            window.Open(desk);
-            remote = (RdpTab)window.Current!;
-            await Until(90, () => remote.State != TabState.Connecting, "The remote desktop does not sign in again.");
-            Require(remote.State == TabState.Connected, $"The second connection ended with: {remote.Detail}.");
-            await SameSize("on the second connection, as it connected", narrow);
-            RdpProcess.AlsoSend = null;
-
-            // A server that takes no new size keeps the one it has, and the connection stays up.
-            remote.Send(new SessionCommand("refuse"));
-            var (place, screen) = (remote.HolderSize, RemoteScreen(sizeFile));
-            (window.Width, window.Height) = (900, 640);
-            await Task.Delay(7000);
-            var after = RemoteScreen(sizeFile);
-            Console.WriteLine($"fact size refused: the place for it is {remote.HolderSize.Width}x{remote.HolderSize.Height}, the remote desktop {after.Width}x{after.Height}");
-            Require(remote.HolderSize != place && remote.State == TabState.Connected && screen != default && after == screen, $"A refused new size is not harmless: {remote.Detail}.");
-            (window.Width, window.Height) = (1280, 800);
-            await Task.Delay(2000);
-            window.Activate();
-        });
-
-        await Step("the search over the remote desktop", Need.Remote, async () =>
-        {
-            await Stage("press-search");
-            await Until(5, () => window.SearchBox.IsVisible, "Ctrl+Shift+K in the remote desktop does not open the search.");
-            await Stage("search-over-remote");
-            window.SearchBox.Hide();
-            window.Activate();
-        });
-
-        await Step("SSH signs in", Need.Nothing, async () =>
-        {
-            window.Open(shell);
-            await Press("送出並連線");
-            await Press("指紋正確，連線");
-            terminal = (SshTab)window.Current!;
-            await Until(30, () => terminal.State != TabState.Connecting, "SSH does not sign in.");
-            Require(terminal.State == TabState.Connected, $"SSH ended with: {terminal.Detail}.");
-            await Task.Delay(1500);
-            terminal.View.Typed!("echo fast-%USERNAME%-remote\r");
-            await Until(10, () => Shown(terminal).Contains($"fast-{user}-remote", StringComparison.OrdinalIgnoreCase), "The shell does not answer.");
-            await Stage("ssh");
-            Require(window.Book.Now.Servers.Any(s => s.Host == address), "The accepted server is not in the list.");
-        });
-
-        await Step("typing goes to the tab in front", Need.Both, async () =>
-        {
-            // What is typed goes to the tab in front, also when the other one takes the keyboard late.
-            var wrongPlace = 0;
-            for (var i = 0; i < 100; i++)
+            await Step("the size of the remote desktop", Need.Remote, async () =>
             {
-                var (tab, owner) = i % 2 == 0 ? ((Tab)remote, remote.ProcessId) : (terminal, Environment.ProcessId);
-                window.Select(tab);
-                var time = Stopwatch.StartNew();
-                while (Keyboard.FocusOwner() != owner && time.ElapsedMilliseconds < 1000) await Task.Delay(5);
-                await Task.Delay(i % 10 * 12);
-                if (Keyboard.FocusOwner() == owner) continue;
-                await Task.Delay(80);
-                if (Keyboard.FocusOwner() != owner) { wrongPlace++; Console.WriteLine($"fact turn {i}: the keyboard is with {Keyboard.FocusOwner()} instead of {owner}"); }
-            }
-            Console.WriteLine($"fact the keyboard was in the wrong place {wrongPlace} of 100 times, taken back {Keyboard.TakenBack} times");
-            Require(wrongPlace == 0, "The keyboard was in the wrong place.");
-            window.Select(remote);
-            await Task.Delay(500);
-            Require(remote.State == TabState.Connected, "Switching ended the connection.");
-        });
+                // The remote desktop has the size of its place, as the remote session itself sees it.
+                await SameSize("on the first connection", default);
+                var normal = remote.HolderSize;
+                window.WindowState = WindowState.Maximized;
+                await SameSize("in the maximized window", normal);
+                window.WindowState = WindowState.Normal;
+                await Until(10, () => remote.HolderSize == normal, "", required: false);
+                (window.Width, window.Height) = (900, 640);
+                await SameSize("after the window changed its size", normal);
+                // Without a question the tab connects as soon as it is made, before its place has a size by itself. The correction
+                // after the sign-in would hide a wrong size at connecting, so this connection has none.
+                var narrow = remote.HolderSize;
+                window.Close(remote);
+                RdpProcess.AlsoSend = new SessionCommand("keep");
+                (window.Width, window.Height) = (1280, 800);
+                await Task.Delay(1000);
+                window.Open(desk);
+                remote = (RdpTab)window.Current!;
+                await Until(90, () => remote.State != TabState.Connecting, "The remote desktop does not sign in again.");
+                Require(remote.State == TabState.Connected, $"The second connection ended with: {remote.Detail}.");
+                await SameSize("on the second connection, as it connected", narrow);
+                RdpProcess.AlsoSend = null;
 
-        await Step("a connection that asks gets no keyboard", Need.Both, async () =>
-        {
-            // A connection behind, that asks for the keyboard by itself, gets nothing.
-            window.Select(terminal);
-            await Task.Delay(500);
-            await AsksInVain("from behind another tab");
-            // The next two with the connection in front. Behind another tab its window is closed to input anyway.
-            window.Select(remote);
-            await Task.Delay(500);
-            window.Find();
-            await Task.Delay(500);
-            await AsksInVain("with the search open");
-            Require(window.SearchBox is { IsVisible: true, IsActive: true }, "The search did not stay in front.");
-            window.SearchBox.Hide();
-            window.Activate();
-            window.Select(remote);
-            await Task.Delay(500);
-            var question = window.ShowTrial();
-            await Task.Delay(500);
-            await AsksInVain("with a window of the program open");
-            foreach (var open in desktop.Windows.OfType<TrialWindow>().ToArray()) open.Close();
-            await question;
-            window.Activate();
-        });
+                // A server that takes no new size keeps the one it has, and the connection stays up.
+                remote.Send(new SessionCommand("refuse"));
+                var (place, screen) = (remote.HolderSize, RemoteScreen(sizeFile));
+                (window.Width, window.Height) = (900, 640);
+                await Task.Delay(7000);
+                var after = RemoteScreen(sizeFile);
+                Console.WriteLine($"fact size refused: the place for it is {remote.HolderSize.Width}x{remote.HolderSize.Height}, the remote desktop {after.Width}x{after.Height}");
+                Require(remote.HolderSize != place && remote.State == TabState.Connected && screen != default && after == screen, $"A refused new size is not harmless: {remote.Detail}.");
+                (window.Width, window.Height) = (1280, 800);
+                await Task.Delay(2000);
+                window.Activate();
+            });
 
-        await Step("signing in behind the search", Need.Both, async () =>
-        {
-            // Nor does the connection in front while the person is searching, also when it signs in just then.
-            window.Select(remote);
-            await Task.Delay(500);
-            await SignsInBehindTheSearch(remote, "The remote desktop");
-            await Until(5, () => Keyboard.FocusOwner() == remote.ProcessId, "After the search the remote desktop does not get the keyboard.");
-            window.Select(terminal);
-            await Task.Delay(500);
-            await SignsInBehindTheSearch(terminal, "SSH");
-            await Until(5, () => Keyboard.FocusOwner() == Environment.ProcessId && window.IsActive && window.FocusManager?.GetFocusedElement() == terminal.View, "After the search the terminal does not get the keyboard.");
-            window.Select(remote);
-            await Task.Delay(500);
-        });
-
-        await Step("a prompt needs a click", Need.Both, async () =>
-        {
-            // A prompt of Windows, here a made-up one, only gets the keyboard from the mouse. First that of a tab behind.
-            window.Select(terminal);
-            await Task.Delay(500);
-            await NeedsAClick("of a tab behind");
-            await Until(5, () => Keyboard.FocusOwner() == Environment.ProcessId && Native.Root(Keyboard.WindowWithFocus()) == frame, "After the prompt the main window does not get the keyboard.");
-            // In the first second after a switch.
-            window.Select(remote);
-            await NeedsAClick("of the tab just switched to");
-            await Task.Delay(1500);
-            // While the person searches for something that is not there, so that Enter opens nothing.
-            Keyboard.Trace = [];
-            window.Find("zzzz");
-            await Task.Delay(500);
-            await NeedsAClick("while the person searches", isSearching: true);
-            Keyboard.Trace = null;
-            window.SearchBox.Hide();
-            window.Activate();
-            window.Select(remote);
-            await Task.Delay(1500);
-            await Until(5, () => Keyboard.FocusOwner() == remote.ProcessId, "The remote desktop does not have the keyboard.");
-            await NeedsAClick("of the connection that is being typed into");
-            await Until(5, () => Keyboard.FocusOwner() == remote.ProcessId && Native.Root(Keyboard.WindowWithFocus()) == frame, "After the prompt the remote desktop does not get the keyboard.");
-        });
-
-        await Step("the window of an input method", Need.Remote, async () =>
-        {
-            await InputMethodWindow();
-        });
-
-        await Step("the ways out of the search", Need.Both, async () =>
-        {
-            await LeavesTheSearch();
-        });
-
-        await Step("the keyboard comes back from a window that is gone", Need.Both, async () =>
-        {
-            // The window that had the keyboard is hidden, or gone, when a connection takes it.
-            foreach (var isClosed in new[] { false, true })
+            await Step("the search over the remote desktop", Need.Remote, async () =>
             {
+                await Stage("press-search");
+                await Until(5, () => window.SearchBox.IsVisible, "Ctrl+Shift+K in the remote desktop does not open the search.");
+                await Stage("search-over-remote");
+                window.SearchBox.Hide();
+                window.Activate();
+            });
+
+            await Step("SSH signs in", Need.Nothing, async () =>
+            {
+                window.Open(shell);
+                await Press("送出並連線");
+                await Press("指紋正確，連線");
+                terminal = (SshTab)window.Current!;
+                await Until(30, () => terminal.State != TabState.Connecting, "SSH does not sign in.");
+                Require(terminal.State == TabState.Connected, $"SSH ended with: {terminal.Detail}.");
+                await Task.Delay(1500);
+                terminal.View.Typed!("echo fast-%USERNAME%-remote\r");
+                await Until(10, () => Shown(terminal).Contains($"fast-{user}-remote", StringComparison.OrdinalIgnoreCase), "The shell does not answer.");
+                await Stage("ssh");
+                Require(window.Book.Now.Servers.Any(s => s.Host == address), "The accepted server is not in the list.");
+            });
+
+            await Step("typing goes to the tab in front", Need.Both, async () =>
+            {
+                // What is typed goes to the tab in front, also when the other one takes the keyboard late.
+                var wrongPlace = 0;
+                for (var i = 0; i < 100; i++)
+                {
+                    var (tab, owner) = i % 2 == 0 ? ((Tab)remote, remote.ProcessId) : (terminal, Environment.ProcessId);
+                    window.Select(tab);
+                    var time = Stopwatch.StartNew();
+                    while (Keyboard.FocusOwner() != owner && time.ElapsedMilliseconds < 1000) await Task.Delay(5);
+                    await Task.Delay(i % 10 * 12);
+                    if (Keyboard.FocusOwner() == owner) continue;
+                    await Task.Delay(80);
+                    if (Keyboard.FocusOwner() != owner) { wrongPlace++; Console.WriteLine($"fact turn {i}: the keyboard is with {Keyboard.FocusOwner()} instead of {owner}"); }
+                }
+                Console.WriteLine($"fact the keyboard was in the wrong place {wrongPlace} of 100 times, taken back {Keyboard.TakenBack} times");
+                Require(wrongPlace == 0, "The keyboard was in the wrong place.");
+                window.Select(remote);
+                await Task.Delay(500);
+                Require(remote.State == TabState.Connected, "Switching ended the connection.");
+            });
+
+            await Step("a connection that asks gets no keyboard", Need.Both, async () =>
+            {
+                // A connection behind, that asks for the keyboard by itself, gets nothing.
                 window.Select(terminal);
                 await Task.Delay(500);
-                var other = new Window();
-                Keyboard.Here(other);
-                if (isClosed) other.Close();
-                var before = Keyboard.TakenBack;
-                var (prompt, _, _) = await ShowPrompt();
+                await AsksInVain("from behind another tab");
+                // The next two with the connection in front. Behind another tab its window is closed to input anyway.
+                window.Select(remote);
                 await Task.Delay(500);
-                var took = Keyboard.TakenBack > before;
-                var got = Native.Root(Keyboard.WindowWithFocus()) == frame;
-                Console.WriteLine($"fact with the window before {(isClosed ? "closed" : "hidden")}, the connection {(took ? "had" : "never had")} the keyboard and the main window {(got ? "got" : "did not get")} it back");
-                Require(took && got, "The keyboard did not come back from a connection when the window that had it was gone.");
-                remote.Send(new SessionCommand("close-prompt"));
-                await Until(5, () => !Native.IsShown(prompt), "The made-up prompt does not close.");
-                if (!isClosed) other.Close();
-            }
-        });
+                window.Find();
+                await Task.Delay(500);
+                await AsksInVain("with the search open");
+                Require(window.SearchBox is { IsVisible: true, IsActive: true }, "The search did not stay in front.");
+                window.SearchBox.Hide();
+                window.Activate();
+                window.Select(remote);
+                await Task.Delay(500);
+                var question = window.ShowTrial();
+                await Task.Delay(500);
+                await AsksInVain("with a window of the program open");
+                foreach (var open in desktop.Windows.OfType<TrialWindow>().ToArray()) open.Close();
+                await question;
+                window.Activate();
+            });
 
-        await CertificateWarning();
-        await Step("a host without an account", Need.Remote, async () =>
+            await Step("signing in behind the search", Need.Both, async () =>
+            {
+                // Nor does the connection in front while the person is searching, also when it signs in just then.
+                window.Select(remote);
+                await Task.Delay(500);
+                await SignsInBehindTheSearch(remote, "The remote desktop");
+                await Until(5, () => Keyboard.FocusOwner() == remote.ProcessId, "After the search the remote desktop does not get the keyboard.");
+                window.Select(terminal);
+                await Task.Delay(500);
+                await SignsInBehindTheSearch(terminal, "SSH");
+                await Until(5, () => Keyboard.FocusOwner() == Environment.ProcessId && window.IsActive && window.FocusManager?.GetFocusedElement() == terminal.View, "After the search the terminal does not get the keyboard.");
+                window.Select(remote);
+                await Task.Delay(500);
+            });
+
+            await Step("a prompt needs a click", Need.Both, async () =>
+            {
+                // A prompt of Windows, here a made-up one, only gets the keyboard from the mouse. First that of a tab behind.
+                window.Select(terminal);
+                await Task.Delay(500);
+                await NeedsAClick("of a tab behind");
+                await Until(5, () => Keyboard.FocusOwner() == Environment.ProcessId && Native.Root(Keyboard.WindowWithFocus()) == frame, "After the prompt the main window does not get the keyboard.");
+                // In the first second after a switch.
+                window.Select(remote);
+                await NeedsAClick("of the tab just switched to");
+                await Task.Delay(1500);
+                // While the person searches for something that is not there, so that Enter opens nothing.
+                Keyboard.Trace = [];
+                window.Find("zzzz");
+                await Task.Delay(500);
+                await NeedsAClick("while the person searches", isSearching: true);
+                Keyboard.Trace = null;
+                window.SearchBox.Hide();
+                window.Activate();
+                window.Select(remote);
+                await Task.Delay(1500);
+                await Until(5, () => Keyboard.FocusOwner() == remote.ProcessId, "The remote desktop does not have the keyboard.");
+                await NeedsAClick("of the connection that is being typed into");
+                await Until(5, () => Keyboard.FocusOwner() == remote.ProcessId && Native.Root(Keyboard.WindowWithFocus()) == frame, "After the prompt the remote desktop does not get the keyboard.");
+            });
+
+            await Step("the window of an input method", Need.Remote, async () =>
+            {
+                await InputMethodWindow();
+            });
+
+            await Step("the ways out of the search", Need.Both, async () =>
+            {
+                await LeavesTheSearch();
+            });
+
+            await Step("the keyboard comes back from a window that is gone", Need.Both, async () =>
+            {
+                // The window that had the keyboard is hidden, or gone, when a connection takes it.
+                foreach (var isClosed in new[] { false, true })
+                {
+                    window.Select(terminal);
+                    await Task.Delay(500);
+                    var other = new Window();
+                    Keyboard.Here(other);
+                    if (isClosed) other.Close();
+                    var before = Keyboard.TakenBack;
+                    var (prompt, _, _) = await ShowPrompt();
+                    await Task.Delay(500);
+                    var took = Keyboard.TakenBack > before;
+                    var got = Native.Root(Keyboard.WindowWithFocus()) == frame;
+                    Console.WriteLine($"fact with the window before {(isClosed ? "closed" : "hidden")}, the connection {(took ? "had" : "never had")} the keyboard and the main window {(got ? "got" : "did not get")} it back");
+                    Require(took && got, "The keyboard did not come back from a connection when the window that had it was gone.");
+                    remote.Send(new SessionCommand("close-prompt"));
+                    await Until(5, () => !Native.IsShown(prompt), "The made-up prompt does not close.");
+                    if (!isClosed) other.Close();
+                }
+            });
+        }
+
+        if (signIns)
         {
-            await WithoutAccount();
-        });
+            await CertificateWarning();
+            await Step("a host without an account", Need.Remote, async () =>
+            {
+                await WithoutAccount();
+            });
+        }
 
         Console.WriteLine($"fact the keyboard had to be taken back more than once {Keyboard.Retried} times when windows were closed");
         Console.WriteLine($"fact a connection kept the keyboard in a closed window {Keyboard.Stuck} times");
         Require(Keyboard.Stuck == 0, "A connection kept the keyboard in a window that was closed to input.");
-        await Step("a connection that hangs", Need.Both, async () =>
+        if (connections)
         {
-            window.Select(remote);
-            await Task.Delay(500);
+            await Step("a connection that hangs", Need.Both, async () =>
+            {
+                window.Select(remote);
+                await Task.Delay(500);
 
-            // A connection that has the keyboard and stops answering.
-            Trial.LongestStop = 0;
-            remote.Send(new SessionCommand("hang") { Width = 60000 });
-            await Task.Delay(300);
-            window.Select(terminal);
-            window.Select(remote);
-            await Until(20, () => Trial.Released > 0, "", required: false);
-            await Task.Delay(3000);
-            Console.WriteLine($"fact the window stood still for {Trial.LongestStop:0} ms while a connection hung, released {Trial.Released}");
-            Require(Trial.LongestStop < 3500, "The window stood still for too long.");
-            Require(terminal.State == TabState.Connected, "The other connection went down.");
-            // It is the tab in front, which has the keyboard rightly. One that hangs and has it anywhere else would be ended.
-            Require(!remote.CardText.StartsWith(RdpTab.GrabbingTitle, StringComparison.Ordinal), "A connection that hung was ended for taking the keyboard.");
-            await Stage("after-hang");
-        });
+                // A connection that has the keyboard and stops answering.
+                Trial.LongestStop = 0;
+                remote.Send(new SessionCommand("hang") { Width = 60000 });
+                await Task.Delay(300);
+                window.Select(terminal);
+                window.Select(remote);
+                await Until(20, () => Trial.Released > 0, "", required: false);
+                await Task.Delay(3000);
+                Console.WriteLine($"fact the window stood still for {Trial.LongestStop:0} ms while a connection hung, released {Trial.Released}");
+                Require(Trial.LongestStop < 3500, "The window stood still for too long.");
+                Require(terminal.State == TabState.Connected, "The other connection went down.");
+                // It is the tab in front, which has the keyboard rightly. One that hangs and has it anywhere else would be ended.
+                Require(!remote.CardText.StartsWith(RdpTab.GrabbingTitle, StringComparison.Ordinal), "A connection that hung was ended for taking the keyboard.");
+                await Stage("after-hang");
+            });
 
-        await Step("a connection that crashes", Need.RemoteTab, async () =>
-        {
-            remote.Connect();
-            await Until(60, () => remote.State == TabState.Connected, "The remote desktop does not come back.");
-            await Task.Delay(1000);
-            Trial.LongestStop = 0;
-            remote.Send(new SessionCommand("crash"));
-            await Until(20, () => remote.State == TabState.Ended, "The crash was not noticed.");
-            Console.WriteLine($"fact the window stood still for {Trial.LongestStop:0} ms when a connection crashed");
-            await Stage("after-crash");
-        });
+            await Step("a connection that crashes", Need.RemoteTab, async () =>
+            {
+                remote.Connect();
+                await Until(60, () => remote.State == TabState.Connected, "The remote desktop does not come back.");
+                await Task.Delay(1000);
+                Trial.LongestStop = 0;
+                remote.Send(new SessionCommand("crash"));
+                await Until(20, () => remote.State == TabState.Ended, "The crash was not noticed.");
+                Console.WriteLine($"fact the window stood still for {Trial.LongestStop:0} ms when a connection crashed");
+                await Stage("after-crash");
+            });
 
-        await Step("a refused password", Need.Nothing, async () =>
-        {
-            window.Open(refused);
-            await Press("送出並連線");
-            await Task.Delay(50);
-            var first = window.Current!;
-            window.Open(window.Book.Now.Hosts.Single(h => h.Id == twin.Id));
-            var second = window.Current!;
-            // Both check the certificate first. Whether it waits shows after that, and before a process gets the password.
-            await Until(15, () => second.Detail is not ("" or "核對憑證中"), "The second host does nothing.");
-            Require(second != first && second.Detail == "等待中" && ((RdpTab)second).ProcessId == 0, $"The second host with an unproven password does not wait: {second.Detail}.");
-            await Until(30, () => first.State == TabState.Ended && second.State == TabState.Ended, "The wrong password is not reported.");
-            Require(second.Detail == "沒有送出密碼", $"The second host ended with: {second.Detail}.");
-            window.Close(second);
-            window.Select(first);
-            Require(window.Book.Now.Accounts.Single(a => a.Id == wrong.Id).Refused, "The refused password would be used again.");
-            await Stage("wrong-password");
-            window.Current!.Connect();
-            await Until(5, () => desktop.Windows.Any(w => w is AccountWindow), "The refused password does not open the account.");
-            foreach (var open in desktop.Windows.OfType<AccountWindow>().ToArray()) open.Close();
-            await Task.Delay(300);
-        });
+            await Step("a refused password", Need.Nothing, async () =>
+            {
+                window.Open(refused);
+                await Press("送出並連線");
+                await Task.Delay(50);
+                var first = window.Current!;
+                window.Open(window.Book.Now.Hosts.Single(h => h.Id == twin.Id));
+                var second = window.Current!;
+                // Both check the certificate first. Whether it waits shows after that, and before a process gets the password.
+                await Until(15, () => second.Detail is not ("" or "核對憑證中"), "The second host does nothing.");
+                Require(second != first && second.Detail == "等待中" && ((RdpTab)second).ProcessId == 0, $"The second host with an unproven password does not wait: {second.Detail}.");
+                await Until(30, () => first.State == TabState.Ended && second.State == TabState.Ended, "The wrong password is not reported.");
+                Require(second.Detail == "沒有送出密碼", $"The second host ended with: {second.Detail}.");
+                window.Close(second);
+                window.Select(first);
+                Require(window.Book.Now.Accounts.Single(a => a.Id == wrong.Id).Refused, "The refused password would be used again.");
+                await Stage("wrong-password");
+                window.Current!.Connect();
+                await Until(5, () => desktop.Windows.Any(w => w is AccountWindow), "The refused password does not open the account.");
+                foreach (var open in desktop.Windows.OfType<AccountWindow>().ToArray()) open.Close();
+                await Task.Delay(300);
+            });
 
-        await Step("a connection that keeps the keyboard", Need.RemoteTab, async () =>
-        {
-            var skipped = RdpTab.SkipsCertificateForTests;
-            try { await KeepsGrabbing(); }
-            finally { RdpTab.SkipsCertificateForTests = skipped; }
-        });
+            await Step("a connection that keeps the keyboard", Need.RemoteTab, async () =>
+            {
+                var skipped = RdpTab.SkipsCertificateForTests;
+                try { await KeepsGrabbing(); }
+                finally { RdpTab.SkipsCertificateForTests = skipped; }
+            });
 
-        await Step("the trial window over a connection", Need.Nothing, async () =>
-        {
-            await new TrialWindowOnce(window).Show(() => Stage("trial-live"));
-        });
+            await Step("the trial window over a connection", Need.Nothing, async () =>
+            {
+                await new TrialWindowOnce(window).Show(() => Stage("trial-live"));
+            });
+        }
 
         void Require(bool good, string otherwise) { if (!good) problems.Add(otherwise); }
 

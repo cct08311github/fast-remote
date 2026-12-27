@@ -682,135 +682,152 @@ internal static class SelfTest
         try
         {
             await Settle(600);
-            Save(window, "empty");
-            await AnotherAccount(window, Require, Save, Settle);
-            var hosts = window.Book.Now.Hosts;
-            var other = new SshTab(window, hosts[42]);
-            window.Add(other);
-            other.Pretend("$ ");
-            var tab = new SshTab(window, hosts[2]);
-            window.Add(tab);
-            tab.Pretend("\e[1;32mops@web01\e[0m:\e[1;34m~\e[0m$ ls -l --color /var/log\r\ntotal 128\r\ndrwxr-xr-x 2 root root  4096 Dec 24 08:00 \e[1;34mapt\e[0m\r\n-rw-r----- 1 syslog adm  81920 Dec 24 09:12 報表產生.log\r\n-rw-r----- 1 syslog adm   1024 Dec 24 09:12 \e[31m錯誤紀錄.log\e[0m\r\n"
-                + "┌──────────┬────────┐\r\n│ 主機     │ 狀態   │\r\n├──────────┼────────┤\r\n│ 資料庫   │ \e[30;42m 正常 \e[0m │\r\n└──────────┴────────┘\r\n\e[7m 反白 \e[0m \e[4m底線\e[0m \e[2m淡色\e[0m \e[38;5;208m橘色\e[0m\r\n\e[1;32mops@web01\e[0m:\e[1;34m~\e[0m$ ");
-            await Settle(300);
-            tab.TakeKeyboard();
-            await Settle(100);
-            Save(window, "terminal");
-            var sent = "";
-            tab.View.Typed = text => sent += text;
-            foreach (var key in new[] { Key.Up, Key.F5, Key.Enter }) tab.View.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key });
-            tab.View.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.C, KeyModifiers = KeyModifiers.Control });
-            tab.View.RaiseEvent(new TextInputEventArgs { RoutedEvent = InputElement.TextInputEvent, Text = "中文a" });
-            Require(sent == "\e[A\e[15~\r\u0003中文a", $"The keys sent {string.Join(' ', sent.Select(c => ((int)c).ToString("X")))}.");
-
-            // A flood of output must not hold up the window.
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            tab.Pretend(string.Concat(Enumerable.Range(0, 20000).Select(i => $"line {i} \e[3{i % 8}m資料\e[0m\r\n")));
-            var flood = clock.ElapsedMilliseconds;
-            await Settle(100);
-            tab.View.ScrollTo(500);
-            await Settle(100);
-            Save(window, "scrolled");
-            Require(tab.View.ScrolledBack == 500, "The history does not scroll.");
-
-            // A server that means harm: short commands that are a lot of work, and a history that goes away under the person.
-            tab.Pretend("\e[3J");
-            using (tab.View.Enter()) Require(tab.View.ScrolledBack == 0, "The view stays in a history that is gone.");
-            var worst = "";
-            foreach (var (name, what) in new[] { ("reset", "\ec"), ("clear", "\e[2J"), ("scroll", "\e[999S"), ("insert", "\e[H\e[999L"), ("other screen", "\e[?1049h\e[?1049l"), ("repeat", "資\e[2000b"), ("text", "abc 資料 \e[31m") })
+            var part = SelfTestArguments.Part(Environment.GetCommandLineArgs()[1..]);
+            var measured = "";
+            // The checks of the window without a connection are in the first part only.
+            if (part is SelfTestPart.All or SelfTestPart.Connections)
             {
-                using var enough = new CancellationTokenSource();
-                var flooding = tab.Flood(what, enough.Token);
-                var (total, longest) = (System.Diagnostics.Stopwatch.StartNew(), 0.0);
-                while (total.ElapsedMilliseconds < 1000)
-                {
-                    var one = System.Diagnostics.Stopwatch.StartNew();
-                    await Task.Delay(5);
-                    await Dispatcher.UIThread.InvokeAsync(() => { using (tab.View.Enter()) { } }, DispatcherPriority.Input);
-                    longest = Math.Max(longest, one.Elapsed.TotalMilliseconds);
-                }
-                enough.Cancel();
-                await flooding;
-                worst += $" {name} {longest:0}";
-                Require(longest < 400, $"The window waits {longest:0} ms while a server floods it with {name}.");
-            }
-            tab.Pretend("\ec$ ");
-            Places(window, [other, tab], Require);
-            await FullScreens(window, tab, Require, Save, Settle);
-            await AllMonitors(window, tab, Require, Settle);
-            await OwnWindow(window, tab, other, Require, Save, Settle);
-
-            window.Find("資料");
-            await Settle(400);
-            Save(window.SearchBox, "search");
-            window.SearchBox.Hide();
-            // Some settings of the group and of the host, for a picture that shows all three kinds of source.
-            var unset = window.Book.Now;
-            var desktopHost = unset.Hosts.First(h => h.Protocol == Protocol.Rdp && h.Group == unset.Groups[0].Id);
-            window.Book.Change(i => i.WithGroupOptions(i.Groups[0].Id, [o => o with { Sound = Sound.Here }])
-                .WithHostOptions(desktopHost.Id, [o => o with { Printers = true, Screen = ScreenMode.Fixed }]));
-            foreach (var (name, dialog) in new (string, Window)[]
-            {
-                ("options", new OptionsWindow(window, window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id))), ("host-rdp", new HostWindow(window, desktopHost)), ("options-group", new OptionsWindow(window, window.Book.Now.Groups[0])),
-                ("host", new HostWindow(window, hosts[2])), ("group", new GroupWindow(window, window.Book.Now.Groups[0])), ("account", new AccountWindow(window, window.Book.Now.Accounts[0], Protocol.Rdp, "主機上次拒絕了這組密碼。為了避免帳號被鎖，請先確認密碼。")),
-                ("accounts", new AccountsWindow(window)), ("trial", new TrialWindow()),
-            })
-            {
-                dialog.Show(window);
+                var time = System.Diagnostics.Stopwatch.StartNew();
+                Save(window, "empty");
+                await AnotherAccount(window, Require, Save, Settle);
+                var hosts = window.Book.Now.Hosts;
+                var other = new SshTab(window, hosts[42]);
+                window.Add(other);
+                other.Pretend("$ ");
+                var tab = new SshTab(window, hosts[2]);
+                window.Add(tab);
+                tab.Pretend("\e[1;32mops@web01\e[0m:\e[1;34m~\e[0m$ ls -l --color /var/log\r\ntotal 128\r\ndrwxr-xr-x 2 root root  4096 Dec 24 08:00 \e[1;34mapt\e[0m\r\n-rw-r----- 1 syslog adm  81920 Dec 24 09:12 報表產生.log\r\n-rw-r----- 1 syslog adm   1024 Dec 24 09:12 \e[31m錯誤紀錄.log\e[0m\r\n"
+                    + "┌──────────┬────────┐\r\n│ 主機     │ 狀態   │\r\n├──────────┼────────┤\r\n│ 資料庫   │ \e[30;42m 正常 \e[0m │\r\n└──────────┴────────┘\r\n\e[7m 反白 \e[0m \e[4m底線\e[0m \e[2m淡色\e[0m \e[38;5;208m橘色\e[0m\r\n\e[1;32mops@web01\e[0m:\e[1;34m~\e[0m$ ");
                 await Settle(300);
-                Save(dialog, name);
-                if (dialog is OptionsWindow)
+                tab.TakeKeyboard();
+                await Settle(100);
+                Save(window, "terminal");
+                var sent = "";
+                tab.View.Typed = text => sent += text;
+                foreach (var key in new[] { Key.Up, Key.F5, Key.Enter }) tab.View.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key });
+                tab.View.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.C, KeyModifiers = KeyModifiers.Control });
+                tab.View.RaiseEvent(new TextInputEventArgs { RoutedEvent = InputElement.TextInputEvent, Text = "中文a" });
+                Require(sent == "\e[A\e[15~\r\u0003中文a", $"The keys sent {string.Join(' ', sent.Select(c => ((int)c).ToString("X")))}.");
+
+                // A flood of output must not hold up the window.
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                tab.Pretend(string.Concat(Enumerable.Range(0, 20000).Select(i => $"line {i} \e[3{i % 8}m資料\e[0m\r\n")));
+                var flood = clock.ElapsedMilliseconds;
+                await Settle(100);
+                tab.View.ScrollTo(500);
+                await Settle(100);
+                Save(window, "scrolled");
+                Require(tab.View.ScrolledBack == 500, "The history does not scroll.");
+
+                // A server that means harm: short commands that are a lot of work, and a history that goes away under the person.
+                tab.Pretend("\e[3J");
+                using (tab.View.Enter()) Require(tab.View.ScrolledBack == 0, "The view stays in a history that is gone.");
+                var worst = "";
+                foreach (var (name, what) in new[] { ("reset", "\ec"), ("clear", "\e[2J"), ("scroll", "\e[999S"), ("insert", "\e[H\e[999L"), ("other screen", "\e[?1049h\e[?1049l"), ("repeat", "資\e[2000b"), ("text", "abc 資料 \e[31m") })
                 {
-                    // It is longer than the window.
-                    dialog.GetVisualDescendants().OfType<ScrollViewer>().First().ScrollToEnd();
-                    await Settle(200);
-                    Save(dialog, name + "-end");
+                    using var enough = new CancellationTokenSource();
+                    var flooding = tab.Flood(what, enough.Token);
+                    var (total, longest) = (System.Diagnostics.Stopwatch.StartNew(), 0.0);
+                    while (total.ElapsedMilliseconds < 1000)
+                    {
+                        var one = System.Diagnostics.Stopwatch.StartNew();
+                        await Task.Delay(5);
+                        await Dispatcher.UIThread.InvokeAsync(() => { using (tab.View.Enter()) { } }, DispatcherPriority.Input);
+                        longest = Math.Max(longest, one.Elapsed.TotalMilliseconds);
+                    }
+                    enough.Cancel();
+                    await flooding;
+                    worst += $" {name} {longest:0}";
+                    Require(longest < 400, $"The window waits {longest:0} ms while a server floods it with {name}.");
                 }
-                dialog.Close();
-            }
-            // Set here and save, then back to inheriting and save: only that option changes.
-            foreach (var (index, expected) in new (int, bool?)[] { (1, true), (0, null) })
-            {
-                var options = new OptionsWindow(window, window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id));
-                options.Show(window);
+                tab.Pretend("\ec$ ");
+                Places(window, [other, tab], Require);
+                await FullScreens(window, tab, Require, Save, Settle);
+                await AllMonitors(window, tab, Require, Settle);
+                await OwnWindow(window, tab, other, Require, Save, Settle);
+
+                window.Find("資料");
+                await Settle(400);
+                Save(window.SearchBox, "search");
+                window.SearchBox.Hide();
+                // Some settings of the group and of the host, for a picture that shows all three kinds of source.
+                var unset = window.Book.Now;
+                var desktopHost = unset.Hosts.First(h => h.Protocol == Protocol.Rdp && h.Group == unset.Groups[0].Id);
+                window.Book.Change(i => i.WithGroupOptions(i.Groups[0].Id, [o => o with { Sound = Sound.Here }])
+                    .WithHostOptions(desktopHost.Id, [o => o with { Printers = true, Screen = ScreenMode.Fixed }]));
+                foreach (var (name, dialog) in new (string, Window)[]
+                {
+                    ("options", new OptionsWindow(window, window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id))), ("host-rdp", new HostWindow(window, desktopHost)), ("options-group", new OptionsWindow(window, window.Book.Now.Groups[0])),
+                    ("host", new HostWindow(window, hosts[2])), ("group", new GroupWindow(window, window.Book.Now.Groups[0])), ("account", new AccountWindow(window, window.Book.Now.Accounts[0], Protocol.Rdp, "主機上次拒絕了這組密碼。為了避免帳號被鎖，請先確認密碼。")),
+                    ("accounts", new AccountsWindow(window)), ("trial", new TrialWindow()),
+                })
+                {
+                    dialog.Show(window);
+                    await Settle(300);
+                    Save(dialog, name);
+                    if (dialog is OptionsWindow)
+                    {
+                        // It is longer than the window.
+                        dialog.GetVisualDescendants().OfType<ScrollViewer>().First().ScrollToEnd();
+                        await Settle(200);
+                        Save(dialog, name + "-end");
+                    }
+                    dialog.Close();
+                }
+                // Set here and save, then back to inheriting and save: only that option changes.
+                foreach (var (index, expected) in new (int, bool?)[] { (1, true), (0, null) })
+                {
+                    var options = new OptionsWindow(window, window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id));
+                    options.Show(window);
+                    await Settle(300);
+                    options.GetVisualDescendants().OfType<ComboBox>().First(c => Avalonia.Automation.AutomationProperties.GetName(c) == "序列埠").SelectedIndex = index;
+                    options.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == "儲存").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                    var saved = window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id).Options;
+                    Require(!options.IsVisible && saved?.SerialPorts == expected && saved?.Printers == true, $"The settings window saved serial ports as {saved?.SerialPorts} and printers as {saved?.Printers}.");
+                }
+                // The settings of another group than the saved one are not offered.
+                var editor = new HostWindow(window, window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id));
+                editor.Show(window);
                 await Settle(300);
-                options.GetVisualDescendants().OfType<ComboBox>().First(c => Avalonia.Automation.AutomationProperties.GetName(c) == "序列埠").SelectedIndex = index;
-                options.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == "儲存").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-                var saved = window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id).Options;
-                Require(!options.IsVisible && saved?.SerialPorts == expected && saved?.Printers == true, $"The settings window saved serial ports as {saved?.SerialPorts} and printers as {saved?.Printers}.");
+                var button = editor.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == "連線設定…");
+                var picker = editor.GetVisualDescendants().OfType<ComboBox>().First(c => Avalonia.Automation.AutomationProperties.GetName(c) == "群組");
+                var (was, first) = (picker.SelectedIndex, button.IsEnabled);
+                picker.SelectedIndex = 0;
+                var onOther = button.IsEnabled;
+                picker.SelectedIndex = was;
+                Require(first && !onOther && button.IsEnabled, "The settings button does not follow the group.");
+                editor.Close();
+                // A move that is saved through the list switches no sharing on.
+                var closed = window.Book.Now.Groups[1];
+                window.Book.Put(closed with { Options = new() { Clipboard = false } });
+                window.Book.Put(window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id) with { Group = closed.Id });
+                window.Book.Put(window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id) with { Group = null });
+                Require(window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id).Options?.Clipboard == false, "Moving a host switched the clipboard on.");
+                window.Book.Change(_ => unset);
+                var steps = await Many(window, Require, Save, Settle) + "\n" + await Several(window, Require, Save, Settle);
+                for (var i = 0; i < 20; i++) { window.Select(window.Tabs[i % 2]); await Settle(20); }
+                await FirstTurns(window, Require);
+                await Questions(window, Require);
+                Refusal(window, Require);
+                OldFiles(folder, Require);
+                measured = $"{steps}\n20000 lines in {flood} ms\nlongest wait in ms during a flood:{worst}";
+                Console.WriteLine($"time {time.Elapsed.TotalSeconds:0.0} s: the window without a connection");
             }
-            // The settings of another group than the saved one are not offered.
-            var editor = new HostWindow(window, window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id));
-            editor.Show(window);
-            await Settle(300);
-            var button = editor.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == "連線設定…");
-            var picker = editor.GetVisualDescendants().OfType<ComboBox>().First(c => Avalonia.Automation.AutomationProperties.GetName(c) == "群組");
-            var (was, first) = (picker.SelectedIndex, button.IsEnabled);
-            picker.SelectedIndex = 0;
-            var onOther = button.IsEnabled;
-            picker.SelectedIndex = was;
-            Require(first && !onOther && button.IsEnabled, "The settings button does not follow the group.");
-            editor.Close();
-            // A move that is saved through the list switches no sharing on.
-            var closed = window.Book.Now.Groups[1];
-            window.Book.Put(closed with { Options = new() { Clipboard = false } });
-            window.Book.Put(window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id) with { Group = closed.Id });
-            window.Book.Put(window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id) with { Group = null });
-            Require(window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id).Options?.Clipboard == false, "Moving a host switched the clipboard on.");
-            window.Book.Change(_ => unset);
-            var steps = await Many(window, Require, Save, Settle) + "\n" + await Several(window, Require, Save, Settle);
-            for (var i = 0; i < 20; i++) { window.Select(window.Tabs[i % 2]); await Settle(20); }
-            await FirstTurns(window, Require);
-            await Questions(window, Require);
-            Refusal(window, Require);
-            OldFiles(folder, Require);
             if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FASTREMOTE_TEST_HOST") is { Length: > 0 } host)
             {
-                await LiveSteps.Run(problems, "the live checks", () => LiveTest.Run(window, host, problems, desktop));
-                await LiveSteps.Run(problems, "full screen and windows of their own", () => FrameLiveTest.Run(window, host, problems));
-                await LiveSteps.Run(problems, "the check of certificates", () => CertificateLiveTest.Run(window));
+                LiveTest.Prepare();
+                if (part != SelfTestPart.Frames)
+                    await LiveSteps.Run(problems, "the live checks", () => LiveTest.Run(window, host, problems, desktop, part));
+                if (part is SelfTestPart.All or SelfTestPart.Frames)
+                {
+                    await LiveSteps.Run(problems, "full screen and windows of their own", () => FrameLiveTest.Run(window, host, problems));
+                    await LiveSteps.Run(problems, "the check of certificates", () => CertificateLiveTest.Run(window));
+                }
+                // The program that started this asks for this line: a part that was ended early does not have it.
+                Console.WriteLine($"done {part}");
             }
-            File.WriteAllText(Path.Combine(folder, "selftest.txt"), $"searchable after {Trial.SearchableAfter:0} ms\n{steps}\n20000 lines in {flood} ms\nlongest wait in ms during a flood:{worst}\nsearch {Trial.Middle(Trial.Searches)}\nswitch {Trial.Middle(Trial.Switches)}\nrefused protections: {string.Join(", ", Trial.RefusedProtections)}\n{(problems.Count == 0 ? "passed" : "FAILED\n" + string.Join('\n', problems))}\n");
+            else if (part != SelfTestPart.All) problems.Add($"The part {part} did not run: there is no computer to connect to.");
+            File.WriteAllText(Path.Combine(folder, "selftest.txt"), $"searchable after {Trial.SearchableAfter:0} ms\n{measured}\nsearch {Trial.Middle(Trial.Searches)}\nswitch {Trial.Middle(Trial.Switches)}\nrefused protections: {string.Join(", ", Trial.RefusedProtections)}\n{(problems.Count == 0 ? "passed" : "FAILED\n" + string.Join('\n', problems))}\n");
         }
         catch (Exception problem)
         {
