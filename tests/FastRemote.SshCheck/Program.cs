@@ -169,6 +169,7 @@ await Check("says that nothing was sent when the line closes at once", async () 
 });
 
 await FileChecks.Run(Check, folder, port, user, password, Attempts);
+await CommandChecks.Run(Check, folder, port, user, password, Attempts, Failures);
 
 return failed;
 

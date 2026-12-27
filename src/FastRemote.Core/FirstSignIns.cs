@@ -43,6 +43,8 @@ public sealed class FirstSignIns(Func<long>? clock = null)
 
     public string? NameOfFirst(Guid account) => _first.TryGetValue(account, out var first) ? first.Tab.HostName : null;
     public bool IsRefused(Guid account) => _refused.Contains(account);
+    /// <summary>Whether this one is the one that finds out about the password now.</summary>
+    public bool IsFirst(Guid account, ISigningIn tab) => _first.TryGetValue(account, out var first) && first.Tab == tab;
 
     public void Worked(Guid account)
     {

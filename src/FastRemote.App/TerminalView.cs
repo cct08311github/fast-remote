@@ -625,9 +625,7 @@ internal sealed class TerminalView : Control
     private async void Copy()
     {
         var text = SelectedText();
-        if (text.Length == 0 || TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard) return;
-        try { await clipboard.SetTextAsync(text); }
-        catch (Exception problem) when (problem is System.Runtime.InteropServices.COMException or TimeoutException) { return; }
+        if (!await MarkedCopy.Put(this, text)) return;
         _from = _to = null;
         InvalidateVisual();
     }

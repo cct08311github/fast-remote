@@ -263,7 +263,7 @@ internal sealed partial class MainWindow
         return activation;
     }
 
-    private Window? Question(Window frame) => frame.OwnedWindows.FirstOrDefault(w => w != _search && w.IsVisible);
+    private Window? Question(Window frame) => frame.OwnedWindows.FirstOrDefault(IsQuestion);
 
     private void ShowQuestion() => ShowQuestion(Frames.Select(Question).FirstOrDefault(w => w is not null));
 

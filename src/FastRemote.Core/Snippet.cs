@@ -36,6 +36,14 @@ public sealed record Snippet
         var end = all.TrimEnd();
         return all.AsSpan(end.Length).Contains('\n') ? end : all;
     }
+
+    /// <summary>Whether <see cref="Cleaned"/> takes out characters that the person cannot see, which is worth saying.</summary>
+    public static bool HasUnseen(string text) => text.ReplaceLineEndings("\n").EnumerateRunes().Any(IsUnseen);
+
+    /// <summary>The text without them, for a box in which the person reads what will run. Line ends and tabs stay.</summary>
+    public static string WithoutUnseen(string text) => string.Concat(text.ReplaceLineEndings("\n").EnumerateRunes().Where(rune => !IsUnseen(rune)).Select(rune => rune.ToString()));
+
+    private static bool IsUnseen(Rune rune) => rune.Value is not ('\n' or '\t') && Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format;
 }
 
 public sealed partial record Inventory
