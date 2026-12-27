@@ -253,10 +253,10 @@ internal static unsafe partial class Keyboard
 
     /// <summary>
     /// Moves every visible window of a connection that lies on a bar off it, see <see cref="BarRule.Off"/>. Only its
-    /// place changes: no focus, no order among the windows. Not the one that the person holds with a button, which is how
-    /// they drag it, see <see cref="HeldWindow"/>. True when a window lies on a bar.
+    /// place changes: no focus, no order among the windows. None while the person holds a button on a window that this
+    /// keeps from moving, see <see cref="BarRule.Waits"/>. True when a window lies on a bar.
     /// </summary>
-    private static bool KeepOffBars(MainWindow? main, nint held, long now)
+    private static bool KeepOffBars(MainWindow? main, (nint Window, bool IsOwn) held, long now)
     {
         if (main is null || !Watchdog.HasAny) return false;
         var bars = main.Bars.ToList();
@@ -277,7 +277,8 @@ internal static unsafe partial class Keyboard
                 var on = bars.FindIndex(bar => BarRule.Covers(its, bar, isCloaked));
                 if (on < 0) continue;
                 isCovered = true;
-                if (window == held || Watchdog.Find(ProcessOf(window)) is not { } connection) continue;
+                // Not moved and not counted while the button is held, and seen to at the first look after it.
+                if (BarRule.Waits(window, held.Window, held.IsOwn) || Watchdog.Find(ProcessOf(window)) is not { } connection) continue;
                 var (move, end) = OffBar.Act(connection, window, now);
                 if (move)
                 {
@@ -640,7 +641,9 @@ internal static unsafe partial class Keyboard
         if (Clicks.TakeEarly() is not 0 and var early && Watchdog.Find(ProcessOf(early)) is { } its) Grabs.Pressed(its, now);
         var main = (Application.Current as FastRemoteApp)?.Window;
         // At every look, before anything that ends it early.
-        var isOnBar = KeepOffBars(main, Dragged.Look(down, pressed, pressedOn, now), now);
+        // A press on the picture is on a window of the connection, although its top window is one of the program.
+        var isPressOwn = pressedOn != 0 && IsFrame(pressedOn) && ProcessOf(Innermost(pressedOn)) == Environment.ProcessId;
+        var isOnBar = KeepOffBars(main, Dragged.Look(down, pressed, pressedOn, isPressOwn, now), now);
         var shell = Shell;
         var box = main?.SearchBox is { IsVisible: true } shown ? shown : null;
         var isGone = _prompt != 0 && (IsWindow(_prompt) == 0 || IsWindowVisible(_prompt) == 0 || ProcessOf(_prompt) != _promptOwner);
@@ -1131,6 +1134,21 @@ internal static unsafe partial class Keyboard
         return GetCursorPos(&point) != 0 && WindowFromPoint(point) is not 0 and var window ? GetAncestor(window, TopOfParents) : 0;
     }
 
+    // The innermost window under the pointer. Also one that is closed to input, which WindowFromPoint passes over.
+    private static nint Innermost(nint top)
+    {
+        const uint skipInvisible = 0x1, skipTransparent = 0x4;
+        Point at;
+        if (GetCursorPos(&at) == 0) return 0;
+        for (var window = top; ;)
+        {
+            var inside = at;
+            var child = ScreenToClient(window, &inside) != 0 ? ChildWindowFromPointEx(window, inside, skipInvisible | skipTransparent) : 0;
+            if (child == 0 || child == window) return window;
+            window = child;
+        }
+    }
+
     private struct Point
     {
         public int X, Y;
@@ -1191,4 +1209,6 @@ internal static unsafe partial class Keyboard
     [LibraryImport("dwmapi")] private static partial int DwmGetWindowAttribute(nint window, uint which, int* value, uint size);
     [LibraryImport("user32")] private static partial int GetCursorPos(Point* point);
     [LibraryImport("user32")] private static partial nint WindowFromPoint(Point point);
+    [LibraryImport("user32")] private static partial int ScreenToClient(nint window, Point* point);
+    [LibraryImport("user32")] private static partial nint ChildWindowFromPointEx(nint window, Point point, uint skip);
 }

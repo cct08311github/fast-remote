@@ -9,6 +9,12 @@ public static class BarRule
     /// <summary>Whether this window lies on a part of the bar that can be seen: at least a pixel each way, and not cloaked.</summary>
     public static bool Covers(PlaceBox window, PlaceBox bar, bool isCloaked) => !isCloaked && Lies(window, window.Top, window.Bottom, bar);
 
+    /// <summary>
+    /// Whether a window on a bar is left where it is while a button is held, see <see cref="HeldWindow"/>: the window that is
+    /// held, and every one while the held window is one of the program, which the person may be moving or sizing over it.
+    /// </summary>
+    public static bool Waits(nint window, nint held, bool isHeldOwn) => held != 0 && (window == held || isHeldOwn);
+
     // In long, so that no numbers that Windows or a test can name are too large.
     private static bool Lies(PlaceBox window, long top, long bottom, PlaceBox bar) =>
         Shared(window.Left, window.Right, bar.Left, bar.Right) >= 1 && Shared(top, bottom, bar.Top, bar.Bottom) >= 1;
@@ -112,19 +118,30 @@ public sealed class HeldWindow
     /// </summary>
     public const int Seen = 100;
 
-    private long? _lookedAt;
-    private nint _window;
+    /// <summary>
+    /// For no longer than this is anything held, counted from the last look without a button down or pressed. Nobody drags
+    /// for that long, and a button that seems to stay down must not keep a window on a bar.
+    /// </summary>
+    public const int Most = 10_000;
 
-    /// <summary>At every look. The window that is held now, or 0.</summary>
+    private long? _lookedAt, _freeAt;
+    private nint _window;
+    private bool _isOwn;
+
+    /// <summary>
+    /// At every look. The window that is held now, or 0, and whether the press was on a part of it that is the program's own.
+    /// </summary>
     /// <param name="isDown">Any button.</param>
     /// <param name="wasPressed">Since the look before.</param>
     /// <param name="pressedOn">The top window that the program finds under the pointer at a new press, else 0.</param>
-    public nint Look(bool isDown, bool wasPressed, nint pressedOn, long now)
+    /// <param name="isPressOwn">At a new press: what is right under the pointer belongs to the program, not only the top window.</param>
+    public (nint Window, bool IsOwn) Look(bool isDown, bool wasPressed, nint pressedOn, bool isPressOwn, long now)
     {
+        if (!isDown && !wasPressed) _freeAt = now;
         var isKnown = now - _lookedAt <= Seen;
         _lookedAt = now;
         if (wasPressed || !isDown) _window = 0;
-        if (pressedOn != 0) _window = isDown && isKnown ? pressedOn : 0;
-        return _window;
+        if (pressedOn != 0) (_window, _isOwn) = (isDown && isKnown ? pressedOn : 0, isPressOwn);
+        return _window != 0 && now - _freeAt <= Most ? (_window, _isOwn) : default;
     }
 }

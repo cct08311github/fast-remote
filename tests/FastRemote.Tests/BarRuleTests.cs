@@ -168,37 +168,78 @@ public sealed class BarRuleTests
         }
     }
 
+    [Theory]
+    [InlineData(7, 7, false, true)]
+    [InlineData(7, 8, false, false)]
+    [InlineData(7, 8, true, true)]
+    [InlineData(7, 0, false, false)]
+    [InlineData(7, 0, true, false)]
+    public void WhileAWindowOfTheProgramIsHeldNoneIsMoved(int window, int held, bool isHeldOwn, bool waits) =>
+        Assert.Equal(waits, BarRule.Waits(window, held, isHeldOwn));
+
     [Fact]
     public void TheWindowThatWasUnderThePointerAtThePressIsHeldUntilTheButtonIsUp()
     {
         var held = new HeldWindow();
-        Assert.Equal(0, held.Look(false, false, 0, 1000));
-        Assert.Equal(7, held.Look(true, true, 7, 1030));
-        Assert.Equal(7, held.Look(true, false, 0, 1500));
-        Assert.Equal(0, held.Look(false, false, 0, 1530));
-        Assert.Equal(0, held.Look(true, false, 0, 1560));
+        Assert.Equal(0, held.Look(false, false, 0, false, 1000).Window);
+        Assert.Equal(7, held.Look(true, true, 7, false, 1030).Window);
+        Assert.Equal(7, held.Look(true, false, 0, false, 1500).Window);
+        Assert.Equal(0, held.Look(false, false, 0, false, 1530).Window);
+        Assert.Equal(0, held.Look(true, false, 0, false, 1560).Window);
     }
 
     [Fact]
     public void AnotherPressHoldsOnlyWhatItWasOn()
     {
         var held = new HeldWindow();
-        held.Look(false, false, 0, 1000);
-        held.Look(true, true, 7, 1030);
+        held.Look(false, false, 0, false, 1000);
+        held.Look(true, true, 7, false, 1030);
         // Up and down again between two looks, on nothing.
-        Assert.Equal(0, held.Look(true, true, 0, 1060));
+        Assert.Equal(0, held.Look(true, true, 0, false, 1060).Window);
         // A click that was over before the look.
-        Assert.Equal(0, held.Look(false, true, 9, 1090));
+        Assert.Equal(0, held.Look(false, true, 9, false, 1090).Window);
+    }
+
+    [Fact]
+    public void NothingIsHeldForLongerThanTheMost()
+    {
+        var held = new HeldWindow();
+        held.Look(false, false, 0, false, 1000);
+        Assert.Equal((7, true), held.Look(true, true, 7, true, 1030));
+        Assert.Equal((7, true), held.Look(true, false, 0, false, 1000 + HeldWindow.Most));
+        Assert.Equal(default, held.Look(true, false, 0, false, 1001 + HeldWindow.Most));
+    }
+
+    [Fact]
+    public void PressingAgainBetweenLooksDoesNotStartTheTimeAgain()
+    {
+        var held = new HeldWindow();
+        held.Look(false, false, 0, false, 0);
+        for (var now = 30; now <= HeldWindow.Most; now += 30) Assert.Equal((7, false), held.Look(true, true, 7, false, now));
+        Assert.Equal(default, held.Look(true, true, 7, false, HeldWindow.Most + 30));
+        // A click that was over before the look is no release that was seen either.
+        held.Look(false, true, 0, false, HeldWindow.Most + 60);
+        Assert.Equal(default, held.Look(true, true, 7, false, HeldWindow.Most + 90));
+    }
+
+    [Fact]
+    public void AfterTheButtonsWereSeenUpItIsHeldAgain()
+    {
+        var held = new HeldWindow();
+        held.Look(false, false, 0, false, 0);
+        held.Look(true, true, 7, true, 30);
+        held.Look(false, false, 0, false, 2 * HeldWindow.Most);
+        Assert.Equal((7, true), held.Look(true, true, 7, true, 2 * HeldWindow.Most + 30));
     }
 
     [Fact]
     public void APressThatWasNotSeenInTimeHoldsNothing()
     {
         var held = new HeldWindow();
-        Assert.Equal(0, held.Look(true, true, 7, 1000));
-        held.Look(false, false, 0, 2000);
-        Assert.Equal(0, held.Look(true, true, 7, 2000 + HeldWindow.Seen + 1));
-        Assert.Equal(0, held.Look(true, false, 0, 2000 + HeldWindow.Seen + 30));
+        Assert.Equal(0, held.Look(true, true, 7, false, 1000).Window);
+        held.Look(false, false, 0, false, 2000);
+        Assert.Equal(0, held.Look(true, true, 7, false, 2000 + HeldWindow.Seen + 1).Window);
+        Assert.Equal(0, held.Look(true, false, 0, false, 2000 + HeldWindow.Seen + 30).Window);
     }
 
     [Fact]
