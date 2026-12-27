@@ -59,6 +59,7 @@ internal sealed partial class MainWindow
             if (!_isHotKeyRefused) _hotKeys = target;
         }
         ShowBar();
+        foreach (var window in _apart.Values) window.ShowFull();
     }
 
     // The Pause key is named Break while Ctrl is down, and both names are taken.

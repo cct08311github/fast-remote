@@ -17,6 +17,7 @@ internal sealed partial class RdpProcess : IDisposable
     public const string Misbehaved = "misbehaved";
     /// <summary>The text of that report when it was ended for taking the keyboard again and again.</summary>
     public const string Grabbing = "keyboard";
+    public const string Covering = "bar";
     private readonly ReportLimit _limit = new();
     private readonly ConnectionProcess _process;
     private readonly Channel<SessionCommand> _commands = Channel.CreateUnbounded<SessionCommand>(new UnboundedChannelOptions { SingleReader = true });
@@ -224,15 +225,16 @@ internal sealed partial class RdpProcess : IDisposable
     }
 
     /// <summary>
-    /// Ends a process that takes the keyboard again and again, and tells the tab as of other bad behaviour. One whose tab is
-    /// closing gets no more time to end by itself, and there is nobody to tell.
+    /// Ends a process that takes the keyboard again and again (<see cref="Grabbing"/>), or keeps covering the bar
+    /// (<see cref="Covering"/>), and tells the tab as of other bad behaviour. One whose tab is closing gets no more time to
+    /// end by itself, and there is nobody to tell.
     /// </summary>
-    public void EndForGrabbing()
+    public void EndForMisbehaving(string why)
     {
         if (_isEnded) return;
         _isEnded = true;
         // Posted first, so that it comes before the report of the reader that the process has ended.
-        Dispatcher.UIThread.Post(() => Tell(new SessionEvent(Misbehaved) { Text = Grabbing }));
+        Dispatcher.UIThread.Post(() => Tell(new SessionEvent(Misbehaved) { Text = why }));
         Kill();
     }
 

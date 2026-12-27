@@ -20,7 +20,7 @@ public static unsafe class SessionHost
     private static readonly DateTime Started = StartOfProcess();
     private static StreamWriter _reports = StreamWriter.Null;
     private static bool _forTests;
-    private static nint _window, _dialogs, _prompt, _imeLike, _cling, _clingNext, _unfocused, _cover;
+    private static nint _window, _dialogs, _prompt, _imeLike, _cling, _clingNext, _unfocused, _cover, _onBar;
     private static SessionCommand? _covers;
     private static int _coverClicks;
     private static bool _staysActive;
@@ -192,6 +192,9 @@ public static unsafe class SessionHost
             // A window like the list of characters of an input method, which is not a prompt.
             case "ime-window" when _forTests && _imeLike == 0: ShowImeLike(); break;
             case "close-ime-window" when _forTests && _imeLike != 0: Win32.DestroyWindow(_imeLike); _imeLike = 0; break;
+            // A small window that stays on top, at a place that the command names, to see that it does not stay on the bar.
+            case "bar-window" when _forTests && _onBar == 0: ShowOnBar(command); break;
+            case "close-bar-window" when _forTests && _onBar != 0: Win32.DestroyWindow(_onBar); _onBar = 0; break;
         }
     }
 
@@ -345,6 +348,16 @@ public static unsafe class SessionHost
         }
         if (_imeLike != 0) Win32.ShowWindow(_imeLike, 4);
         Report("ime window", _imeLike != 0 ? 1 : 0);
+    }
+
+    private static void ShowOnBar(SessionCommand command)
+    {
+        const uint popup = 0x80000000, border = 0x00800000, topmost = 0x8, noTaskbar = 0x80, neverActive = 0x08000000;
+        fixed (char* kind = "Static", title = "FastRemote test 4")
+            _onBar = Win32.CreateWindowEx(topmost | noTaskbar | neverActive, kind, title, popup | border, command.X, command.Y, command.Width, command.Height, 0, 0, 0, 0);
+        // Shown without taking the keyboard.
+        if (_onBar != 0) Win32.ShowWindow(_onBar, 4);
+        Report("bar window", _onBar != 0 ? 1 : 0, text: ((long)_onBar).ToString());
     }
 
     private static void ShowCover(SessionCommand command)

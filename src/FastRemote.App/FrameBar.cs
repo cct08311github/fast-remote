@@ -23,11 +23,15 @@ internal sealed class FrameBar : Border
         (Height, Background, Padding, BorderThickness) = (FullScreenRule.BarHeight, Look.Panel, new Thickness(10, 0), new Thickness(0, 0, 0, 3));
         var name = Look.Row(8, _square, _name, _place, _detail, _sharing);
         _hint = Look.Text(hint, Look.Quiet, 12);
-        var right = Look.Row(8, _hint);
+        (_hint.TextTrimming, _hint.Margin, _hint.VerticalAlignment) = (TextTrimming.CharacterEllipsis, new Thickness(8, 0), VerticalAlignment.Center);
+        var right = Look.Row(8);
         right.Children.AddRange(buttons);
         DockPanel.SetDock(right, Dock.Right);
+        DockPanel.SetDock(_hint, Dock.Right);
         name.VerticalAlignment = right.VerticalAlignment = VerticalAlignment.Center;
-        Child = new DockPanel { Children = { right, name } };
+        // In a bar that is too narrow the buttons get their room first, then the hint, which is cut short, then the name.
+        name.ClipToBounds = true;
+        Child = new DockPanel { Children = { right, _hint, name } };
     }
 
     /// <summary>A button of the bar. It takes no keyboard focus from a terminal.</summary>
