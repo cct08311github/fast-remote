@@ -3,12 +3,12 @@ name: low-sign-in
 # Before every release, started by hand: the published program with its whole main window signs in at low integrity
 # against a server in WSL that does not share the accounts of the computer. The first step reaches it through a relay on
 # the computer, so there the containers have test names and a loopback exemption, unlike a person's. The step of an
-# ordinary user goes straight to the server with the product's own containers, when it runs the changed build. The program
-# is the one that windows.yml built and checked for the same head commit and uploaded as FastRemote-trial; it is not
-# built again. So all jobs of windows.yml (label check-release) have to be green first.
-# See tests/FastRemote.WindowsCheck/LowSignIn.cs. The label is for a branch: a workflow can be started by hand only once
-# its file is on main. Take the label off and put it on again for another run. GitHub starts nothing while the head
-# commit's message has [skip ci].
+# ordinary user goes straight to the server with the product's own containers, when it runs the changed build. The
+# program is the one that windows.yml built and checked for the same head commit and uploaded as FastRemote-trial; it is
+# not built again. So all jobs of windows.yml (label check-release) have to be green first. See
+# tests/FastRemote.WindowsCheck/LowSignIn.cs. It can be started by hand on a branch (workflow_dispatch with a ref), or
+# with the label on a pull request. Take the label off and put it on again for another run. GitHub starts nothing while
+# the head commit's message has [skip ci].
 on:
   workflow_dispatch:
   pull_request:

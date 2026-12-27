@@ -1310,7 +1310,7 @@ internal static partial class LiveTest
             Require(isOwn && Native.IsWindowEnabled(frame) != 0, $"The {about} does not belong to its connection process alone.");
             // Nothing is written down for this one, so the control in its container has to warn. The check looks whether it was
             // in a container.
-            if (!accepts && level == "low") Console.WriteLine($"record-missing {tab.ProcessId}");
+            if (!accepts && level == "low") Console.WriteLine($"record-missing {tab.ProcessId} {prompt}");
             await Stage($"certificate-{level}");
             // Once, with the rights that the person's connections have.
             var tookFirst = Keyboard.TakenBack > takenBack;

@@ -162,15 +162,29 @@ internal static unsafe partial class Probe
             change(security);
             folder.SetAccessControl(security);
         }
+        // From the call of Start on the container is that of the process. Before that it is disposed of here.
+        var isHandedOver = false;
+        var isDone = false;
         try
         {
             Change(s => s.AddAccessRule(rule));
             var own = $"read|{Environment.ProcessPath}";
+            isHandedOver = true;
             var answers = Ask(ConnectionLevel.Low, [own, .. targets], container);
             Require(answers.FirstOrDefault() == $"granted|{own}", $"In the container the probe cannot read its own program: {answers.FirstOrDefault() ?? "no answer"}.");
+            isDone = true;
             return answers[1..];
         }
-        finally { Change(s => s.PurgeAccessRules(rule.IdentityReference)); }
+        finally
+        {
+            if (!isHandedOver) container.Dispose();
+            try { Change(s => s.PurgeAccessRules(rule.IdentityReference)); }
+            // Not over what already failed.
+            catch (Exception problem) when (!isDone && problem is not OutOfMemoryException)
+            {
+                Console.WriteLine($"    the right of the container to read {folder.FullName} could not be taken back: {problem.Message}");
+            }
+        }
     }
 
     private static string[] Ask(ConnectionLevel level, string[] targets, AppContainer? container = null)

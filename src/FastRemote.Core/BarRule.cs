@@ -22,27 +22,52 @@ public static class BarRule
     private static long Shared(long from, long to, long otherFrom, long otherTo) => Math.Min(to, otherTo) - Math.Max(from, otherFrom);
 
     /// <summary>
-    /// The new top left corner of a window that covers a bar. It is not moved sideways. It goes right below or right above
-    /// one of the bars, to a place where it covers none of them: the nearest that is wholly inside the area from top to
-    /// bottom, else the one where the most of its height is inside. The lower of two that are equally good.
+    /// The new top left corner of a window that covers a bar, or null when there is no place for it. It is not moved
+    /// sideways. It goes right below or right above a bar, or at an end of the area, to a place where it covers none of them
+    /// and is wholly inside the area from top to bottom: the nearest, and the lower of two that are as near. Null says that
+    /// there is no such place: a window is not moved to where the person could not see all of it. With no bars there is
+    /// nothing to move off, and the window's own place is returned.
     /// </summary>
     /// <param name="window">The window as it is now.</param>
-    /// <param name="bars">All bars. Right below the lowest is free, so there is a place.</param>
-    /// <param name="area">The monitor of the covered bar.</param>
-    public static (int X, int Y) Off(PlaceBox window, IReadOnlyList<PlaceBox> bars, PlaceBox area)
+    /// <param name="bars">All bars.</param>
+    /// <param name="area">Where the window has to stay, on the monitor of the covered bar.</param>
+    public static (int X, int Y)? Off(PlaceBox window, IReadOnlyList<PlaceBox> bars, PlaceBox area)
     {
+        if (bars.Count == 0) return (window.Left, window.Top);
         var height = (long)window.Bottom - window.Top;
-        bool IsInside(long y) => y >= area.Top && y + height <= area.Bottom;
+        // The ends of the area, for a bar that lies partly or wholly outside it.
         var place = bars.SelectMany(bar => new[] { bar.Bottom, bar.Top - height })
-            .Where(y => y is >= int.MinValue and <= int.MaxValue && !bars.Any(bar => Lies(window, y, y + height, bar)))
-            .OrderByDescending(IsInside)
-            // Among those that are wholly inside, all have the same height there, and the nearest counts.
-            .ThenByDescending(y => Math.Max(0, Shared(y, y + height, area.Top, area.Bottom)))
-            .ThenBy(y => IsInside(y) ? Math.Abs(y - window.Top) : 0)
+            .Concat([area.Top, area.Bottom - height])
+            .Where(y => y is >= int.MinValue and <= int.MaxValue && y >= area.Top && y + height <= area.Bottom
+                && !bars.Any(bar => Lies(window, y, y + height, bar)))
+            .OrderBy(y => Math.Abs(y - window.Top))
             .ThenByDescending(y => y)
             .Select(y => (int?)y)
             .FirstOrDefault();
-        return (window.Left, place ?? (bars.Count == 0 ? window.Top : bars.Max(bar => bar.Bottom)));
+        return place is { } top ? (window.Left, top) : null;
+    }
+}
+
+/// <summary>
+/// How long the places of some bars have not been read. Nothing is known about what lies on those, so this may only last so long.
+/// </summary>
+public sealed class UnreadBars
+{
+    /// <summary>So long, without one look that reads them all, in milliseconds.</summary>
+    public const int Most = 1000;
+
+    private long? _since;
+
+    /// <summary>At every look. Whether it has been too long.</summary>
+    public bool Look(bool isAllRead, bool hasConnections, long now)
+    {
+        if (isAllRead || !hasConnections)
+        {
+            _since = null;
+            return false;
+        }
+        _since ??= now;
+        return now - _since >= Most;
     }
 }
 
@@ -82,6 +107,15 @@ public sealed class BarGuard<T> where T : notnull
     /// </summary>
     public const int MostHeld = 5000;
 
+    /// <summary>
+    /// So long, in milliseconds, a connection may have a window for which there is no place off the bars, before it is ended.
+    /// A window that was just made may not have its size yet.
+    /// </summary>
+    public const int NoRoomFor = 300;
+
+    /// <summary>A longer time than this between two such reports, in milliseconds, starts that time again.</summary>
+    public const int NoRoomGap = 1000;
+
     /// <summary>One look counts for no more than this, the longest time between two looks.</summary>
     public const int Step = 250;
 
@@ -92,22 +126,38 @@ public sealed class BarGuard<T> where T : notnull
         public long? MovedAt, StayedAt;
         public readonly Queue<(long At, int For)> Stayed = [];
         public int Total;
+        public long? NoRoomSince;
+        public long NoRoomAt;
     }
 
     private readonly Dictionary<T, Moves> _all = [];
 
     /// <summary>A window of this connection covers the bar now: whether to move it, and whether to end the connection.</summary>
-    public (bool Move, bool End) Act(T who, nint window, long now)
+    /// <param name="isCounted">Whether this move is one of those that can end the connection.</param>
+    public (bool Move, bool End) Act(T who, nint window, long now, bool isCounted = true)
     {
         if (!_all.TryGetValue(who, out var its)) _all[who] = its = new();
         if (its.Last.TryGetValue(window, out var before) && now - before < Apart) return default;
         // Only those that still hold a move back, so that a process which makes new windows does not fill this up.
         foreach (var (old, at) in its.Last)
             if (now - at >= Apart) its.Last.Remove(old);
+        (its.Last[window], its.MovedAt) = (now, now);
+        if (!isCounted) return (true, false);
         while (its.Times.TryPeek(out var first) && now - first >= Long) its.Times.Dequeue();
         its.Times.Enqueue(now);
-        (its.Last[window], its.MovedAt) = (now, now);
         return (true, its.Times.Count > MostInLong || its.Times.Count(at => now - at < Span) > Most);
+    }
+
+    /// <summary>
+    /// A window of this connection covers a bar and there is no place for it: whether that has lasted
+    /// <see cref="NoRoomFor"/>. For the connection, so another window does not start the time again.
+    /// </summary>
+    public bool HasNoRoom(T who, long now)
+    {
+        if (!_all.TryGetValue(who, out var its)) _all[who] = its = new();
+        if (its.NoRoomSince is null || now - its.NoRoomAt > NoRoomGap) its.NoRoomSince = now;
+        its.NoRoomAt = now;
+        return now - its.NoRoomSince >= NoRoomFor;
     }
 
     /// <summary>

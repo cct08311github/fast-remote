@@ -17,7 +17,7 @@ public sealed class AppContainerTests : IDisposable
     private sealed class Fake(AppContainerTests test) : IContainerProfiles
     {
         public List<string> Calls { get; } = [];
-        public bool CreateFails, TextFails, DeleteFails, IsThere;
+        public bool CreateFails, TextFails, DeleteFails, DeleteThrows, IsThere;
         /// <summary>Names whose SID cannot be had, or whose profile cannot be deleted.</summary>
         public string? NoSid, Stays;
         /// <summary>The one name that has a profile already.</summary>
@@ -52,6 +52,7 @@ public sealed class AppContainerTests : IDisposable
         public bool Delete(string name)
         {
             Note("delete", name);
+            if (DeleteThrows) throw new InvalidOperationException("made up");
             return !DeleteFails && name != Stays;
         }
 
@@ -177,6 +178,20 @@ public sealed class AppContainerTests : IDisposable
         var name = windows.Made = Containers.NewName();
         AppContainer.Create(Containers, name, windows, windows.Withdraw(false, failure)).Dispose();
         Assert.Equal(["create, record held", "free 7", $"withdraw {Sid}, record held", "delete, record held"], windows.Calls);
+        var left = Assert.Single(Containers.Ownerless().ToList());
+        Assert.Equal(name, left.Name);
+        left.Dispose();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WhatFailsInAnUnexpectedWayIsNotThrownAndKeepsTheRecord(bool isWithdraw)
+    {
+        var windows = new Fake(this) { DeleteThrows = !isWithdraw };
+        var name = windows.Made = Containers.NewName();
+        var withdraw = windows.Withdraw(failure: isWithdraw ? new InvalidOperationException("made up") : null);
+        AppContainer.Create(Containers, name, windows, withdraw).Dispose();
         var left = Assert.Single(Containers.Ownerless().ToList());
         Assert.Equal(name, left.Name);
         left.Dispose();

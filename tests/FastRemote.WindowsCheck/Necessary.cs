@@ -122,6 +122,7 @@ internal static class Necessary
         "a connection behind takes the focus, a password card open",
         "a connection behind takes the focus, a question of the program open",
         "closing from the bar of full screen",
+        "a window that has no room ends its connection and says why",
         "the check of certificates",
     }.Select(step => $"frames: {step}");
 }

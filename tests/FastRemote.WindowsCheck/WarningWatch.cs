@@ -1,3 +1,7 @@
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using Microsoft.Win32.SafeHandles;
+
 namespace FastRemote.WindowsCheck;
 
 /// <summary>
@@ -5,46 +9,82 @@ namespace FastRemote.WindowsCheck;
 /// names it until the sign-in is over. With the certificate written down no warning may be seen, whatever the program's
 /// reports say.
 /// </summary>
-internal sealed class WarningWatch
+internal sealed partial class WarningWatch
 {
     private const string Dialog = "#32770";
     private readonly HashSet<string> _titles = [];
+    private readonly HashSet<nint> _dialogs = [];
     private readonly Thread _thread;
     private volatile bool _isOver;
     private int _looks;
     private Exception? _problem;
+    // What was seen, once the thread that writes the sets above has ended.
+    private nint[] _seen = [];
 
     public int Process { get; }
 
-    /// <summary>Whether a dialog was seen. To be asked after <see cref="Stop"/>.</summary>
-    public bool SawDialog => _titles.Count > 0;
+    /// <summary>
+    /// Whether the watch ran to its end: its thread ended without an error, after at least one look at the living process.
+    /// To be asked after <see cref="Stop"/>, as what follows.
+    /// </summary>
+    public bool IsComplete { get; private set; }
 
-    public WarningWatch(int process)
+    public bool SawNoDialog => _seen.Length == 0;
+
+    public bool Saw(nint dialog) => _seen.Contains(dialog);
+
+    /// <param name="also">The token of another user, to open that user's process where an administrator may not.</param>
+    public WarningWatch(int process, SafeAccessTokenHandle? also = null)
     {
         Process = process;
+        // Held from now on, so that the number cannot be that of another process as long as it is looked at.
+        const uint synchronize = 0x100000;
+        const int noSuchProcess = 87;
+        var handle = OpenProcess(synchronize, 0, process);
+        var error = Marshal.GetLastPInvokeError();
+        if (handle == 0 && also is not null)
+            (handle, error) = WindowsIdentity.RunImpersonated(also, () => (OpenProcess(synchronize, 0, process), Marshal.GetLastPInvokeError()));
+        // One that has ended already is not looked at, which is no error of the watch.
+        if (handle == 0 && error != noSuchProcess) _problem = new InvalidOperationException($"OpenProcess, error {error}");
         _thread = new Thread(() =>
         {
             try
             {
-                for (; !_isOver; Thread.Sleep(10))
+                // Waiting for no time says whether it still runs.
+                const int runs = 0x102;
+                for (; !_isOver && handle != 0 && WaitForSingleObject(handle, 0) == runs; Thread.Sleep(10))
                 {
                     foreach (var window in MainWindow.ShownOfProcess(process))
-                        if (MainWindow.ClassOf(window) == Dialog) _titles.Add(MainWindow.ReadText(window));
+                        if (MainWindow.ClassOf(window) == Dialog)
+                        {
+                            _dialogs.Add(window);
+                            _titles.Add(MainWindow.ReadText(window));
+                        }
                     _looks++;
                 }
             }
             catch (Exception problem) when (problem is not OutOfMemoryException) { _problem = problem; }
+            finally
+            {
+                if (handle != 0) CloseHandle(handle);
+            }
         }) { IsBackground = true, Name = "Warnings of a connection" };
         _thread.Start();
     }
 
-    /// <summary>Ends the watch. It passes only with at least one look and no dialog.</summary>
+    /// <summary>Ends the watch. It passes only when it ran to its end and saw no dialog.</summary>
     public (bool Passed, string Facts) Stop()
     {
         _isOver = true;
         if (!_thread.Join(5000)) return (false, $"the watch of the connection process {Process} for a warning did not end");
+        _seen = [.. _dialogs];
+        IsComplete = _problem is null && _looks > 0;
         var seen = _titles.Count == 0 ? "no dialog" : $"A DIALOG with the title \"{string.Join("\", \"", _titles)}\"";
-        return (_problem is null && _looks > 0 && _titles.Count == 0,
+        return (IsComplete && SawNoDialog,
             $"the connection process {Process}, seen from outside in {_looks} look(s): {seen}{(_problem is null ? "" : $"; the watch stopped: {_problem.Message}")}");
     }
+
+    [LibraryImport("kernel32", SetLastError = true)] private static partial nint OpenProcess(uint access, int inherit, int process);
+    [LibraryImport("kernel32")] private static partial int WaitForSingleObject(nint handle, uint milliseconds);
+    [LibraryImport("kernel32")] private static partial int CloseHandle(nint handle);
 }

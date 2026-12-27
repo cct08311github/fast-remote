@@ -10,6 +10,9 @@ using FastRemote.Core;
 
 namespace FastRemote.App;
 
+/// <summary>Where a bar is on the screen, and whether its window covers the whole of it.</summary>
+internal readonly record struct BarPlace(PlaceBox Box, bool IsFullScreen);
+
 /// <summary>A window of its own for one tab. Closing it puts the tab back into the main window; the connection stays.</summary>
 internal sealed class TabWindow : Window
 {
@@ -109,18 +112,33 @@ internal sealed partial class MainWindow
     public IEnumerable<Window> Frames => [this, .. _apart.Values];
     /// <summary>
     /// The places on the screen now that tell the person which host they are at, in pixels of the desktop: the bars over
-    /// pictures, and out of full screen the strip of the tabs and the status line, whichever tab is in front.
+    /// pictures, and out of full screen the strip of the tabs and the status line, whichever tab is in front. One that cannot
+    /// be read does not keep the others from being read, and <c>IsAll</c> then says that some are missing.
     /// </summary>
-    public IEnumerable<PlaceBox> Bars
+    public (IReadOnlyList<BarPlace> Read, bool IsAll) ReadBars()
     {
-        get
+        List<BarPlace> read = [];
+        var isAll = true;
+        Add(this, () => _bar);
+        foreach (var window in _apart.Values) Add(window, () => window.Bar);
+        // In full screen neither of the two is shown. Only the part of the strip that shows.
+        Add(this, () => _heads.FindAncestorOfType<ScrollViewer>());
+        Add(this, () => _foot);
+        return (read, isAll);
+
+        void Add(Window window, Func<Control?> bar)
         {
-            if (BoxOf(this, _bar) is { } own) yield return own;
-            foreach (var window in _apart.Values)
-                if (BoxOf(window, window.Bar) is { } its) yield return its;
-            // In full screen neither of the two is shown. Only the part of the strip that shows.
-            if (_heads.FindAncestorOfType<ScrollViewer>() is { } strip && BoxOf(this, strip) is { } tabs) yield return tabs;
-            if (BoxOf(this, _foot) is { } foot) yield return foot;
+            try
+            {
+                if (bar() is not { } its || BoxOf(window, its) is not { } box) return;
+                var isFull = window.WindowState == WindowState.FullScreen || window == this && FullScreen != FullScreenMode.Off;
+                read.Add(new(box, isFull));
+            }
+            catch (Exception problem) when (problem is not OutOfMemoryException)
+            {
+                isAll = false;
+                if (OperatingSystem.IsWindows()) Keyboard.Note($"the places of the bars are not known: {problem.GetType().Name}");
+            }
         }
     }
 

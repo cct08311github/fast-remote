@@ -142,7 +142,7 @@ internal static unsafe partial class LowSignIn
                 if (ContainerVerdict.Made(line) is var (_, _, inContainer))
                 {
                     EndWatch();
-                    (warnings, sawContainer) = (new WarningWatch(inContainer), true);
+                    (warnings, sawContainer) = (new WarningWatch(inContainer, asUser), true);
                     watches++;
                 }
                 if (line.StartsWith(NeverTold, StringComparison.Ordinal)) set("note", true, "this server never tells the client that the sign-in is complete; the server's own lines stand for it");
@@ -181,8 +181,9 @@ internal static unsafe partial class LowSignIn
                             Result("container", isAsMeant, inside);
                             break;
                         case ["stage", "checked"]:
-                            // The server writes a little later.
-                            Thread.Sleep(1500);
+                            // The server writes a little later. Read once more after that, so that a connection too many is seen.
+                            Until(5000, () => LowSignInVerdict.NewConnections(Shared(serverLog), logAtStart) > 0);
+                            Thread.Sleep(500);
                             isAsked = true;
                             NothingSentYet(relay?.Connections, relay is null ? LowSignInVerdict.NewConnections(Shared(serverLog), logAtStart) : null, sawContainer, Count(serverLog, Activation) - activations,
                                 Count(serverLog, WrongSecret) - wrongSecrets, facts => Result("question", false, facts));

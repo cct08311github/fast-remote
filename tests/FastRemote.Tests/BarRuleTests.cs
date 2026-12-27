@@ -28,10 +28,21 @@ public sealed class BarRuleTests
 
     private static int Off(int top, int height, params PlaceBox[] bars)
     {
-        var (x, y) = BarRule.Off(new(70, top, 230, top + height), bars, Screen);
+        var place = Place(top, height, Screen, bars);
+        Assert.NotNull(place);
+        return place.Value;
+    }
+
+    private static int? Place(int top, int height, PlaceBox area, params PlaceBox[] bars)
+    {
+        if (BarRule.Off(new(70, top, 230, top + height), bars, area) is not var (x, y)) return null;
         Assert.Equal(70, x);
         return y;
     }
+
+    // Wholly inside the area, and on no bar.
+    private static bool IsFree(int y, int height, PlaceBox area, PlaceBox[] bars) =>
+        y >= area.Top && (long)y + height <= area.Bottom && !bars.Any(bar => BarRule.Covers(new(70, y, 230, y + height), bar, false));
 
     [Fact]
     public void OffTheBarAWindowGoesBelowIt()
@@ -63,26 +74,123 @@ public sealed class BarRuleTests
     }
 
     [Fact]
-    public void ATooHighWindowGoesWhereMostOfItIsSeen()
+    public void AWindowThatFitsNowhereGetsNoPlace()
     {
-        Assert.Equal(32, Off(0, 900, Bar));
-        Assert.Equal(-132, Off(700, 900, new PlaceBox(0, 768, 1000, 800)));
+        Assert.Null(Place(0, 900, Screen, Bar));
+        var low = new PlaceBox(0, 0, 1000, 768);
+        PlaceBox[] ends = [new(0, 0, 1000, 40), new(0, 744, 1000, 768)];
+        Assert.Equal(40, Place(10, 704, low, ends));
+        Assert.Null(Place(10, 705, low, ends));
+        Assert.Null(Place(10, 710, low, ends));
+        Assert.Null(Place(10, 680, low, new PlaceBox(0, 0, 1000, 40), new PlaceBox(0, 700, 1000, 724)));
+        // Not between the two, but below them.
+        Assert.Equal(124, Place(10, 200, low, new PlaceBox(0, 0, 1000, 40), new PlaceBox(0, 100, 1000, 124)));
     }
+
+    [Fact]
+    public void ABarPartlyOutsideTheAreaStillLeavesTheRestOfIt()
+    {
+        var area = new PlaceBox(0, 0, 1000, 700);
+        // Under the taskbar.
+        Assert.Equal(590, Place(680, 100, area, new PlaceBox(0, 690, 1000, 740)));
+        Assert.Equal(600, Place(650, 100, area, new PlaceBox(0, 710, 1000, 740)));
+    }
+
+    [Fact]
+    public void WithNoBarItStaysWhereItIs() => Assert.Equal((70, 5), BarRule.Off(new(70, 5, 230, 2000), [], Screen));
 
     [Theory]
     [InlineData(1)]
     [InlineData(24)]
     [InlineData(300)]
+    [InlineData(700)]
     [InlineData(2000)]
-    public void WhereverItWasItCoversNoBarAfterwards(int height)
+    public void WhereverItWasItIsPutInsideAndOnNoBarOrThereIsNoPlace(int height)
     {
         PlaceBox[][] sets = [[Bar], [new(0, 768, 1000, 800)], [Bar, new(0, 40, 500, 72)], [new(0, 0, 1000, 32), new(0, 768, 1000, 800), new(100, 390, 900, 422)]];
         foreach (var bars in sets)
             for (var top = -height; top < 850; top += 7)
             {
-                var y = Off(top, height, bars);
-                Assert.DoesNotContain(bars, bar => BarRule.Covers(new(70, y, 230, y + height), bar, false));
+                if (Place(top, height, Screen, bars) is { } y) Assert.True(IsFree(y, height, Screen, bars));
+                else for (var other = Screen.Top; other <= Screen.Bottom - height; other++) Assert.False(IsFree(other, height, Screen, bars));
             }
+    }
+
+    [Fact]
+    public void WhenNoPlaceIsGivenThereIsNone()
+    {
+        var random = new Random(2);
+        var area = new PlaceBox(0, 0, 300, 60);
+        var (none, some) = (0, 0);
+        for (var i = 0; i < 20_000; i++)
+        {
+            // Also over a part of the window's width or none of it, and partly or wholly above or below the area.
+            var bars = Enumerable.Range(0, random.Next(1, 4)).Select(_ =>
+            {
+                var (left, top) = (random.Next(0, 280), random.Next(-40, 90));
+                return new PlaceBox(left, top, left + random.Next(1, 300), top + random.Next(1, 40));
+            }).ToArray();
+            var height = random.Next(1, 70);
+            if (Place(random.Next(-70, 70), height, area, bars) is { } y)
+            {
+                some++;
+                Assert.True(IsFree(y, height, area, bars));
+                continue;
+            }
+            none++;
+            for (var other = area.Top; other <= area.Bottom - height; other++) Assert.False(IsFree(other, height, area, bars));
+        }
+        Assert.True(none > 0 && some > 0);
+    }
+
+    [Fact]
+    public void NoRoomHasToLastAndIsOfTheConnection()
+    {
+        var guard = new BarGuard<string>();
+        Assert.False(guard.HasNoRoom(One, 1000));
+        Assert.False(guard.HasNoRoom(One, 1000 + BarGuard<string>.NoRoomFor - 1));
+        Assert.False(guard.HasNoRoom(Two, 1000 + BarGuard<string>.NoRoomFor));
+        // Whichever window it is now: the time is that of the connection.
+        guard.Act(One, 2, 1299);
+        Assert.True(guard.HasNoRoom(One, 1000 + BarGuard<string>.NoRoomFor));
+        Assert.True(guard.HasNoRoom(One, 1300 + BarGuard<string>.NoRoomGap));
+        var later = 1300 + BarGuard<string>.NoRoomGap * 2 + 1;
+        Assert.False(guard.HasNoRoom(One, later));
+        Assert.True(guard.HasNoRoom(One, later + BarGuard<string>.NoRoomFor));
+        guard.Forget(One);
+        Assert.False(guard.HasNoRoom(One, later + BarGuard<string>.NoRoomFor + 1));
+    }
+
+    [Fact]
+    public void MovesWhileAButtonIsHeldDoNotCountForAsLongAsThereIsTimeForThat()
+    {
+        var guard = new BarGuard<string>();
+        long now = 1000;
+        for (var i = 0; i < 30; i++, now += BarGuard<string>.Apart)
+        {
+            Assert.True(guard.Stays(One, now, BarGuard<string>.Apart));
+            Assert.Equal((true, false), guard.Act(One, 1, now, isCounted: false));
+        }
+        // Each is still a move: the window is not moved again at once.
+        Assert.False(guard.Act(One, 1, now - 1, isCounted: false).Move);
+        Assert.True(guard.HasMovedRecently(now));
+        while (guard.Stays(One, now, BarGuard<string>.Step)) now++;
+        for (var i = 0; i < BarGuard<string>.Most; i++, now += BarGuard<string>.Apart) Assert.Equal((true, false), guard.Act(One, 1, now));
+        Assert.True(guard.Act(One, 1, now).End);
+    }
+
+    [Fact]
+    public void BarsThatAreNotReadForASecondAreTooLong()
+    {
+        var unread = new UnreadBars();
+        Assert.False(unread.Look(false, true, 1000));
+        Assert.False(unread.Look(false, true, 1000 + UnreadBars.Most - 1));
+        Assert.True(unread.Look(false, true, 1000 + UnreadBars.Most));
+        Assert.False(unread.Look(true, true, 2001));
+        Assert.False(unread.Look(false, true, 2002));
+        Assert.True(unread.Look(false, true, 2002 + UnreadBars.Most));
+        Assert.False(unread.Look(false, false, 4000));
+        Assert.False(unread.Look(false, true, 4001));
     }
 
     [Fact]
@@ -158,13 +266,15 @@ public sealed class BarRuleTests
         {
             var (window, area) = (Box(), Box());
             var bars = Enumerable.Range(0, random.Next(4)).Select(_ => Box()).ToArray();
-            var (x, y) = BarRule.Off(window, bars, area);
+            if (BarRule.Off(window, bars, area) is not var (x, y)) continue;
             Assert.Equal(window.Left, x);
             BarRule.Covers(window, area, false);
-            // Where the moved window can be named at all, it lies on no bar.
             var bottom = y + ((long)window.Bottom - window.Top);
-            if (bars.Length > 0 && window.Bottom > window.Top && bottom <= int.MaxValue)
+            if (bars.Length > 0 && window.Bottom > window.Top)
+            {
+                Assert.True(y >= area.Top && bottom <= area.Bottom);
                 Assert.DoesNotContain(bars, bar => BarRule.Covers(new(x, y, window.Right, (int)bottom), bar, false));
+            }
         }
     }
 

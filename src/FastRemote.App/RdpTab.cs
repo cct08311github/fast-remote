@@ -13,6 +13,7 @@ internal sealed partial class RdpTab : Tab
     public const string GrabbingTitle = "這條連線占用鍵盤，已為您中止";
     public const string CoveringTitle = "這條連線一再遮住識別列，已為您中止";
     private const string UnseenTitle = "無法確認識別列沒有被遮住";
+    public const string NoRoomTitle = "連線的視窗放不下";
     private readonly RemoteView _view = new();
     private RdpProcess? _process;
     private ConnectionSettings? _next;
@@ -352,6 +353,8 @@ internal sealed partial class RdpTab : Tab
                     ShowCard(CoveringTitle, "它的視窗一再蓋住顯示主機名稱與環境的那一列。其他連線不受影響。重新連線之前，請確認連到的主機是正確的。", Again());
                 else if (report.Text == RdpProcess.Unseen)
                     ShowCard(UnseenTitle, "FastRemote 沒辦法確認顯示主機名稱與環境的那一列看得到，已先結束這條連線。其他連線不受影響，可以重新連線。", Again());
+                else if (report.Text == RdpProcess.NoRoom)
+                    ShowCard(NoRoomTitle, "這條連線開了一個視窗（例如登入或憑證警告），畫面上沒有地方放得下它，又不蓋住顯示主機名稱與環境的那一列，所以已先結束這條連線。其他連線不受影響。可以改用全螢幕、較大的螢幕或較小的顯示比例，再重新連線。", Again());
                 else ShowCard("這條連線的行為不正常", "連線程序送出了不合規定或過多的訊息，FastRemote 已把它結束。其他連線不受影響。如果一再發生，請確認連到的主機是正確的。", Again());
                 Set(TabState.Ended, "行為異常");
                 break;

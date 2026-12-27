@@ -25,7 +25,7 @@ Windows 用的遠端桌面管理工具，支援 RDP、SSH，之後加上 VNC。.
 - 強制標籤設定後一定要讀回確認：FAT32 會回報成功，實際沒有標籤。
 - `ime` 檢查成功只代表「無法判定」，不代表中文輸入已通過。
 - 停頓超過上限時先查原因，不可放寬上限。
-- 沒有 PR 時，用 `gh api -X POST repos/{owner}/{repo}/actions/workflows/windows.yml/dispatches -f ref=<分支>` 啟動（等於 `check-release`），`low-sign-in.yml` 同理。
+- 沒有 PR 時，用 `gh api -X POST repos/{owner}/{repo}/actions/workflows/windows.yml/dispatches -f ref=<分支>` 啟動（等於 `check-release`），`low-sign-in.yml` 同理。同一個提交的 `windows.yml` 要先全部通過，因為它測那次上傳的成品。
 - PR 只在貼標籤時檢查；要再跑一次，把標籤拿掉再貼上：
   - `check`：只跑 `build`。
   - `check-release`：`build`、`ime`、`ssh`。平常 SSH 用 `tools/ssh-check.sh` 在 Linux 檢查；改到輸入相關程式才需要 `ime`。

@@ -40,7 +40,15 @@ internal sealed unsafe partial class Loopback : IDisposable
             _ = Run("-a", $"-p={sid}");
         }
         var allowed = new Loopback(sids);
-        var listed = Run("-s");
+        string listed;
+        try { listed = Run("-s"); }
+        catch (InvalidOperationException)
+        {
+            // What was added is still taken back.
+            try { allowed.Dispose(); }
+            catch (InvalidOperationException) { }
+            throw;
+        }
         var missing = sids.Where(sid => !listed.Contains(sid, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (missing.Length == 0) return allowed;
         allowed.Dispose();
@@ -93,6 +101,8 @@ internal sealed unsafe partial class Loopback : IDisposable
         })!;
         var text = tool.StandardOutput.ReadToEnd();
         tool.WaitForExit();
+        // What "-a" and "-d" did is read back. A list that was not given says nothing, and would look like an empty one.
+        if (arguments is ["-s"] && tool.ExitCode != 0) throw new InvalidOperationException($"CheckNetIsolation LoopbackExempt -s ended with {tool.ExitCode}.");
         return text;
     }
 

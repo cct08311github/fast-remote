@@ -35,6 +35,7 @@ internal static unsafe partial class Keyboard
     private static readonly GrabRule<RdpProcess> Grabs = new();
     private static readonly BarGuard<RdpProcess> OffBar = new();
     private static readonly HeldWindow Dragged = new();
+    private static readonly UnreadBars Unread = new();
     // When the bars were looked at before.
     private static long _barsLookedAt;
     private static readonly LatePress Late = new();
@@ -246,6 +247,7 @@ internal static unsafe partial class Keyboard
         {
             RdpProcess.Grabbing => "a connection took the keyboard again and again, it is ended",
             RdpProcess.Covering => "a connection covered the bar again and again, it is ended",
+            RdpProcess.NoRoom => "a window of a connection has no room off the bar, the connection is ended",
             _ => "it cannot be made sure that the bar is free, the connection is ended",
         });
         // While its window is still there: the front goes from it to this program, never away from another one.
@@ -261,24 +263,37 @@ internal static unsafe partial class Keyboard
     /// <summary>
     /// Moves every visible window of a connection that lies on a bar off it, see <see cref="BarRule.Off"/>. Only its
     /// place changes: no focus, no order among the windows. None while the person holds a button on a window that this
-    /// keeps from moving, see <see cref="BarRule.Waits"/>. True when a window lies on a bar.
+    /// keeps from moving, see <see cref="BarRule.Waits"/>. A connection with a window that fits nowhere off the bars is ended,
+    /// and so is every one with a window when the bars cannot be read for too long, see <see cref="UnreadBars"/>. True when a
+    /// window lies on a bar, or not every bar is known.
     /// </summary>
-    private static bool KeepOffBars(MainWindow? main, (nint Window, bool IsOwn) held, long now)
+    /// <param name="isDown">Any button of the mouse.</param>
+    private static bool KeepOffBars(MainWindow? main, (nint Window, bool IsOwn) held, bool isDown, long now)
     {
         var since = now - _barsLookedAt;
         _barsLookedAt = now;
-        if (main is null || !Watchdog.HasAny) return false;
-        List<PlaceBox> bars;
-        // Without them nothing is known. The rest of the look, about the keyboard, goes on, and the next one asks again.
-        try { bars = [.. main.Bars]; }
-        catch (Exception problem) when (problem is not OutOfMemoryException)
+        if (main is null || !Watchdog.HasAny)
         {
-            Note($"the places of the bars are not known: {problem.GetType().Name}");
+            Unread.Look(true, false, now);
             return false;
         }
-        if (bars.Count == 0) return false;
+        IReadOnlyList<BarPlace> read = [];
+        var isAll = false;
+        // The rest of the look, about the keyboard, goes on, and the next one asks again.
+        try { (read, isAll) = main.ReadBars(); }
+        catch (Exception problem) when (problem is not OutOfMemoryException) { Note($"the places of the bars are not known: {problem.GetType().Name}"); }
+        var isUnreadTooLong = Unread.Look(isAll, true, now);
+        if (read.Count == 0 && isAll) return false;
+        List<PlaceBox> bars = [.. read.Select(bar => bar.Box)];
         Shown.Clear();
         EnumWindows(&AddShown, 0);
+        if (isUnreadTooLong)
+        {
+            // Not one of them can be said to be off the bar that is not known.
+            foreach (var connection in Shown.Select(window => Watchdog.Find(ProcessOf(window))).OfType<RdpProcess>().Distinct().ToArray())
+                End(connection, RdpProcess.Unseen);
+            return true;
+        }
         // Only the place. And without waiting: a process that does not answer must not stop the program.
         const uint onlyMove = 0x1 | 0x4 | 0x10 | 0x200 | 0x4000;
         var area = stackalloc int[4];
@@ -296,16 +311,21 @@ internal static unsafe partial class Keyboard
                 if (Watchdog.Find(ProcessOf(window)) is not { } connection) continue;
                 // Not moved and not counted while the button is held, for as long as the connection has time for that.
                 if (BarRule.Waits(window, held.Window, held.IsOwn) && OffBar.Stays(connection, now, since)) continue;
-                var (move, end) = OffBar.Act(connection, window, now);
-                if (move)
+                var place = BarRule.Off(its, bars, AreaOf(read[on]));
+                // Asked at every look, so that the time is seen to run.
+                var hasNoRoom = place is null && OffBar.HasNoRoom(connection, now);
+                // A dialog that the person drags over a bar is not counted against it, for as long as it has time for that.
+                // One that has no place is counted all the same.
+                var isCounted = place is null || !isDown || !OffBar.Stays(connection, now, since);
+                var (move, end) = OffBar.Act(connection, window, now, isCounted);
+                if (move && place is var (x, y))
                 {
-                    var (x, y) = BarRule.Off(its, bars, MonitorOf(bars[on]));
                     Note("a window of a connection is moved off the bar");
                     // What it lay over comes out: a prompt there has to stand its time again before a press chooses it.
                     if (SetWindowPos(window, 0, x, y, 0, 0, onlyMove) != 0 && Places.Any(p => p.Window != window && its.Overlaps(new(p.Left, p.Top, p.Right, p.Bottom))))
                         Clicks.Uncovered(now);
                 }
-                if (end) End(connection, RdpProcess.Covering);
+                if (end || hasNoRoom) End(connection, place is null ? RdpProcess.NoRoom : RdpProcess.Covering);
             }
             // The other windows, and the rest of this look, are seen to all the same. One that cannot be moved must not stay.
             catch (Exception problem) when (problem is not OutOfMemoryException)
@@ -314,17 +334,20 @@ internal static unsafe partial class Keyboard
                 if (Watchdog.Find(ProcessOf(window)) is { } connection) End(connection, RdpProcess.Unseen);
             }
         }
-        return isCovered;
+        return isCovered || !isAll;
     }
 
-    // The monitor of a bar. When Windows names none, everything below the bar.
-    private static PlaceBox MonitorOf(PlaceBox bar)
+    // Where a window can be put on the monitor of a bar: all of it beside a full screen, else what the taskbar leaves. When
+    // Windows names no monitor, everything below the bar.
+    private static PlaceBox AreaOf(BarPlace place)
     {
+        var bar = place.Box;
         var area = stackalloc int[4] { bar.Left, bar.Top, bar.Right, bar.Bottom };
         var monitor = new MonitorInfo { Size = (uint)sizeof(MonitorInfo) };
         const uint nearest = 2;
         return MonitorFromRect(area, nearest) is not 0 and var on && GetMonitorInfoW(on, &monitor) != 0
-            ? new(monitor.Left, monitor.Top, monitor.Right, monitor.Bottom) : new(bar.Left, bar.Bottom, bar.Right, int.MaxValue);
+            ? place.IsFullScreen ? new(monitor.Left, monitor.Top, monitor.Right, monitor.Bottom) : new(monitor.WorkLeft, monitor.WorkTop, monitor.WorkRight, monitor.WorkBottom)
+            : new(bar.Left, bar.Bottom, bar.Right, int.MaxValue);
     }
 
     // Every one, without what makes a window a prompt or not: none of them belongs on a bar.
@@ -660,7 +683,7 @@ internal static unsafe partial class Keyboard
         // At every look, before anything that ends it early.
         // A press on the picture is on a window of the connection, although its top window is one of the program.
         var isPressOwn = pressedOn != 0 && IsFrame(pressedOn) && ProcessOf(Innermost(pressedOn)) == Environment.ProcessId;
-        var isOnBar = KeepOffBars(main, Dragged.Look(down, pressed, pressedOn, isPressOwn, now), now);
+        var isOnBar = KeepOffBars(main, Dragged.Look(down, pressed, pressedOn, isPressOwn, now), down, now);
         var shell = Shell;
         var box = main?.SearchBox is { IsVisible: true } shown ? shown : null;
         var isGone = _prompt != 0 && (IsWindow(_prompt) == 0 || IsWindowVisible(_prompt) == 0 || ProcessOf(_prompt) != _promptOwner);
@@ -720,7 +743,9 @@ internal static unsafe partial class Keyboard
 
         // A prompt that was clicked at an earlier look, now that the button is up. The keyboard may have been taken back since
         // the click. And Windows does not give it by itself to a window that is in front already.
-        if (Clicks.TakeToFront(down, pressed) is not 0 and var waiting && IsWindowVisible(waiting) != 0 && IsWindowEnabled(waiting) != 0 && RootOf(WindowWithFocus()) != waiting)
+        if (Clicks.TakeToFront(down, pressed) is not 0 and var waiting && IsWindowVisible(waiting) != 0 && IsWindowEnabled(waiting) != 0 && RootOf(WindowWithFocus()) != waiting
+            // Still a window of a connection, and not over another program: time has passed since the click.
+            && Watchdog.Has(ProcessOf(waiting)) && IsOursInFront())
         {
             Note("the clicked prompt is brought to the front");
             SetForegroundWindow(waiting);
