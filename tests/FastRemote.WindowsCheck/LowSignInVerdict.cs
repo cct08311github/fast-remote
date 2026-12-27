@@ -18,35 +18,70 @@ namespace FastRemote.WindowsCheck;
 /// rdp_server_accept_mcs_connect_initial() failed. In that function every other way out before those capabilities writes
 /// a line of its own (a length or a desktop size that is wrong, a name that cannot be read), or is a lack of memory, or an
 /// unknown postBeta2ColorDepth or colorDepth, which is refused without a line as well. The product is not known to send one.
+///
+/// Each connection is judged by itself. The server serves each in a thread of its own, named in the header of its lines,
+/// and the control also makes a connection that it gives up itself to look at the certificate. So one connection has to
+/// show all of one of the two ways and no failed authentication; a failed authentication of any other counts only as
+/// given up when the client closed first (ERRCONNECT_CONNECT_TRANSPORT_FAILED before it in that connection); and no line
+/// anywhere says that a password did not fit.
 /// </summary>
 internal static class LowSignInVerdict
 {
     private const string CoreData = "Processing block CS_CORE [", Failed = "rdp_server_accept_mcs_connect_initial() fail";
     private const string WrongPdu = "tpdu got code 0xe0 expected X224_TPDU_DATA [0xf0]", InMcsCreate = "CONNECTION_STATE_MCS_CREATE_REQUEST - " + Failed;
     private static readonly string[] OtherReasons = ["Processing block ", "Received EarlyCapabilityFlags", "invalid length", "Invalid Desktop", "failed to convert"];
+    private const string AuthFailed = "client authentication failure", ClosedByClient = "ERRCONNECT_CONNECT_TRANSPORT_FAILED";
+    private const string WrongPassword = "Message Integrity Check (MIC) verification failed!";
+    // "[time] [process:thread]" at the start of a line of the server.
+    private static readonly Regex Header = new(@"^\[[^\]]*\] \[([0-9a-fA-F]+:[0-9a-fA-F]+)\]");
 
     /// <param name="serverLog">What the server has written since the program was started.</param>
     /// <param name="selected">The server selected CredSSP for the relay's negotiation.</param>
     public static bool IsRequestInsideTls(string serverLog, bool selected)
     {
-        if (!selected || serverLog.Contains("client authentication failure", StringComparison.Ordinal)) return false;
-        var at = serverLog.LastIndexOf(WrongPdu, StringComparison.Ordinal);
-        if (at < 0) return false;
-        var after = serverLog[(at + WrongPdu.Length)..];
-        var end = after.IndexOf(InMcsCreate, StringComparison.Ordinal);
-        return end >= 0 && !after[..end].Contains("Processing block ", StringComparison.Ordinal);
+        return selected && OneConnection(serverLog, connection =>
+        {
+            var at = connection.LastIndexOf(WrongPdu, StringComparison.Ordinal);
+            if (at < 0) return false;
+            var after = connection[(at + WrongPdu.Length)..];
+            var end = after.IndexOf(InMcsCreate, StringComparison.Ordinal);
+            return end >= 0 && !after[..end].Contains("Processing block ", StringComparison.Ordinal);
+        });
     }
 
     /// <param name="serverLog">What the server has written since the program was started.</param>
     /// <param name="relayed">The program began with TLS, the server took the relay's negotiation, and it closed first.</param>
     public static bool IsNotNegotiated(string serverLog, bool relayed)
     {
-        if (!relayed || serverLog.Contains("client authentication failure", StringComparison.Ordinal)) return false;
-        var at = serverLog.LastIndexOf(CoreData, StringComparison.Ordinal);
-        if (at < 0) return false;
-        var after = serverLog[(at + CoreData.Length)..];
-        var end = after.IndexOf(Failed, StringComparison.Ordinal);
-        return end >= 0 && !OtherReasons.Any(after[..end].Contains);
+        return relayed && OneConnection(serverLog, connection =>
+        {
+            var at = connection.LastIndexOf(CoreData, StringComparison.Ordinal);
+            if (at < 0) return false;
+            var after = connection[(at + CoreData.Length)..];
+            var end = after.IndexOf(Failed, StringComparison.Ordinal);
+            return end >= 0 && !OtherReasons.Any(after[..end].Contains);
+        });
+    }
+
+    /// <summary>
+    /// Whether one connection shows the limit and has no failed authentication, every failed one of the others is of a
+    /// connection that the client had closed, and no password did not fit.
+    /// </summary>
+    private static bool OneConnection(string serverLog, Func<string, bool> isLimit)
+    {
+        if (serverLog.Contains(WrongPassword, StringComparison.Ordinal)) return false;
+        // A line without a header belongs to the line before it; those before the first header are one of their own.
+        var thread = "";
+        var connections = serverLog.Split('\n')
+            .Select(line => (Thread: Header.Match(line) is { Success: true } header ? thread = header.Groups[1].Value : thread, Line: line))
+            .GroupBy(l => l.Thread, l => l.Line).Select(lines => string.Join('\n', lines)).ToArray();
+        return connections.All(GivenUp) && connections.Any(c => !c.Contains(AuthFailed, StringComparison.Ordinal) && isLimit(c));
+
+        static bool GivenUp(string connection)
+        {
+            var failed = connection.IndexOf(AuthFailed, StringComparison.Ordinal);
+            return failed < 0 || connection[..failed].Contains(ClosedByClient, StringComparison.Ordinal);
+        }
     }
 
     // Left out of what is shown of the server's log: what the parts that handle the sign-in write, lines that speak of a
@@ -99,6 +134,38 @@ internal static class LowSignInVerdict
             ("a wrong password as well", "[ERROR][com.freerdp.core.transport] - client authentication failure\n" + wrongPdu + inMcs, true, false),
         ];
         wrong.AddRange(inside.Where(c => IsRequestInsideTls(c.Log, c.Selected) != c.Expected).Select(c => c.Name));
+
+        // As the server writes them, from a run on Windows: the connection that the control gave up after looking at the
+        // certificate, and the one that carried on.
+        static string Of(string thread, params string[] lines) => string.Concat(lines.Select(l => $"[12:43:18:018] [1204:{thread}] {l.TrimEnd('\n')}\n"));
+        const string closed = "[ERROR][com.freerdp.core.peer] - [transport_read_layer]: ERRCONNECT_CONNECT_TRANSPORT_FAILED [0x0002000D]";
+        string[] abandoned =
+        [
+            "[ERROR][com.freerdp.core.transport] - [transport_read_layer]: BIO_read retries exceeded", closed,
+            "[ERROR][com.freerdp.core.nla] - [nla_server_recv_stream]: nla_recv() error: -1",
+            "[ERROR][com.freerdp.core.transport] - [transport_accept_nla]: client authentication failure",
+            "[ERROR][com.freerdp.core.peer] - [peer_recv_callback_internal]: CONNECTION_STATE_NEGO - rdp_server_accept_nego() fail",
+        ];
+        var givenUp = Of("000004df", abandoned);
+        var notClosed = Of("000004df", [.. abandoned.Where(l => l != closed)]);
+        var mic = Of("000004e3", "[ERROR][com.winpr.sspi.NTLM] - [ntlm_read_AuthenticateMessage]: Message Integrity Check (MIC) verification failed!");
+        foreach (var (way, first, second, holds) in new (string, string, string, Func<string, bool>)[]
+        {
+            ("the request inside TLS", wrongPdu, inMcs, log => IsRequestInsideTls(log, true)),
+            ("the refusal", core, failed, log => IsNotNegotiated(log, true)),
+        })
+        {
+            var limit = Of("000004e1", first, second);
+            (string Name, string Log, bool Expected)[] connections =
+            [
+                ("beside a connection that was given up", limit + givenUp, true),
+                ("after a connection that was given up", givenUp + limit, true),
+                ("beside a failure that the client did not close", limit + notClosed, false),
+                ("beside a password that does not fit", limit + givenUp + mic, false),
+                ("its two lines in two connections", Of("000004e1", first) + Of("000004e2", second) + givenUp, false),
+            ];
+            wrong.AddRange(connections.Where(c => holds(c.Log) != c.Expected).Select(c => $"{way}, {c.Name}"));
+        }
         string[] kept = [core.TrimEnd(), "[ERROR][com.freerdp.core.transport] - client authentication failure"];
         string[] left =
         [

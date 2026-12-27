@@ -101,12 +101,12 @@ internal static class LowSignInTest
         await Stage($"click {place.X} {place.Y}");
 
         // What each connection reports, every kind with the time of the line, so that a stop shows where it stopped.
-        List<string> Hear(RdpTab tab, string name)
+        List<(string Kind, long At)> Hear(RdpTab tab, string name)
         {
-            var heard = new List<string>();
+            var heard = new List<(string Kind, long At)>();
             tab.Reported = report =>
             {
-                heard.Add(report.Kind);
+                heard.Add((report.Kind, Environment.TickCount64));
                 Console.WriteLine($"fact report of {name}: {report.Kind} {report.Code}/{report.Extended} {report.Text}".ReplaceLineEndings(" "));
             };
             return heard;
@@ -127,7 +127,7 @@ internal static class LowSignInTest
             await Stage("look signin");
             Result("signin", false, $"the tab is {remote.State}, \"{remote.Detail}\": {remote.CardText}");
             // 3 only for a sign-in that was tried and refused. A process that ended or went wrong is a failure of the product.
-            return remote.State == TabState.Ended && reports.Contains("disconnected") ? 3 : 1;
+            return remote.State == TabState.Ended && Has(reports, "disconnected") ? 3 : 1;
         }
         await Stage("activated signin");
         NoWarning(remote, reports, "the first connection");
@@ -301,7 +301,7 @@ internal static class LowSignInTest
             var id = remote.ProcessId;
             if (id != 0) await Stage($"connection {id}");
             await SignedIn(remote, reports);
-            Result("control", reports.Contains("ready"), $"the connection reported: {string.Join(", ", reports.Distinct())}");
+            Result("control", Has(reports, "ready"), $"the connection reported: {string.Join(", ", reports.Select(r => r.Kind).Distinct())}");
             var isIn = remote.State == TabState.Connected;
             // What was written is in that user's own registry, which is not compared from outside.
             if (isIn) NoWarning(remote, reports, "the connection");
@@ -317,17 +317,21 @@ internal static class LowSignInTest
         // A server that is no Windows may never report the sign-in itself, and freerdp-shadow has not been seen to: the
         // experiment took "connected" with the server's own events instead. Here the tab, which stays as the product has
         // it, is handed that report only when the server has activated a new client since the sign-in began.
-        async Task SignedIn(RdpTab tab, List<string> heard)
+        async Task SignedIn(RdpTab tab, List<(string Kind, long At)> heard)
         {
-            await Until(90, () => tab.State != TabState.Connecting || heard.Contains("connected"));
-            if (!heard.Contains("connected") || await Until(10, () => tab.State != TabState.Connecting)) return;
+            await Until(90, () => tab.State != TabState.Connecting || Has(heard, "connected"));
+            if (!Has(heard, "connected") || await Until(10, () => tab.State != TabState.Connecting)) return;
             if (await Stage("confirm") != "ok" || tab.State != TabState.Connecting) return;
             Console.WriteLine("NOTE: this server never tells the client that the sign-in is complete; the server's own lines stand for it");
             typeof(RdpTab).GetMethod("Happened", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(tab, [new SessionEvent("signed in")]);
         }
 
+        static bool Has(List<(string Kind, long At)> heard, string kind) => heard.Exists(r => r.Kind == kind);
+
+        // The card can be seen now: its text stays in CardText after it is hidden.
         static bool IsCertificateCard(RdpTab tab) =>
-            tab.CardText.StartsWith("第一次連到這台主機", StringComparison.Ordinal) || tab.CardText.StartsWith("警告：", StringComparison.Ordinal);
+            typeof(Tab).GetField("_card", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(tab) is Border { IsVisible: true }
+            && (tab.CardText.StartsWith("第一次連到這台主機", StringComparison.Ordinal) || tab.CardText.StartsWith("警告：", StringComparison.Ordinal));
 
         // The card of the first connection to this place: nothing has started without it, and a real click says yes. The
         // card stays behind the question about the password, which comes next.
@@ -354,12 +358,24 @@ internal static class LowSignInTest
         }
 
         // With the certificate written down, neither the program nor the control asks or warns.
-        void NoWarning(RdpTab tab, List<string> heard, string which)
+        // With the certificate written down, the control still looks at it over a connection of its own: it reports a dialog
+        // and closes it by itself within milliseconds, then connects anew. These checks click nothing in that time, and a
+        // real warning stays until a person answers it. So a warning is a dialog that is not closed within a second.
+        void NoWarning(RdpTab tab, List<(string Kind, long At)> heard, string which)
         {
             var isKept = window.Book.Now.CertificateAt(address, port) is { Length: > 0 };
-            Result("certificate", isKept && !IsCertificateCard(tab) && !heard.Contains("dialog shown"),
-                $"{which}: {(IsCertificateCard(tab) ? "a card about the certificate" : "no card")}, "
-                + $"{(heard.Contains("dialog shown") ? "A WARNING of the control" : "no warning of the control")}, the certificate {(isKept ? "is" : "is NOT")} in the list");
+            var (dialogs, longest, isWarned) = (0, 0L, false);
+            for (var i = 0; i < heard.Count; i++)
+            {
+                if (heard[i].Kind != "dialog shown") continue;
+                var closed = heard.FindIndex(i + 1, r => r.Kind == "dialog closed");
+                var open = (closed < 0 ? Environment.TickCount64 : heard[closed].At) - heard[i].At;
+                (dialogs, longest, isWarned) = (dialogs + 1, Math.Max(longest, open), isWarned || closed < 0 || open >= 1000);
+            }
+            var isCard = IsCertificateCard(tab);
+            Result("certificate", isKept && !isCard && !isWarned,
+                $"{which}: {(isCard ? "a card about the certificate" : "no card")}, {(isWarned ? "A WARNING of the control" : "no warning of the control")} "
+                + $"({dialogs} dialog(s), the longest {longest} ms), the certificate {(isKept ? "is" : "is NOT")} in the list");
         }
 
         // The question about a saved password: it is there, nothing has happened without it, and a real click says yes.
