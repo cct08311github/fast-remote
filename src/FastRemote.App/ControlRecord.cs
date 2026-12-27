@@ -88,8 +88,10 @@ internal static class ControlRecord
     /// whose list cannot be read is left alone: nothing was added to it here.
     /// </summary>
     /// <returns>False when a key that has such an entry could not be changed.</returns>
+    /// <exception cref="ArgumentException">The SID is not that of one container.</exception>
     public static bool Withdraw(string containerSid)
     {
+        if (!Containers.IsConnectionSid(containerSid)) throw new ArgumentException("Not the SID of one container.", nameof(containerSid));
         var sid = new SecurityIdentifier(containerSid);
         lock (Gate)
         {
