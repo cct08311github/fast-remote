@@ -115,7 +115,9 @@ internal sealed partial class RdpTab : Tab
         var asking = _asking = new CredentialCard(account, mayKeep: !Another);
         if (Another) asking.User.Text = Typed ?? "";
         var domain = account?.Domain is { Length: > 0 } given ? $"，網域 {given}" : "";
-        ShowCard($"登入 {Host.Address}", $"連接埠 {Host.RealPort}{domain}。密碼只送出一次；沒有勾選儲存就只用在這次連線。", asking.View);
+        // With another account for once nothing can be saved, and the card shows no box for it.
+        var use = Another ? "密碼只送出一次，只用在這次連線。" : "密碼只送出一次；沒有勾選儲存就只用在這次連線。";
+        ShowCard($"登入 {Host.Address}", $"連接埠 {Host.RealPort}{domain}。{use}", asking.View);
         Set(TabState.Ended, "等待帳號密碼");
         Dispatcher.UIThread.Post(() => { if (_asking == asking && Window.MayAskForKeyboard(this)) asking.Focus(); }, DispatcherPriority.Background);
         var typed = await asking.Answer;
@@ -272,6 +274,9 @@ internal sealed partial class RdpTab : Tab
             case "shortcut":
                 if (OperatingSystem.IsWindows() && ReportRule.Shortcut(Window.Current == this, Keyboard.FocusOwner() == ProcessId)
                     && Keyboard.TakeShortcut(report.Code, report.Extended != 0)) Window.Shortcut(report.Code, report.Extended != 0);
+                break;
+            case "ctrl-alt-del failed" when State == TabState.Connected:
+                Set(State, $"沒有送出 Ctrl+Alt+Del（{report.Code}），連線沒有中斷");
                 break;
             case "disconnected":
                 var wasConnecting = State == TabState.Connecting;

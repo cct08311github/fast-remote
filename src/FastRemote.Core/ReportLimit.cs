@@ -27,7 +27,7 @@ public sealed class ReportLimit
     /// <summary>The kinds that a connection process sends. Anything else is not from this program.</summary>
     public static bool IsKnown(string? kind) => kind is
         "ready" or "asked" or "connecting" or "connected" or "signed in" or "disconnected" or "resized" or "dialog shown"
-        or "dialog closed" or "sign-in error" or "fatal" or "problem" or "focus" or "shortcut" or "pong"
+        or "dialog closed" or "sign-in error" or "fatal" or "problem" or "focus" or "shortcut" or "pong" or "ctrl-alt-del failed"
         // Only when the program tests itself.
         or "listening" or "prompt shown" or "prompt answered" or "prompt closed" or "prompt keys" or "ime window";
 }

@@ -139,7 +139,7 @@ public static unsafe class SessionHost
             case "show": Win32.ShowWindow(_window, 8); break;
             case "hide": Win32.ShowWindow(_window, 0); break;
             case "focus": TakeKeyboard(); break;
-            case "ctrl-alt-del" when _signedIn && _control!.State == 1: _control.SendCtrlAltDel(); break;
+            case "ctrl-alt-del" when _signedIn && _control!.State == 1: CtrlAltDel(); break;
             case "ping": Report("pong"); break;
             case "disconnect" when _control!.State != 0: _control.Disconnect(); break;
             case "exit": Win32.DestroyWindow(_window); break;
@@ -180,6 +180,13 @@ public static unsafe class SessionHost
             case "ime-window" when _forTests && _imeLike == 0: ShowImeLike(); break;
             case "close-ime-window" when _forTests && _imeLike != 0: Win32.DestroyWindow(_imeLike); _imeLike = 0; break;
         }
+    }
+
+    // A control that refuses the keys refuses this one attempt. The connection goes on.
+    private static void CtrlAltDel()
+    {
+        try { _control!.SendCtrlAltDel(); }
+        catch (Exception problem) when (problem is not OutOfMemoryException) { Report("ctrl-alt-del failed", problem.HResult); }
     }
 
     /// <summary>The remote desktop as the settings want it in the window as it is now.</summary>

@@ -351,6 +351,7 @@ public sealed class ReportLimitTests
     [Theory]
     [InlineData("pong", true)]
     [InlineData("signed in", true)]
+    [InlineData("ctrl-alt-del failed", true)]
     [InlineData("prompt answered", true)]
     [InlineData("ended", false)]
     [InlineData("misbehaved", false)]
