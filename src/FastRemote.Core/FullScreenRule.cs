@@ -63,10 +63,14 @@ public static class FullScreenRule
         var area = new ScreenArea(left, top, screens.Max(s => s.Right) - left, screens.Max(s => s.Bottom) - top);
         // The bar takes its height from the picture.
         if (area.Width > DesktopSize.Largest || area.Height > DesktopSize.Largest) return new(SpanRefusal.TooLarge, area);
-        if (!screens.Contains(home)) home = screens[0];
+        home = HomeOf(screens, home);
         if (home.Top != area.Top && home.Bottom != area.Bottom) return new(SpanRefusal.BarInTheMiddle, area);
         return new(SpanRefusal.None, area, home with { Left = home.Left - area.Left, Top = home.Top - area.Top }, home.Top != area.Top);
     }
+
+    /// <summary>The monitor of the bar: the one that the window was on, or the primary one, the first, when that is gone.</summary>
+    public static ScreenArea HomeOf(IReadOnlyList<ScreenArea> screens, ScreenArea home) =>
+        screens.Count == 0 || screens.Contains(home) ? home : screens[0];
 
     /// <summary>When a monitor goes away or moves. Where all can no longer be covered, full screen is that of one monitor.</summary>
     public static FullScreenMode AfterChange(FullScreenMode mode, SpanRefusal now) =>

@@ -62,6 +62,13 @@ public sealed class FullScreenRuleTests
     }
 
     [Fact]
+    public void The_bar_goes_to_the_primary_monitor_when_its_own_is_gone()
+    {
+        Assert.Equal(Left, FullScreenRule.HomeOf([Main, Left], Left));
+        Assert.Equal(Main, FullScreenRule.HomeOf([Main], Left));
+    }
+
+    [Fact]
     public void A_monitor_that_is_gone_leaves_full_screen_of_one()
     {
         Assert.Equal(FullScreenMode.OneMonitor, FullScreenRule.AfterChange(FullScreenMode.AllMonitors, SpanRefusal.OneMonitor));

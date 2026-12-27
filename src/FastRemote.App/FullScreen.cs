@@ -133,6 +133,8 @@ internal sealed partial class MainWindow
         ScalingChanged += (_, _) => Dispatcher.UIThread.Post(Cover);
         Opened += (_, _) => Screens.Changed += (_, _) => Dispatcher.UIThread.Post(() =>
         {
+            // Also where the search opens over: it must not stay on a monitor that is gone.
+            _home = FullScreenRule.HomeOf(Monitors(), _home);
             var mode = FullScreenRule.AfterChange(FullScreen, Spread(_home).Refusal);
             if (mode != FullScreen) Show(mode);
             else Cover();
