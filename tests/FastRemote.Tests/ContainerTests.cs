@@ -28,6 +28,28 @@ public sealed class ContainerTests : IDisposable
         return path;
     }
 
+    [Theory]
+    [InlineData("S-1-15-2-1-2-3-4-5-6-7", true)]
+    [InlineData("S-1-15-2-4294967295-0", true)]
+    [InlineData("S-1-15-2-1", false)]
+    [InlineData("S-1-15-2-2", false)]
+    [InlineData("S-1-15-2-12345", false)]
+    [InlineData("S-1-15-2", false)]
+    [InlineData("S-1-15-2-", false)]
+    [InlineData("S-1-15-2-1-", false)]
+    [InlineData("S-1-15-2--1", false)]
+    [InlineData("S-1-15-2-1-x", false)]
+    [InlineData("S-1-15-2-1-+2", false)]
+    [InlineData("S-1-15-2-1- 2", false)]
+    [InlineData("S-1-15-2-1-4294967296", false)]
+    [InlineData("S-1-15-2-1-2-3-4-5-6-7-8-9-10-11-12-13-14-15", false)]
+    [InlineData("S-1-15-3-1-2", false)]
+    [InlineData("S-1-5-21-1-2-3-1001", false)]
+    [InlineData("S-1-1-0", false)]
+    [InlineData("s-1-15-2-1-2", false)]
+    [InlineData("", false)]
+    public void OnlyTheSidOfOneContainerPasses(string sid, bool passes) => Assert.Equal(passes, Containers.IsConnectionSid(sid));
+
     [Fact]
     public void ANewNameHasThirtyTwoHexCharactersAndDoesNotRepeat()
     {

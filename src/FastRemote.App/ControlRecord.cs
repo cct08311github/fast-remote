@@ -1,4 +1,8 @@
 using System.Runtime.Versioning;
+using System.Security;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using FastRemote.Core;
 using Microsoft.Win32;
 
 namespace FastRemote.App;
@@ -6,8 +10,8 @@ namespace FastRemote.App;
 /// <summary>
 /// Where the Remote Desktop control reads which certificate of a server the person accepted: CertHash, the SHA-256 of it,
 /// under the name of the server, without a port. With the checked certificate there, the control does not ask again and does
-/// not take another one. The key is the person's own, which a process of low integrity cannot write; its rights stay as
-/// they are.
+/// not take another one. The key is the person's own, which a process of low integrity cannot write. Its rights stay as
+/// they are, but for a read entry for the container of one connection.
 /// </summary>
 /// <remarks>
 /// A value that the person had from the Remote Desktop program of Windows is written over, once they have accepted a
@@ -21,13 +25,19 @@ namespace FastRemote.App;
 internal static class ControlRecord
 {
     private const string Servers = @"Software\Microsoft\Terminal Server Client\Servers\";
+    // Reading an access list and writing it back must not overlap with another change. Only one instance of the program
+    // works with the list.
+    private static readonly Lock Gate = new();
 
     public static void Write(string host, string fingerprint)
     {
         // It would name another key, below this one.
         if (host.Contains('\\')) throw new IOException("The address cannot be the name of a server.");
-        using var key = Registry.CurrentUser.CreateSubKey(Servers + host);
-        key.SetValue("CertHash", Convert.FromHexString(fingerprint), RegistryValueKind.Binary);
+        lock (Gate)
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(Servers + host);
+            key.SetValue("CertHash", Convert.FromHexString(fingerprint), RegistryValueKind.Binary);
+        }
     }
 
     /// <summary>Takes out the value for this name, only if it is still this certificate.</summary>
@@ -36,11 +46,87 @@ internal static class ControlRecord
         if (host.Contains('\\')) return;
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(Servers + host, writable: true);
-            if (key?.GetValue("CertHash") is byte[] value && string.Equals(Convert.ToHexString(value), fingerprint, StringComparison.OrdinalIgnoreCase))
-                key.DeleteValue("CertHash", throwOnMissingValue: false);
+            lock (Gate)
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(Servers + host, writable: true);
+                if (key?.GetValue("CertHash") is byte[] value && string.Equals(Convert.ToHexString(value), fingerprint, StringComparison.OrdinalIgnoreCase))
+                    key.DeleteValue("CertHash", throwOnMissingValue: false);
+            }
         }
         // The list is saved already. What stays is a certificate that the person once accepted.
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or SecurityException) { }
     }
+
+    /// <summary>
+    /// Lets the container of one connection read the key of this host, and no other key: nothing is passed on to keys below.
+    /// </summary>
+    /// <exception cref="ArgumentException">The SID is not that of one container.</exception>
+    /// <exception cref="IOException">The key is not there, or its list does not hold exactly this entry afterwards.</exception>
+    public static void Allow(string host, string containerSid)
+    {
+        if (!Containers.IsConnectionSid(containerSid)) throw new ArgumentException("Not the SID of one container.", nameof(containerSid));
+        if (host.Contains('\\')) throw new IOException("The address cannot be the name of a server.");
+        var sid = new SecurityIdentifier(containerSid);
+        lock (Gate)
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(Servers + host, RegistryKeyPermissionCheck.ReadWriteSubTree,
+                RegistryRights.ReadKey | RegistryRights.ReadPermissions | RegistryRights.ChangePermissions)
+                ?? throw new IOException("There is no record of this server.");
+            var security = key.GetAccessControl(AccessControlSections.Access);
+            security.AddAccessRule(new RegistryAccessRule(sid, RegistryRights.ReadKey, AccessControlType.Allow));
+            key.SetAccessControl(security);
+            if (Entries(key.GetAccessControl(AccessControlSections.Access), sid) is not [{
+                    IsInherited: false, AccessControlType: AccessControlType.Allow, RegistryRights: RegistryRights.ReadKey,
+                    InheritanceFlags: InheritanceFlags.None, PropagationFlags: PropagationFlags.None,
+                }])
+                throw new IOException("The list of the key does not hold the entry as it was written.");
+        }
+    }
+
+    /// <summary>
+    /// Takes the entries of this SID out of the keys of all servers. Inherited entries and those of others stay. A key
+    /// whose list cannot be read is left alone: nothing was added to it here.
+    /// </summary>
+    /// <returns>False when a key that has such an entry could not be changed.</returns>
+    public static bool Withdraw(string containerSid)
+    {
+        var sid = new SecurityIdentifier(containerSid);
+        lock (Gate)
+        {
+            using var servers = Registry.CurrentUser.OpenSubKey(Servers.TrimEnd('\\'));
+            if (servers is null) return true;
+            var all = true;
+            foreach (var name in servers.GetSubKeyNames())
+            {
+                try
+                {
+                    using var key = servers.OpenSubKey(name, RegistryKeyPermissionCheck.ReadSubTree, RegistryRights.ReadPermissions);
+                    if (key is null || !HasOwn(key.GetAccessControl(AccessControlSections.Access), sid)) continue;
+                }
+                catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or SecurityException) { continue; }
+                try
+                {
+                    using var key = servers.OpenSubKey(name, RegistryKeyPermissionCheck.ReadWriteSubTree,
+                        RegistryRights.ReadPermissions | RegistryRights.ChangePermissions);
+                    // Gone meanwhile, and its list with it.
+                    if (key is null) continue;
+                    var security = key.GetAccessControl(AccessControlSections.Access);
+                    security.PurgeAccessRules(sid);
+                    key.SetAccessControl(security);
+                    if (HasOwn(key.GetAccessControl(AccessControlSections.Access), sid)) all = false;
+                }
+                // The last one is for a list that is not in the order that can be changed.
+                catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or SecurityException or InvalidOperationException)
+                {
+                    all = false;
+                }
+            }
+            return all;
+        }
+    }
+
+    private static List<RegistryAccessRule> Entries(RegistrySecurity security, SecurityIdentifier sid) =>
+        [.. security.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<RegistryAccessRule>().Where(rule => sid.Equals(rule.IdentityReference))];
+
+    private static bool HasOwn(RegistrySecurity security, SecurityIdentifier sid) => Entries(security, sid).Exists(rule => !rule.IsInherited);
 }

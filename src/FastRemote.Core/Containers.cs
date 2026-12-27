@@ -28,6 +28,20 @@ public sealed class Containers
         _isSelfTest = isSelfTest;
     }
 
+    /// <summary>
+    /// Whether this is the SID of an AppContainer: more than one number after "S-1-15-2-". One number is a group of many
+    /// of them, such as all packages. Only such a SID may be named in an access list.
+    /// </summary>
+    public static bool IsConnectionSid(string sid)
+    {
+        const string packages = "S-1-15-2-";
+        if (!sid.StartsWith(packages, StringComparison.Ordinal)) return false;
+        var numbers = sid[packages.Length..].Split('-');
+        // A SID has at most 15, and the 2 above is one of them.
+        return numbers.Length is > 1 and <= 14
+            && numbers.All(n => uint.TryParse(n, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _));
+    }
+
     /// <summary>A name of its own for one connection, too long to be guessed or to come twice. Windows takes up to 64 characters.</summary>
     public static string NewName() => Prefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomBytes));
 
