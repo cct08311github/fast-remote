@@ -148,8 +148,11 @@ internal static class SilentHosts
                         if (button != 0 && !MainWindow.IsAt(button, x, y))
                         {
                             // Dialogs of two processes can lie exactly on top of each other.
+                            fact($"silent host {i}: the button \"OK\" is under another window, so its dialog is put on top");
                             MainWindow.Raise(dialog);
-                            Thread.Sleep(200);
+                            // The program counts no press on a prompt that has just come up from under another window, and
+                            // takes the keyboard from it. A person has to see it first too.
+                            Thread.Sleep(PromptClicks.Stands + 300);
                             if (!MainWindow.IsAt(button, x, y))
                             {
                                 fact($"silent host {i}: the button \"OK\" is covered, so it is not clicked in this round");
@@ -167,6 +170,8 @@ internal static class SilentHosts
                             clicked[i] = true;
                             MainWindow.Click(x, y);
                             WatchKeyboard(i, dialog);
+                            if (MainWindow.IsShown(dialog))
+                                fact($"silent host {i}: after that click a click there {(MainWindow.IsAt(button, x, y) ? "still reaches \"OK\"" : "reaches another window")}, in front {MainWindow.Front()}");
                         }
                         closed[i]++;
                         // The time limit goes on after a dialog, so the time allowed starts again.
