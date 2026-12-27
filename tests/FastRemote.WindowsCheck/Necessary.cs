@@ -8,6 +8,15 @@ internal static class Necessary
 {
     public static IReadOnlyList<string> Steps { get; } = [.. Checks(), "silent hosts", .. Connections(), .. SignIns(), .. Frames()];
 
+    private const string AllMonitors = "frames: all monitors";
+
+    /// <summary>What ran on one monitor only, which says nothing about several.</summary>
+    public const string OnOneMonitor = AllMonitors + ", on one monitor";
+
+    /// <summary>The necessary steps that are not among those that ran. All monitors also says how many there were.</summary>
+    public static string[] Missing(IReadOnlyCollection<string> ran) =>
+        [.. Steps.Except(ran.Select(step => step.StartsWith(AllMonitors + ", on ", StringComparison.Ordinal) ? AllMonitors : step))];
+
     private static string[] Checks() =>
     [
         "The members of the control are where this program expects them",

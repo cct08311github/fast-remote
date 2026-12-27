@@ -419,8 +419,10 @@ File.WriteAllLines($"{results}/facts.txt", facts);
 Console.WriteLine();
 Console.WriteLine("What ran to its end:");
 foreach (var step in ran) Console.WriteLine($"  {step}");
+// Does not fail the run: the runner has only one monitor. But it is not to be taken for checked.
+if (ran.Contains(Necessary.OnOneMonitor)) Console.WriteLine("NOT VERIFIED: several monitors, negative coordinates, mixed scaling");
 // A check that nobody starts fails nothing by itself, so what has to have run is written down.
-var missing = Necessary.Steps.Except(ran).ToArray();
+var missing = Necessary.Missing(ran);
 if (missing.Length > 0) failed.Add($"Necessary steps did not run: {string.Join("; ", missing)}");
 Console.WriteLine();
 Console.WriteLine(failed.Count == 0 ? "Everything passed." : $"{failed.Count} failed:\n  {string.Join("\n  ", failed)}");

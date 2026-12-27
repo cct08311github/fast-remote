@@ -68,8 +68,9 @@ internal static partial class FrameLiveTest
         Require(remote.ProcessId == process && remote.HolderSize.Width > size.Width, "the picture over all monitors was connected anew or did not grow");
         window.ToggleFullScreen();
         Require(await Until(10, () => remote.HolderSize == size), "the picture does not have its size again after all monitors");
-        Ran("all monitors");
-        var two = window.Screens.All.Count > 1;
+        var monitors = window.Screens.All.Count;
+        Ran(monitors == 1 ? "all monitors, on one monitor" : $"all monitors, on {monitors} monitors");
+        var two = monitors > 1;
         Console.WriteLine($"fact frames: NOT MEASURED{(two ? "" : ", needs two monitors: the area around them, negative coordinates, different heights")}; different scalings, a monitor going away, the taskbar on a second monitor");
 
         window.Detach(remote);
@@ -211,8 +212,14 @@ internal static partial class FrameLiveTest
             await Task.Delay(4000);
             var its = remote.ProcessId;
             window.ToggleFullScreen();
+            if (!await Until(10, () => window.FullScreen != FullScreenMode.Off))
+            {
+                Require(false, "no full screen to close the connection from");
+                return;
+            }
             await Task.Delay(2000);
-            var button = window.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => b.Content as string == "關閉分頁" && b.IsEffectivelyVisible);
+            // Only in the bar of full screen: a button of the same name elsewhere would show nothing about the bar.
+            var button = window.FullScreenBar.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => b.Content as string == "關閉分頁" && b.IsEffectivelyVisible);
             if (button is null)
             {
                 Require(false, "the bar of full screen has no button to close the tab");

@@ -26,6 +26,9 @@ internal sealed partial class MainWindow
 
     public FullScreenMode FullScreen { get; private set; }
 
+    /// <summary>For the Windows checks: the bar of full screen.</summary>
+    public Control FullScreenBar => _bar;
+
     /// <summary>What F11 and the button do, in the window that the person is at.</summary>
     public void ToggleFullScreen()
     {
