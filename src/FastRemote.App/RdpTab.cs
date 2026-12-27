@@ -192,7 +192,12 @@ internal sealed partial class RdpTab : Tab
             Sharing = SettingText.Sharing(settings.Clipboard, settings.Printers, settings.SerialPorts, settings.SmartCards);
             // For the status line.
             Set(State, Detail);
-            if (_checked?.Accepted is { } accepted) ControlRecord.Write(settings.Host, accepted);
+            if (_checked?.Accepted is { } accepted)
+            {
+                ControlRecord.Write(settings.Host, accepted);
+                // The connection process reads it back before it connects.
+                settings = settings with { Certificate = accepted };
+            }
             var (width, height) = LaidOut() ?? WorkingArea();
             RdpProcess? mine = null;
             mine = new RdpProcess(new SessionCommand("open") { Parent = _view.Window, Width = width, Height = height, Scale = Scale },
@@ -264,6 +269,14 @@ internal sealed partial class RdpTab : Tab
                     Keyboard.Note("TakeKeyboard, called for a finished sign-in");
                     TakeKeyboard();
                 }
+                break;
+            case "certificate differs" when ReportRule.CertificateDiffers(State == TabState.Connecting):
+                EndProcess();
+                _account = null;
+                NothingSent = true;
+                _trial!.End = "憑證紀錄不符";
+                ShowCard("沒有連線", "連線部分讀不到剛才核對過的憑證紀錄，或紀錄已經改變，所以沒有送出密碼。請再連線一次；如果一直出現，請確認沒有其他程式同時連到同一台主機。", Again());
+                Set(TabState.Ended, "沒有連線");
                 break;
             case "dialog shown":
                 IsAsking = true;

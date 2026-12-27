@@ -91,3 +91,16 @@ public sealed partial record Inventory
         return kept.Length == Servers.Count ? this : this with { Servers = kept };
     }
 }
+
+/// <summary>What the connection process reads back of the certificate that was written for the control.</summary>
+public static class RecordedCertificate
+{
+    private const int Length = 32;
+
+    /// <summary>Whether the stored value is exactly the SHA-256 that is expected. A text that is not one is never equal.</summary>
+    public static bool Is(ReadOnlySpan<byte> stored, string expected)
+    {
+        if (stored.Length != Length || expected.Length != 2 * Length || expected.AsSpan().ContainsAnyExcept("0123456789ABCDEFabcdef")) return false;
+        return stored.SequenceEqual(Convert.FromHexString(expected));
+    }
+}

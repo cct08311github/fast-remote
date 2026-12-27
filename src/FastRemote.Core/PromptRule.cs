@@ -100,6 +100,9 @@ public static class ReportRule
     /// <summary>A finished sign-in, only for a tab that waits for one.</summary>
     public static bool SignedIn(bool isConnecting) => isConnecting;
 
+    /// <summary>That the recorded certificate is not the checked one is only said before the connection is made.</summary>
+    public static bool CertificateDiffers(bool isConnecting) => isConnecting;
+
     /// <summary>Whether a refusal means that the saved password is wrong, so that it is not sent again.</summary>
     public static bool Refuses(bool isWrongPassword, bool wasConnecting, bool sentSavedPassword) => isWrongPassword && wasConnecting && sentSavedPassword;
 }

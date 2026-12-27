@@ -38,6 +38,8 @@ internal static unsafe partial class Win32
     [LibraryImport("user32")] public static partial int GetWindowRect(nint window, int* area);
     [LibraryImport("advapi32", EntryPoint = "RegOpenKeyExW", StringMarshalling = StringMarshalling.Utf16)]
     public static partial int RegOpenKeyEx(nint root, string path, uint options, uint access, nint* key);
+    [LibraryImport("advapi32", EntryPoint = "RegQueryValueExW", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial int RegQueryValueEx(nint key, string name, uint* reserved, uint* type, byte* data, uint* size);
     [LibraryImport("advapi32")] public static partial int RegCloseKey(nint key);
     [LibraryImport("user32")] public static partial int DestroyWindow(nint window);
     [LibraryImport("user32", EntryPoint = "DefWindowProcW")] public static partial nint DefWindowProc(nint window, uint message, nint w, nint l);

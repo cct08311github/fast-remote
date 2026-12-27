@@ -120,6 +120,8 @@ public sealed class PromptTests
         Assert.False(ReportRule.Shortcut(true, false));
         Assert.True(ReportRule.SignedIn(true));
         Assert.False(ReportRule.SignedIn(false));
+        Assert.True(ReportRule.CertificateDiffers(true));
+        Assert.False(ReportRule.CertificateDiffers(false));
         Assert.True(ReportRule.Refuses(true, true, true));
         Assert.False(ReportRule.Refuses(false, true, true));
         Assert.False(ReportRule.Refuses(true, false, true));

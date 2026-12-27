@@ -158,3 +158,32 @@ public sealed class CertificateTests : IDisposable
         Assert.Null(back.CertificateAt("b.test", 3389));
     }
 }
+
+public sealed class RecordedCertificateTests
+{
+    private static readonly byte[] Stored = [.. Enumerable.Range(0xA0, 32).Select(i => (byte)i)];
+    private static readonly string Expected = Convert.ToHexString(Stored);
+
+    [Fact]
+    public void TheSameThirtyTwoBytesAreEqual()
+    {
+        Assert.True(RecordedCertificate.Is(Stored, Expected));
+        Assert.True(RecordedCertificate.Is(Stored, Expected.ToLowerInvariant()));
+    }
+
+    [Fact]
+    public void AnyOtherStoredValueIsNotEqual()
+    {
+        byte[] changed = [.. Stored];
+        changed[31] ^= 1;
+        Assert.All([[], Stored[..31], [.. Stored, 0], changed], value => Assert.False(RecordedCertificate.Is(value, Expected)));
+    }
+
+    [Fact]
+    public void AMalformedExpectedTextIsNeverEqual()
+    {
+        string[] texts = ["", Expected[..62], Expected[..63], Expected + "00", Expected[..63] + "g", " " + Expected[1..], new string('z', 64)];
+        Assert.All(texts, text => Assert.False(RecordedCertificate.Is(Stored, text)));
+        Assert.False(RecordedCertificate.Is(Stored.AsSpan(0, 31), Expected[..62]));
+    }
+}

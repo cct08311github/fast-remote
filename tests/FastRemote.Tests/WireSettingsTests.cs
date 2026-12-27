@@ -63,6 +63,12 @@ public sealed class WireSettingsTests
         Assert.Equal(sent, Through(sent) with { PasswordLength = null });
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF")]
+    public void TheCertificateToFindRecordedArrives(string? certificate) =>
+        Assert.Equal(certificate, Through((Plain with { Certificate = certificate }).With(new Inventory().SettingsInside(null, null))).Certificate);
+
     // A size that is set counts only when the screen is fixed.
     [Fact]
     public void ASizeAloneDoesNotFixTheScreen() => Assert.Null(Wire(new() { Size = new(1600, 900) }).FixedWidth);

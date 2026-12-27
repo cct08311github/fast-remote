@@ -353,6 +353,7 @@ public sealed class ReportLimitTests
     [InlineData("signed in", true)]
     [InlineData("ctrl-alt-del failed", true)]
     [InlineData("prompt answered", true)]
+    [InlineData("certificate differs", true)]
     [InlineData("ended", false)]
     [InlineData("misbehaved", false)]
     [InlineData("", false)]

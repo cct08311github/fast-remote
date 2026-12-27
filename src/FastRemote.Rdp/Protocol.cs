@@ -37,6 +37,11 @@ public sealed record ConnectionSettings
     public bool Printers { get; init; }
     public bool SerialPorts { get; init; }
     public bool SmartCards { get; init; }
+    /// <summary>
+    /// The SHA-256 of the certificate that was written for the control, as 64 hex digits. The connection process connects
+    /// only when it reads the same. Null when Windows itself trusts the certificate and nothing was written.
+    /// </summary>
+    public string? Certificate { get; init; }
     // What follows is left as the control has it, or as this program always had it, when nothing is said.
     public Sound? Sound { get; init; }
     public int? ColorDepth { get; init; }

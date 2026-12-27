@@ -117,6 +117,13 @@ public static unsafe class SessionHost
         switch (command.Do)
         {
             case "connect" when command.Settings is { } settings:
+                // Before the control gets anything: with another record, or none, it could take another certificate.
+                if (settings.Certificate is { } certificate && RecordRefusal(settings.Host, certificate) is { } refusal)
+                {
+                    settings.Wipe();
+                    Report("certificate differs", refusal);
+                    break;
+                }
                 _signedIn = false;
                 _shape = settings with { Password = null, ProtectedPassword = null };
                 var size = Wanted();
@@ -218,6 +225,28 @@ public static unsafe class SessionHost
         var error = Win32.RegOpenKeyEx(currentUser, @"Software\Microsoft\Terminal Server Client", 0, write, &key);
         if (error == 0) Win32.RegCloseKey(key);
         return error;
+    }
+
+    /// <summary>
+    /// Null when the certificate that the control will find for this host is the expected one. Else what Windows said when
+    /// it could not be read, or 0.
+    /// </summary>
+    private static int? RecordRefusal(string host, string expected)
+    {
+        const nint currentUser = unchecked((int)0x80000001);
+        const uint queryValue = 0x1;
+        const int longest = 64;
+        // It would name another key, below this one.
+        if (host.Contains('\\')) return 0;
+        nint key;
+        var error = Win32.RegOpenKeyEx(currentUser, @"Software\Microsoft\Terminal Server Client\Servers\" + host, 0, queryValue, &key);
+        if (error != 0) return error;
+        var value = stackalloc byte[longest];
+        uint size = longest;
+        error = Win32.RegQueryValueEx(key, "CertHash", null, null, value, &size);
+        Win32.RegCloseKey(key);
+        if (error != 0) return error;
+        return RecordedCertificate.Is(new ReadOnlySpan<byte>(value, (int)size), expected) ? null : 0;
     }
 
     /// <summary>
