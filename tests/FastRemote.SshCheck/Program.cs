@@ -168,6 +168,8 @@ await Check("says that nothing was sent when the line closes at once", async () 
     await closed.WaitAsync(TimeSpan.FromSeconds(10));
 });
 
+await FileChecks.Run(Check, folder, port, user, password, Attempts);
+
 return failed;
 
 int Failures() => Log().Count(line => line.Contains("Failed password") || line.Contains("Failed keyboard-interactive") || line.Contains("authentication failure"));

@@ -236,6 +236,7 @@
       "fastremote.ssh": {
         "type": "Project",
         "dependencies": {
+          "FastRemote.Core": "[0.1.2, )",
           "SSH.NET": "[2026.0.1, )"
         }
       },

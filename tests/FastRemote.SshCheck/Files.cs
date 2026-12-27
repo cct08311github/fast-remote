@@ -1,0 +1,469 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Channels;
+using FastRemote.Core;
+using FastRemote.Ssh;
+
+/// <summary>The file transfer against the real server, in a folder below the home of the test user that is removed again.</summary>
+internal static class FileChecks
+{
+    private static readonly CancellationToken None = CancellationToken.None;
+
+    public static async Task Run(Func<string, Func<Task>, Task> check, string folder, int port, string user, byte[] password, Func<int> attempts)
+    {
+        var keys = new HostKeys([]);
+        SshSettings To(int to) => new() { Host = "127.0.0.1", Port = to, User = user, Password = password };
+        Task<SftpFiles> Connect(int to) => SftpFiles.Open(To(to), keys, _ => true);
+
+        using var files = await Connect(port);
+        using var terminal = await SshTerminal.Open(To(port), keys, _ => true);
+        var home = await files.Home(None);
+        var root = RemotePath.Join(home, "filecheck-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4)));
+        var local = Directory.CreateDirectory(Path.Combine(folder, "local")).FullName;
+        await files.MakeFolder(root, None);
+        var asked = 0;
+
+        void Shell(string command)
+        {
+            var mark = ++asked;
+            terminal.Write(Encoding.UTF8.GetBytes($"cd '{root}' && {command}; echo done-$(({mark}+1000))\n"));
+            var seen = new MemoryStream();
+            var buffer = new byte[4096];
+            var reading = Task.Run(() =>
+            {
+                while (terminal.Read(buffer) is > 0 and var count)
+                {
+                    seen.Write(buffer, 0, count);
+                    if (Encoding.UTF8.GetString(seen.ToArray()).Contains($"done-{mark + 1000}")) return;
+                }
+            });
+            Require(reading.Wait(TimeSpan.FromSeconds(30)), "The command did not end.");
+        }
+
+        string At(string name) => RemotePath.Join(root, name);
+        string Here(string name) => Path.Combine(local, name);
+        async Task<RemoteItem> Item(string path) => await files.Find(path, None) ?? throw new InvalidOperationException($"Nothing at {path}.");
+        async Task<byte[]> Read(string path)
+        {
+            await using var stream = await files.OpenRead(path, None);
+            var all = new MemoryStream();
+            await stream.CopyToAsync(all);
+            return all.ToArray();
+        }
+        async Task Write(string path, string text, int mode = 420)
+        {
+            await files.Create(path, mode, None);
+            await files.Upload(new MemoryStream(Encoding.UTF8.GetBytes(text)), path, new Nothing(), None);
+        }
+        async Task Fails(RemoteProblem problem, Func<Task> work)
+        {
+            try { await work(); }
+            catch (RemoteFault fault)
+            {
+                Require(fault.Problem == problem, $"The problem is {fault.Problem}: {fault.Message}");
+                return;
+            }
+            throw new InvalidOperationException("It was done.");
+        }
+        byte[] Hash(string path)
+        {
+            using var stream = File.OpenRead(path);
+            return SHA256.HashData(stream);
+        }
+        void Random(string path, int length)
+        {
+            using var stream = File.Create(path);
+            var block = new byte[1 << 20];
+            for (var left = length; left > 0; left -= block.Length)
+            {
+                RandomNumberGenerator.Fill(block);
+                stream.Write(block, 0, Math.Min(left, block.Length));
+            }
+        }
+        async Task<Transfer> Up(IRemoteFiles remote, string to, Choice choice, params string[] names)
+        {
+            var plan = await TransferPlan.Upload(remote, [.. names.Select(Here)], to, None);
+            foreach (var file in plan.Files) plan.Decide(file, choice);
+            var transfer = new Transfer(plan);
+            await transfer.Run(remote, None);
+            return transfer;
+        }
+        async Task<Transfer> Down(IRemoteFiles remote, string into, params string[] paths)
+        {
+            var items = new List<RemoteItem>();
+            foreach (var path in paths) items.Add(await remote.Find(path, None) ?? throw new InvalidOperationException("Nothing."));
+            var transfer = new Transfer(await TransferPlan.Download(remote, items, into, None));
+            await transfer.Run(remote, None);
+            return transfer;
+        }
+        static void AllDone(Transfer transfer) => Require(transfer.Files.All(file => file.Status.State == FileState.Done),
+            string.Join("; ", transfer.Files.Select(file => $"{file.Plan.To}: {file.Status}")));
+
+        await check("files: lists Chinese names, and tells the four kinds of link apart without following", async () =>
+        {
+            await files.MakeFolder(At("清單"), None);
+            await Write(At("清單/檔案 一.txt"), "一");
+            Shell("cd 清單 && mkdir 子資料夾 && ln -s '檔案 一.txt' tofile && ln -s 子資料夾 tofolder && ln -s not-there dangling && ln -s /nowhere/at/all far && ln -s loop loop && mkfifo pipe");
+            var list = await files.List(At("清單"), None);
+            string Kinds() => string.Join(",", list.Items.OrderBy(item => item.Name, StringComparer.Ordinal).Select(item => $"{item.Name}:{item.Kind}"));
+            Require(list.Path == At("清單") && list.Hidden == 0 && !list.IsCut && list.Items.Count == 8, Kinds());
+            foreach (var item in list.Items)
+            {
+                var found = await Item(item.Path);
+                Require(found.Kind == item.Kind && found.Path == item.Path && found.Name == item.Name, $"{item.Name} is found as {found.Kind} at {found.Path}.");
+            }
+            foreach (var name in new[] { "tofile", "tofolder", "dangling", "far", "loop" })
+                Require(list.Items.Single(item => item.Name == name).Kind == RemoteKind.Link, Kinds());
+            Require((await Item(At("清單/pipe"))).Kind == RemoteKind.Other, "The pipe.");
+            Require(await files.Find(At("清單/nothing"), None) is null && await files.Find(At("nothing/at/all"), None) is null, "Something is there.");
+            Require((await files.Follow(At("清單/tofile"), None)) is { Kind: RemoteKind.File, Size: 3 }, "The link to the file.");
+            Require((await files.Follow(At("清單/tofolder"), None)) is { Kind: RemoteKind.Folder }, "The link to the folder.");
+            Require(await files.Follow(At("清單/dangling"), None) is null && await files.Follow(At("清單/far"), None) is null, "A dangling link leads somewhere.");
+            Require((await files.List(At("清單/tofolder"), None)).Path == At("清單/子資料夾"), "The list of a link does not say where it is.");
+            var file = await Item(At("清單/檔案 一.txt"));
+            Require(file is { Size: 3, Mode: 420 } && (DateTime.UtcNow - file.Modified).Duration() < TimeSpan.FromMinutes(5), $"{file}");
+        });
+
+        await check("files: deletes and renames a link itself, and never writes through one", async () =>
+        {
+            await files.MakeFolder(At("links"), None);
+            await Write(At("links/target"), "target");
+            Shell("cd links && mkdir sub && touch sub/inside && ln -s target a && ln -s sub b && ln -s gone c && ln -s gone d && ln -s target e");
+            await files.Delete(await Item(At("links/a")), None);
+            await files.Delete((await files.List(At("links"), None)).Items.Single(item => item.Name == "b"), None);
+            await files.Delete(await Item(At("links/c")), None);
+            Require(await files.Find(At("links/target"), None) is { Kind: RemoteKind.File } && await files.Find(At("links/sub/inside"), None) is not null, "A target is gone.");
+            Require((await files.List(At("links"), None)).Items.Count == 4, "A link is left.");
+            await files.Rename(await Item(At("links/e")), "f", None);
+            Require(await files.Find(At("links/f"), None) is { Kind: RemoteKind.Link } && await files.Find(At("links/target"), None) is { Kind: RemoteKind.File }, "The target was renamed.");
+
+            await Write(At("links/plain"), "plain");
+            await Fails(RemoteProblem.Exists, async () => await files.MoveNew(At("links/plain"), At("links/d"), None));
+            await Fails(RemoteProblem.Exists, async () => await files.Rename(await Item(At("links/plain")), "d", None));
+            await Fails(RemoteProblem.Exists, () => files.MakeFolder(At("links/d"), None));
+            await Fails(RemoteProblem.Other, () => files.Replace(At("links/plain"), At("links/f"), None));
+            await Fails(RemoteProblem.Other, async () => (await files.OpenWrite(At("links/f"), 0, None)).Dispose());
+            await Fails(RemoteProblem.Other, () => files.Upload(new MemoryStream([1]), At("links/f"), new Nothing(), None));
+            await Fails(RemoteProblem.Unsupported, () => files.SetMode(At("links/f"), 511, None));
+            Require(await files.Find(At("links/gone"), None) is null, "Something was made where a link leads to.");
+            Require(Encoding.UTF8.GetString(await Read(At("links/target"))) == "target" && (await Item(At("links/target"))).Mode == 420, "The target was changed.");
+        });
+
+        await check("files: a new file must not exist, renaming never replaces, replacing does in one step", async () =>
+        {
+            await Write(At("one"), "one", 384);
+            await Write(At("two"), "two");
+            Require((await Item(At("one"))).Mode == 384, "The mode.");
+            await Fails(RemoteProblem.Exists, () => files.Create(At("one"), 420, None));
+            await Fails(RemoteProblem.Exists, () => files.MoveNew(At("two"), At("one"), None));
+            await Fails(RemoteProblem.Exists, async () => await files.Rename(await Item(At("two")), "one", None));
+            Require(Encoding.UTF8.GetString(await Read(At("one"))) == "one", "It was replaced.");
+            // Also when the server alone has to refuse.
+            Shell("touch there");
+            var two = (Renci.SshNet.Sftp.ISftpFile)(await files.List(root, None)).Items.Single(item => item.Name == "two").Handle!;
+            try
+            {
+                two.MoveTo(At("there"));
+                throw new InvalidOperationException("The server replaced a file on a plain rename.");
+            }
+            catch (Renci.SshNet.Common.SshException) { }
+            await files.Replace(At("two"), At("one"), None);
+            Require(Encoding.UTF8.GetString(await Read(At("one"))) == "two" && await files.Find(At("two"), None) is null, "Not replaced.");
+            var item = await Item(At("one"));
+            await files.SetOwner(At("one"), item.Owner, item.Group, None);
+            await Fails(RemoteProblem.Denied, () => files.SetOwner(At("one"), 0, 0, None));
+            Require(!await files.IsFull(root, None), "The disk is said to be full.");
+        });
+
+        await check("files: a name that is not UTF-8 is marked and nothing is done with it", async () =>
+        {
+            await files.MakeFolder(At("bytes"), None);
+            Shell("cd bytes && touch \"$(printf 'x\\377')\"");
+            var item = (await files.List(At("bytes"), None)).Items.Single();
+            Require(!item.IsUsable, "It is said to be usable.");
+            await Fails(RemoteProblem.Other, () => files.Delete(item, None));
+            await Fails(RemoteProblem.Other, async () => (await files.OpenRead(item.Path, None)).Dispose());
+            var plan = await TransferPlan.Download(files, [await Item(At("bytes"))], local, None);
+            Require(plan.Files.Count == 0 && plan.LeftOut.Count == 1, "It would be downloaded.");
+        });
+
+        Directory.CreateDirectory(Here("tree/深"));
+        File.WriteAllBytes(Here("tree/zero"), []);
+        File.WriteAllBytes(Here("tree/one"), [42]);
+        Random(Here("tree/深/twenty"), 20 << 20);
+
+        await check("files: a tree goes up and comes down as it was", async () =>
+        {
+            AllDone(await Up(files, root, Choice.Skip, "tree"));
+            var back = Directory.CreateDirectory(Here("back")).FullName;
+            AllDone(await Down(files, back, At("tree")));
+            foreach (var name in new[] { "tree/zero", "tree/one", "tree/深/twenty" })
+                Require(Hash(Path.Combine(back, name)).SequenceEqual(Hash(Here(name))), $"{name} differs.");
+            Require(Directory.GetFiles(back, "*.part", SearchOption.AllDirectories).Length == 0, "A part is left.");
+            Require((await files.List(At("tree"), None)).Items.Count == 3, "A part is left there.");
+        });
+
+        await check("files: replacing keeps the mode 0600", async () =>
+        {
+            File.WriteAllText(Here("private"), "first");
+            AllDone(await Up(files, root, Choice.Skip, "private"));
+            await files.SetMode(At("private"), 384, None);
+            File.WriteAllText(Here("private"), "second, longer");
+            AllDone(await Up(files, root, Choice.Replace, "private"));
+            Require((await Item(At("private"))).Mode == 384, "The mode changed.");
+            Require(Encoding.UTF8.GetString(await Read(At("private"))) == "second, longer", "The content.");
+        });
+
+        foreach (var up in new[] { true, false })
+            await check($"files: goes on after the connection is cut in the middle of {(up ? "an upload" : "a download")}", async () =>
+            {
+                var name = up ? "cut-up" : "cut-down";
+                Random(Here(name), 30 << 20);
+                if (!up) AllDone(await Up(files, root, Choice.Skip, name));
+                var into = Directory.CreateDirectory(Here("cut")).FullName;
+                await using var relay = new Relay(port, TimeSpan.Zero, up ? 10 << 20 : long.MaxValue, up ? long.MaxValue : 10 << 20);
+                var cut = await Connect(relay.Port);
+                var told = 0;
+                cut.Lost += () => Interlocked.Increment(ref told);
+                var transfer = up
+                    ? new Transfer(await TransferPlan.Upload(cut, [Here(name)], root, None))
+                    : new Transfer(await TransferPlan.Download(cut, [await cut.Find(At(name), None) ?? throw new InvalidOperationException()], into, None));
+                await transfer.Run(cut, None).WaitAsync(TimeSpan.FromSeconds(60));
+                Require(transfer.Files[0].Status.State == FileState.Interrupted, $"{transfer.Files[0].Status}");
+                var had = transfer.DoneBytes;
+                Require(had is > 2 << 20 and < 30 << 20, $"{had} bytes are done.");
+                for (var wait = 0; told == 0 && wait < 50; wait++) await Task.Delay(100);
+                Require(cut.IsLost && told == 1, $"Lost was said {told} times.");
+                cut.Dispose();
+                Require(await files.Find(At(name), None) is not null != up && !File.Exists(Path.Combine(into, name)), "There is a half file under the name.");
+
+                await using var counted = new Relay(port, TimeSpan.Zero);
+                using var again = await Connect(counted.Port);
+                await transfer.Run(again, None);
+                AllDone(transfer);
+                // What was there is not sent again: only the rest, the compared end and what the protocol adds.
+                Require((up ? counted.Up : counted.Down) < (30 << 20) - had + (1 << 20), $"{(up ? counted.Up : counted.Down)} bytes went again after {had}.");
+                if (up) await Down(files, into, At(name));
+                Require(Hash(Path.Combine(into, name)).SequenceEqual(Hash(Here(name))), "It differs.");
+                Require((await files.List(root, None)).Items.All(item => !item.Name.EndsWith(".part")), "A part is left.");
+            });
+
+        await check("files: a file that cannot be read is denied, and the others arrive", async () =>
+        {
+            await files.MakeFolder(At("some"), None);
+            foreach (var name in new[] { "a", "b", "c" }) await Write(At("some/" + name), name);
+            Shell("chmod 000 some/b");
+            await Fails(RemoteProblem.Denied, async () => (await files.OpenRead(At("some/b"), None)).Dispose());
+            var transfer = await Down(files, Directory.CreateDirectory(Here("some-back")).FullName, At("some"));
+            var states = string.Join(",", transfer.Files.OrderBy(file => file.Plan.From, StringComparer.Ordinal).Select(file => file.Status.State));
+            Require(states == "Done,Failed,Done", states);
+            Require(Directory.GetFiles(Here("some-back"), "*", SearchOption.AllDirectories).Length == 2, "Not two files.");
+        });
+
+        await check("files: a cancel ends a transfer, and cleaning up leaves no unfinished file", async () =>
+        {
+            Random(Here("cancel"), 30 << 20);
+            await using var relay = new Relay(port, TimeSpan.FromMilliseconds(5));
+            using var slow = await Connect(relay.Port);
+            var transfer = new Transfer(await TransferPlan.Upload(slow, [Here("cancel")], root, None));
+            using var stop = new CancellationTokenSource();
+            var running = transfer.Run(slow, stop.Token);
+            while (transfer.DoneBytes < 1 << 20 && !running.IsCompleted) await Task.Delay(10);
+            stop.Cancel();
+            await running.WaitAsync(TimeSpan.FromSeconds(30));
+            Require(transfer.Files[0].Status.State == FileState.Interrupted, $"{transfer.Files[0].Status}");
+            await transfer.Clean(files);
+            Require((await files.List(root, None)).Items.All(item => !item.Name.EndsWith(".part") && item.Name != "cancel"), "Something is left.");
+        });
+
+        await check("files: opens nothing on a server whose key has changed", async () =>
+        {
+            var first = keys.Find("127.0.0.1", port)!;
+            var before = attempts();
+            try
+            {
+                using var other = await SftpFiles.Open(To(port + 1), new HostKeys([first with { Port = port + 1 }]), _ => throw new InvalidOperationException("Asked."));
+                throw new InvalidOperationException("It connected.");
+            }
+            catch (SshFailure failure) { Require(failure.Problem == SshProblem.ServerChanged && !failure.SignInBegan, $"{failure.Problem}"); }
+            await Task.Delay(500);
+            Require(attempts() == before, "The server saw a sign-in.");
+        });
+
+        await check("files: says Gone, and Unsupported where the server cannot replace in one step", async () =>
+        {
+            await Fails(RemoteProblem.Gone, () => files.List(At("no-such-folder"), None));
+            await Fails(RemoteProblem.Gone, async () => (await files.OpenRead(At("no-such-file"), None)).Dispose());
+            await Write(At("old"), "old");
+            File.WriteAllText(Here("old"), "new");
+            using var lesser = await SftpFiles.Open(To(port + 1), new HostKeys([]), _ => true);
+            await Write(At("new"), "new");
+            await Fails(RemoteProblem.Unsupported, () => lesser.Replace(At("new"), At("old"), None));
+            var transfer = await Up(lesser, root, Choice.Replace, "old");
+            Require(transfer.Files[0].Status is { State: FileState.Failed, Note: "這台主機不支援安全的覆寫，原本的檔案沒有改" }, $"{transfer.Files[0].Status}");
+            Require(Encoding.UTF8.GetString(await Read(At("old"))) == "old", "The old file changed.");
+            Require((await files.List(root, None)).Items.All(item => !item.Name.EndsWith(".part")), "A part is left.");
+        });
+
+        foreach (var up in new[] { true, false })
+            await check($"files: a cancel ends {(up ? "an upload" : "a download")} to a server that has stopped answering", async () =>
+            {
+                var name = up ? "stall-up" : "stall-down";
+                Random(Here(name), 30 << 20);
+                if (!up) AllDone(await Up(files, root, Choice.Skip, name));
+                var into = Directory.CreateDirectory(Here("stall")).FullName;
+                await using var relay = new Relay(port, TimeSpan.Zero, up ? 5 << 20 : long.MaxValue, up ? long.MaxValue : 5 << 20, stall: true);
+                using var stalled = await Connect(relay.Port);
+                var transfer = up
+                    ? new Transfer(await TransferPlan.Upload(stalled, [Here(name)], root, None))
+                    : new Transfer(await TransferPlan.Download(stalled, [await stalled.Find(At(name), None) ?? throw new InvalidOperationException()], into, None));
+                using var stop = new CancellationTokenSource();
+                var running = transfer.Run(stalled, stop.Token);
+                await Task.Delay(3000);
+                Require(!running.IsCompleted, $"It ended by itself: {transfer.Files[0].Status}");
+                var watch = Stopwatch.StartNew();
+                stop.Cancel();
+                await running.WaitAsync(TimeSpan.FromSeconds(90));
+                Console.WriteLine($"  ended {watch.Elapsed.TotalSeconds:F1} s after the cancel");
+                Require(transfer.Files[0].Status.State == FileState.Interrupted, $"{transfer.Files[0].Status}");
+                await transfer.Clean(files);
+                Require((await files.List(root, None)).Items.All(item => !item.Name.EndsWith(".part")), "A part is left.");
+                Require(Directory.GetFiles(into).Length == 0, "Something is left here.");
+                if (await files.Find(At(name), None) is { } there) await files.Delete(there, None);
+            });
+
+        await check("files: a listing is cut at 50,000 items", async () =>
+        {
+            await files.MakeFolder(At("many"), None);
+            Shell("cd many && seq 50100 | xargs touch");
+            var list = await files.List(At("many"), None);
+            Require(list.IsCut && list.Items.Count == 50_000, $"{list.Items.Count}, {list.IsCut}");
+            var watch = Stopwatch.StartNew();
+            Require(await files.Find(At("many/nothing"), None) is null, "Something is there.");
+            Console.WriteLine($"  seeing that a name is not among 50,100 takes {watch.ElapsedMilliseconds} ms");
+            Shell("rm -r many");
+        });
+
+        // Only to be seen: nothing is required of the speeds.
+        await check("files: speeds", async () =>
+        {
+            static string Rate(long bytes, TimeSpan time) => $"{bytes / 1048576.0 / time.TotalSeconds:F1} MiB/s ({bytes / 1048576.0:F1} MiB in {time.TotalSeconds:F2} s)";
+            Random(Here("speed"), 200 << 20);
+            var watch = Stopwatch.StartNew();
+            AllDone(await Up(files, root, Choice.Skip, "speed"));
+            Console.WriteLine($"  200 MiB up: {Rate(200 << 20, watch.Elapsed)}");
+            var into = Directory.CreateDirectory(Here("speed-back")).FullName;
+            watch.Restart();
+            AllDone(await Down(files, into, At("speed")));
+            Console.WriteLine($"  200 MiB down: {Rate(200 << 20, watch.Elapsed)}");
+            Require(Hash(Path.Combine(into, "speed")).SequenceEqual(Hash(Here("speed"))), "It differs.");
+
+            Random(Here("far"), 20 << 20);
+            await using var relay = new Relay(port, TimeSpan.FromMilliseconds(5));
+            using var far = await Connect(relay.Port);
+            watch.Restart();
+            AllDone(await Up(far, root, Choice.Skip, "far"));
+            Console.WriteLine($"  20 MiB up, 5 ms each way: {Rate(20 << 20, watch.Elapsed)}");
+            var down = Directory.CreateDirectory(Here("far-back")).FullName;
+            watch.Restart();
+            AllDone(await Down(far, down, At("far")));
+            Console.WriteLine($"  20 MiB down, 5 ms each way: {Rate(20 << 20, watch.Elapsed)}");
+
+            await files.Delete(await Item(At("far")), None);
+            await using var cutting = new Relay(port, TimeSpan.Zero, 2 << 20);
+            var cut = await Connect(cutting.Port);
+            var transfer = new Transfer(await TransferPlan.Upload(cut, [Here("far")], root, None));
+            await transfer.Run(cut, None);
+            cut.Dispose();
+            var had = (await files.List(root, None)).Items.Single(item => item.Name.StartsWith(".far.")).Size;
+            watch.Restart();
+            await transfer.Run(far, None);
+            AllDone(transfer);
+            Console.WriteLine($"  resumed up, 5 ms each way: {Rate((20 << 20) - had, watch.Elapsed)}");
+        });
+
+        await check("files: the folder of the check is removed", async () =>
+        {
+            var report = await FileWork.DeleteTree(files, [await Item(root)], None);
+            Require(report.Stopped is null, report.Stopped ?? "");
+            // The name that is not UTF-8 cannot be said to the server, and the folders around it are left without a line.
+            Require(report.Failed.Count == 1, string.Join("; ", report.Failed));
+            Shell("cd .. && rm -rf '" + root + "'");
+            Require(await files.Find(root, None) is null, "It is still there.");
+        });
+    }
+
+    private static void Require(bool good, string otherwise)
+    {
+        if (!good) throw new InvalidOperationException(otherwise);
+    }
+
+    private sealed class Nothing : IProgress<long>
+    {
+        public void Report(long value) { }
+    }
+
+    /// <summary>
+    /// Passes a connection on, later by so much in each direction, until so many bytes have gone up or down. Then the
+    /// connection is closed, or with <c>stall</c> it stays open and nothing more goes that way.
+    /// </summary>
+    private sealed class Relay : IAsyncDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _closing = new();
+        private readonly Task _passing;
+        private long _up, _down;
+
+        public Relay(int to, TimeSpan delay, long mostUp = long.MaxValue, long mostDown = long.MaxValue, bool stall = false)
+        {
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _passing = Task.Run(async () =>
+            {
+                using var near = await _listener.AcceptTcpClientAsync(_closing.Token);
+                using var far = new TcpClient();
+                await far.ConnectAsync(IPAddress.Loopback, to);
+                near.NoDelay = far.NoDelay = true;
+                await Task.WhenAny(
+                    Pass(near.GetStream(), far.GetStream(), delay, stall, count => (_up += count) <= mostUp),
+                    Pass(far.GetStream(), near.GetStream(), delay, stall, count => (_down += count) <= mostDown));
+            });
+        }
+
+        public int Port { get; }
+        public long Up => Interlocked.Read(ref _up);
+        public long Down => Interlocked.Read(ref _down);
+
+        private async Task Pass(Stream from, Stream to, TimeSpan delay, bool stall, Func<int, bool> count)
+        {
+            var queue = Channel.CreateBounded<(long At, byte[] Bytes)>(4096);
+            var writing = Task.Run(async () =>
+            {
+                await foreach (var (at, bytes) in queue.Reader.ReadAllAsync(_closing.Token))
+                {
+                    var wait = delay - Stopwatch.GetElapsedTime(at);
+                    if (wait > TimeSpan.Zero) await Task.Delay(wait, _closing.Token);
+                    await to.WriteAsync(bytes, _closing.Token);
+                }
+            });
+            var buffer = new byte[64 * 1024];
+            while (await from.ReadAsync(buffer, _closing.Token) is > 0 and var read && count(read))
+                await queue.Writer.WriteAsync((Stopwatch.GetTimestamp(), buffer[..read]), _closing.Token);
+            if (stall) await Task.Delay(Timeout.Infinite, _closing.Token);
+            queue.Writer.Complete();
+            await writing;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _closing.Cancel();
+            _listener.Stop();
+            try { await _passing; }
+            catch (Exception problem) when (problem is OperationCanceledException or IOException or SocketException) { }
+            _closing.Dispose();
+        }
+    }
+}

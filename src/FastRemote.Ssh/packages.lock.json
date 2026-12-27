@@ -35,6 +35,9 @@
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection.Abstractions": "8.0.2"
         }
+      },
+      "fastremote.core": {
+        "type": "Project"
       }
     }
   }

@@ -1,0 +1,129 @@
+using Renci.SshNet;
+using Renci.SshNet.Common;
+using Renci.SshNet.Messages.Transport;
+
+namespace FastRemote.Ssh;
+
+/// <summary>Connecting and signing in, which is exactly the same for a terminal and for files.</summary>
+internal static class SshConnect
+{
+    // Methods with known weaknesses. A server that has nothing better is refused with a message that says so.
+    private static readonly string[] Weak =
+    [
+        "diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1",
+        "3des-cbc", "aes128-cbc", "aes192-cbc", "aes256-cbc", "ssh-dss", "ssh-rsa", "ssh-rsa-cert-v01@openssh.com", "ssh-dss-cert-v01@openssh.com",
+        "hmac-md5", "hmac-md5-etm@openssh.com", "hmac-sha1", "hmac-sha1-96", "hmac-sha1-etm@openssh.com",
+    ];
+
+    /// <summary>
+    /// <paramref name="ready"/> makes what the caller wants of the signed-in client, which then owns it. A failure there is
+    /// explained as a failure to connect is.
+    /// </summary>
+    public static async Task<TResult> Open<TClient, TResult>(SshSettings settings, HostKeys keys, Func<HostKey, bool> accept,
+        Func<ConnectionInfo, TClient> create, Func<TClient, TResult> ready, CancellationToken stop) where TClient : BaseClient
+    {
+        using var file = ReadKeyFile(settings);
+        var problem = SshProblem.Other;
+        ConnectionInfo info;
+        try { info = new ConnectionInfo(settings.Host, settings.Port, settings.User, Methods(settings, file)) { Timeout = settings.Patience, RetryAttempts = 1 }; }
+        catch (ArgumentException inner) { throw new SshFailure(SshProblem.Other, "The address or the user name cannot be used.", inner); }
+        foreach (var weak in Weak)
+        {
+            info.KeyExchangeAlgorithms.Remove(weak);
+            info.Encryptions.Remove(weak);
+            info.HmacAlgorithms.Remove(weak);
+            info.HostKeyAlgorithms.Remove(weak);
+        }
+
+        var signInBegan = false;
+        var client = create(info);
+        try
+        {
+            client.HostKeyReceived += (_, shown) =>
+            {
+                shown.CanTrust = false;
+                var key = new HostKey(settings.Host, settings.Port, shown.HostKeyName, shown.FingerPrintSHA256);
+                switch (keys.Check(key))
+                {
+                    case KeyCheck.Known: shown.CanTrust = signInBegan = true; break;
+                    case KeyCheck.Changed: problem = SshProblem.ServerChanged; break;
+                    default:
+                        if (accept(key)) { keys.Accept(key); shown.CanTrust = signInBegan = true; }
+                        else problem = SshProblem.ServerNotAccepted;
+                        break;
+                }
+            };
+            await client.ConnectAsync(stop).ConfigureAwait(false);
+            return ready(client);
+        }
+        catch (Exception inner) when (inner is not OperationCanceledException)
+        {
+            client.Dispose();
+            throw Explain(problem, inner, signInBegan);
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
+    }
+
+    private static PrivateKeyFile? ReadKeyFile(SshSettings settings)
+    {
+        if (settings.KeyFile is null) return null;
+        try { return new PrivateKeyFile(settings.KeyFile, settings.KeyPassphrase); }
+        catch (SshPassPhraseNullOrEmptyException inner) { throw new SshFailure(SshProblem.KeyFileLocked, "The key file needs its password.", inner); }
+        catch (Exception inner) when (settings.KeyPassphrase is not null && inner is SshException or System.Security.Cryptography.CryptographicException)
+        {
+            throw new SshFailure(SshProblem.KeyFileLocked, "The key file does not open with this password.", inner);
+        }
+        catch (Exception inner) when (inner is not OutOfMemoryException) // A damaged file fails in many ways.
+        {
+            throw new SshFailure(SshProblem.KeyFile, "The key file does not open.", inner);
+        }
+    }
+
+    private static AuthenticationMethod[] Methods(SshSettings settings, PrivateKeyFile? file)
+    {
+        var methods = new List<AuthenticationMethod>();
+        if (file is not null) methods.Add(new PrivateKeyAuthenticationMethod(settings.User, file));
+        if (settings.Password is { } password)
+        {
+            var plain = new PasswordAuthenticationMethod(settings.User, password);
+            // Some servers only take the password as the answer to a question. Those that have already refused it do not
+            // get it a second time, because that would count as another failed sign-in.
+            var asked = new KeyboardInteractiveAuthenticationMethod(settings.User);
+            var answered = false;
+            asked.AuthenticationPrompt += (_, questions) =>
+            {
+                foreach (var question in questions.Prompts)
+                {
+                    if (answered || question.IsEchoed || plain.AllowedAuthentications is not null)
+                        throw new SshAuthenticationException("The password was refused.");
+                    answered = true;
+                    question.Response = System.Text.Encoding.UTF8.GetString(password);
+                }
+            };
+            methods.Add(plain);
+            methods.Add(asked);
+        }
+        return methods.Count > 0 ? [.. methods] : throw new SshFailure(SshProblem.WrongSignIn, "There is no password and no key file.");
+    }
+
+    private static SshFailure Explain(SshProblem problem, Exception inner, bool signInBegan)
+    {
+        var (what, message) = problem switch
+        {
+            SshProblem.ServerChanged => (problem, "The server shows another key than before. Nothing was sent to it."),
+            SshProblem.ServerNotAccepted => (problem, "The server was not accepted."),
+            _ => inner switch
+            {
+                SshAuthenticationException => (SshProblem.WrongSignIn, "The server refused the sign-in."),
+                SshConnectionException { DisconnectReason: DisconnectReason.KeyExchangeFailed } => (SshProblem.NoCommonSecurity, "The server only offers outdated encryption."),
+                System.Net.Sockets.SocketException or SshOperationTimeoutException => (SshProblem.Unreachable, "The server does not answer."),
+                _ => (SshProblem.Other, inner.Message),
+            },
+        };
+        return new(what, message, inner) { SignInBegan = signInBegan };
+    }
+}
