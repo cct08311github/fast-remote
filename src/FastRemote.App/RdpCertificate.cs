@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using Avalonia.Controls;
 using FastRemote.Core;
 
@@ -27,17 +28,25 @@ internal sealed partial class RdpTab
         Set(TabState.Connecting, "核對憑證中");
         ProbeResult found;
         string? recorded;
+        IReadOnlyList<IPAddress> addresses = [];
         do
         {
             recorded = Book.Now.CertificateAt(address, port);
             using var looking = _looking = new CancellationTokenSource();
-            try { found = await CertificateProbe.Look(address, port, recorded, looking.Token); }
+            try { found = await CertificateProbe.Look(address, port, recorded, looking.Token, lookedUp: found => addresses = found); }
             catch (OperationCanceledException) { return false; }
             finally { if (_looking == looking) _looking = null; }
             if (turn != _turn || !IsStillAt(address, port)) return false;
             // Another tab can have written one in the meantime.
         }
         while (recorded != Book.Now.CertificateAt(address, port));
+
+        // A name can lead here too. Before anything is asked: no connection would reach it.
+        if (IsContained && LoopbackRule.IsAll(addresses))
+        {
+            SayLoopback();
+            return false;
+        }
 
         if (found.End != ProbeEnd.Shown)
         {
@@ -79,6 +88,17 @@ internal sealed partial class RdpTab
         _checked = (address, port, found.MayGo && recorded is null ? null : found.Fingerprint);
         Set(TabState.Connecting, "連線中");
         return true;
+    }
+
+    /// <summary>Whether the connection process will be in a container, which reaches no address of this computer alone.</summary>
+    private static bool IsContained => !RdpProcess.SignsInHere && !Program.LoopbackContainers;
+
+    private void SayLoopback()
+    {
+        const string title = "連不到這台電腦上的位址";
+        NothingSent = true;
+        ShowCard(title, "為了安全，每條連線都和其他程式隔開，因此連不到 127.0.0.1 這類只在這台電腦上有效的位址，也包括其他程式在這裡轉接的連接埠。請改填主機本身的位址。", Again());
+        Set(TabState.Ended, title);
     }
 
     /// <summary>

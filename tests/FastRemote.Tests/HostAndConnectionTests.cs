@@ -360,3 +360,37 @@ public sealed class ReportLimitTests
     [InlineData(null, false)]
     public void OnlyTheKindsThatTheProgramSendsAreKnown(string? kind, bool known) => Assert.Equal(known, ReportLimit.IsKnown(kind));
 }
+
+public sealed class LoopbackRuleTests
+{
+    [Theory]
+    [InlineData("127.0.0.1", true)]
+    [InlineData("127.0.0.2", true)]
+    [InlineData("127.255.255.254", true)]
+    [InlineData("::1", true)]
+    [InlineData("[::1]", true)]
+    [InlineData("::ffff:127.0.0.1", true)]
+    [InlineData("[::ffff:127.1.2.3]", true)]
+    [InlineData("localhost", true)]
+    [InlineData("LocalHost", true)]
+    [InlineData("localhost.", true)]
+    [InlineData("0.0.0.0", false)]
+    [InlineData("192.0.2.1", false)]
+    [InlineData("::", false)]
+    [InlineData("[2001:db8::1]", false)]
+    [InlineData("::ffff:192.0.2.1", false)]
+    [InlineData("localhost.example", false)]
+    [InlineData("host.example", false)]
+    [InlineData("", false)]
+    public void AWrittenAddressOfThisComputerOnly(string address, bool expected) => Assert.Equal(expected, LoopbackRule.IsWritten(address));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true, "127.0.0.1")]
+    [InlineData(true, "127.0.0.1", "::1")]
+    [InlineData(false, "192.0.2.1")]
+    [InlineData(false, "127.0.0.1", "192.0.2.1")]
+    [InlineData(false, "0.0.0.0")]
+    public void ANameCountsWhenAllItsAddressesAreOfThisComputer(bool expected, params string[] addresses) =>
+        Assert.Equal(expected, LoopbackRule.IsAll([.. addresses.Select(System.Net.IPAddress.Parse)]));
+}

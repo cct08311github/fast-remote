@@ -51,6 +51,12 @@ internal sealed partial class RdpTab : Tab
             // A question that is still open belongs to the try before this one.
             _asking?.Drop();
             _looking?.Cancel();
+            // An address that says by itself where it leads is refused before anything is looked at or asked.
+            if (IsContained && LoopbackRule.IsWritten(Host.Address))
+            {
+                SayLoopback();
+                return;
+            }
             // The remote desktop gets the size of its place, which the layout gives a moment after the tab is made. A tab
             // behind another one or in a minimized window may get none, so this does not wait for long.
             for (var i = 0; i < 40 && LaidOut() is null; i++) await Task.Delay(50);

@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -35,10 +36,13 @@ public static class CertificateProbe
     /// Runs off the caller's thread. Throws <see cref="OperationCanceledException"/> only when <paramref name="cancel"/> asks
     /// for it.
     /// </summary>
-    public static Task<ProbeResult> Look(string host, int port, string? recorded, CancellationToken cancel, TimeSpan? limit = null) =>
-        Task.Run(() => Read(host, port, recorded, limit ?? Limit, cancel), cancel);
+    /// <param name="lookedUp">Gets the addresses of the host, on another thread, when the name lookup has given them.</param>
+    public static Task<ProbeResult> Look(string host, int port, string? recorded, CancellationToken cancel, TimeSpan? limit = null,
+        Action<IReadOnlyList<IPAddress>>? lookedUp = null) =>
+        Task.Run(() => Read(host, port, recorded, limit ?? Limit, lookedUp, cancel), cancel);
 
-    private static async Task<ProbeResult> Read(string host, int port, string? recorded, TimeSpan limit, CancellationToken cancel)
+    private static async Task<ProbeResult> Read(string host, int port, string? recorded, TimeSpan limit,
+        Action<IReadOnlyList<IPAddress>>? lookedUp, CancellationToken cancel)
     {
         using var time = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         time.CancelAfter(limit);
@@ -47,7 +51,9 @@ public static class CertificateProbe
         try
         {
             using var client = new TcpClient();
-            await client.ConnectAsync(host, port, time.Token).ConfigureAwait(false);
+            var addresses = await Dns.GetHostAddressesAsync(host, time.Token).ConfigureAwait(false);
+            lookedUp?.Invoke(addresses);
+            await client.ConnectAsync(addresses, port, time.Token).ConfigureAwait(false);
             reached = true;
             var stream = client.GetStream();
             await stream.WriteAsync(CertificateRule.Request.ToArray(), time.Token).ConfigureAwait(false);

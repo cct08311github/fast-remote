@@ -54,6 +54,15 @@ public sealed class CertificateProbeTests
     }
 
     private static string Print(X509Certificate2 certificate) => Convert.ToHexString(SHA256.HashData(certificate.RawData));
+    [Fact]
+    public async Task TheAddressesThatWereLookedUpAreHandedOn()
+    {
+        IReadOnlyList<System.Net.IPAddress> found = [];
+        // Nothing has to answer there.
+        await CertificateProbe.Look("127.0.0.1", 1, null, CancellationToken.None, lookedUp: addresses => found = addresses);
+        Assert.Equal([System.Net.IPAddress.Loopback], found);
+    }
+
     private static Task<ProbeResult> Look(int port, string? recorded, TimeSpan? limit = null) =>
         CertificateProbe.Look("127.0.0.1", port, recorded, CancellationToken.None, limit);
 

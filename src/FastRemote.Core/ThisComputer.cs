@@ -35,3 +35,24 @@ public static class ThisComputer
             || names.Any(n => n.Length > 0 && (Same(n) || domain.Length > 0 && Same($"{n}.{domain}")));
     }
 }
+
+/// <summary>
+/// The addresses that only mean something on the computer that uses them. A process in a container cannot reach them, so no
+/// connection is started to one.
+/// </summary>
+public static class LoopbackRule
+{
+    /// <summary>Whether the address says so by itself, without asking any name server.</summary>
+    public static bool IsWritten(string address)
+    {
+        var text = address.Trim().TrimEnd('.');
+        if (text.Equals("localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        // Also with the brackets of IPv6.
+        return IPAddress.TryParse(text, out var ip) && Is(ip);
+    }
+
+    /// <summary>For a name: whether every address that was looked up for it is one. Without any it is not.</summary>
+    public static bool IsAll(IReadOnlyList<IPAddress> addresses) => addresses.Count > 0 && addresses.All(Is);
+
+    private static bool Is(IPAddress ip) => IPAddress.IsLoopback(ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip);
+}
