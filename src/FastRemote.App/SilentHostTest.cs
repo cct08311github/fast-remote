@@ -25,6 +25,14 @@ internal static class SilentHostTest
             RdpProcess.ForTests = true;
             // Silent hosts are for the time limit of a connection, which the check of the certificate would not let start.
             RdpTab.SkipsCertificateForTests = true;
+            // What happened to the keyboard, also whether the program counted a click on a dialog. Without names of hosts.
+            var trace = new List<string>();
+            Keyboard.Trace = trace;
+            var traced = 0;
+            void WriteTrace()
+            {
+                for (; traced < trace.Count; traced++) Console.WriteLine($"trace {trace[traced]}");
+            }
             var tabs = new List<RdpTab>();
             while (await Task.Run(Console.ReadLine) is { Length: > 0 } line)
             {
@@ -64,8 +72,11 @@ internal static class SilentHostTest
                         Console.WriteLine($"card {i} {tabs[i].CardText.ReplaceLineEndings(" | ")}");
                         Console.WriteLine($"ended {i} {tabs[i].Detail}");
                     }
+                WriteTrace();
                 await Task.Delay(100);
             }
+            // What was noted during the last wait. Written and read on the thread of the main window only.
+            WriteTrace();
             // The program stays open while the other side looks whether the processes are gone.
             Console.WriteLine("done");
             await Task.Run(Console.ReadLine);

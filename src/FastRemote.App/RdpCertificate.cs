@@ -12,7 +12,7 @@ namespace FastRemote.App;
 internal sealed partial class RdpTab
 {
     /// <summary>For the self-tests of other things, which connect to servers that say nothing or have a wrong certificate.</summary>
-    public static bool SkipsCertificateForTests { get; set; }
+    public static bool SkipsCertificateForTests { get => field && Program.IsSelfTest; set; }
 
     private CancellationTokenSource? _looking;
     // What was checked for this attempt: where, and the certificate that the person accepted for it, if there is one.

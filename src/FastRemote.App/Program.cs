@@ -12,6 +12,9 @@ namespace FastRemote.App;
 
 internal static partial class Program
 {
+    /// <summary>Set once at the start. Without it the switches of the self-tests that leave a protection out have no effect.</summary>
+    public static bool IsSelfTest { get; private set; }
+
     [STAThread]
     private static int Main(string[] arguments)
     {
@@ -22,6 +25,10 @@ internal static partial class Program
         if (isConnection)
             return SessionHost.Run(Console.OpenStandardInput(), Console.OpenStandardOutput(), arguments.Contains("--for-tests"));
         Trial.RefusedProtections = refused;
+        var (kind, folder) = SelfTestArguments.Read(arguments);
+        // Before the list, the single instance and any window.
+        if (kind == SelfTestKind.Incomplete) return 2;
+        IsSelfTest = SelfTestArguments.IsSelfTest(kind, folder);
         // Before anything secret is in memory: the connection processes cannot read this process.
         if (OperatingSystem.IsWindows()) HostBook.ProcessProtected = Labels.ProtectProcess();
 
@@ -29,9 +36,9 @@ internal static partial class Program
         if (OperatingSystem.IsWindows() && arguments is ["--selftest-ime", _, "--block-legacy-ime"]) ProcessHardening.BlockExtensionPoints();
 
         // The self-tests show made-up hosts, and neither read nor write the person's own.
-        var selfTest = arguments is ["--selftest" or "--selftest-ime" or "--selftest-silent" or "--selftest-low", var folder, ..] ? Directory.CreateDirectory(folder).FullName : null;
-        var forInput = arguments is ["--selftest-ime", ..];
-        var forSilence = arguments is ["--selftest-silent", ..];
+        var selfTest = folder is null ? null : Directory.CreateDirectory(folder).FullName;
+        var forInput = kind == SelfTestKind.Input;
+        var forSilence = kind == SelfTestKind.Silence;
         using var first = selfTest is null ? FirstInstance.Become() : null;
         if (selfTest is null && first is null) return 0;
         // Only this process writes the log. How a connection process ended is noted by the tab that it belongs to.
