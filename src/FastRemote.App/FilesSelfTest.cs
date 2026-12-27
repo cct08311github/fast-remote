@@ -14,7 +14,7 @@ namespace FastRemote.App;
 internal static class FilesSelfTest
 {
     /// <summary>A server in memory that can be slow, lose the connection and send a name that is not UTF-8.</summary>
-    private sealed class PretendFiles : IRemoteFiles
+    internal sealed class PretendFiles : IRemoteFiles
     {
         public sealed record Node(RemoteKind Kind, byte[] Data, DateTime Modified);
 
@@ -105,7 +105,7 @@ internal static class FilesSelfTest
 
     private const int Large = 6 * 1024 * 1024;
 
-    private static PretendFiles Server()
+    internal static PretendFiles Server()
     {
         var server = new PretendFiles();
         foreach (var folder in (string[])["/data", "/data/demo", "/data/demo/conf", "/data/demo/logs", "/data/demo/slow", "/data/demo/many"]) server.Folder(folder);

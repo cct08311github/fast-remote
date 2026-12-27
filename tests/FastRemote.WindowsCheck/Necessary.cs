@@ -117,6 +117,7 @@ internal static class Necessary
         "after a prompt the connection that had the keyboard has it again",
         "all monitors",
         "a window of its own",
+        "two connections side by side",
         "a prompt in a window of its own needs a click",
         "a connection behind takes the focus, another tab in use",
         "a connection behind takes the focus, a password card open",

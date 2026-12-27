@@ -34,6 +34,7 @@ internal sealed partial class RdpTab : Tab
         _limitLook.Stop();
         _view.Made += () => { _view.AllowInput(_mayType); Start(); };
         _view.Sized += Place;
+        _view.Pressed += () => Window.ChoosePlace(this);
         _view.GotKeyboard += () =>
         {
             if (Window.Current != this) return;
@@ -390,6 +391,8 @@ internal sealed partial class RdpTab : Tab
     }
 
     public override void MayHaveKeyboard(bool allowed) => _view.AllowInput(_mayType = allowed);
+
+    public override void HoldSize(bool held) => _view.KeepsSize = held;
 
     public int ProcessId => _process?.Id ?? 0;
 

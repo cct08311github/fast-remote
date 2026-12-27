@@ -98,8 +98,8 @@ internal sealed class TabWindow : Window
 internal sealed partial class MainWindow
 {
     private readonly Dictionary<Tab, TabWindow> _apart = [];
-    // The tab in the main window itself.
-    private Tab? _shown;
+    // The tab in front in the main window itself.
+    private Tab? _shown => _panes.InFront;
     private bool _selecting;
     // What each window was before it was minimised.
     private readonly Dictionary<Window, WindowState> _unminimised = [];
@@ -177,18 +177,20 @@ internal sealed partial class MainWindow
             // No connection has the keyboard while its window is moved.
             KeepToFrame();
             TakeKeyboardBack();
-            _contents.Children.Remove(tab.Content);
+            _contents.Remove(tab.Content);
             tab.Content.IsVisible = true;
             window.Pictures.Children.Add(tab.Content);
             _apart[tab] = window;
-            if (_shown == tab) ShowInMain(_tabs.FirstOrDefault(t => !_apart.ContainsKey(t)));
+            _panes.Remove(tab, _tabs.FirstOrDefault(t => !_apart.ContainsKey(t)));
+            ShowPanes();
         }
         catch (Exception problem) when (problem is not OutOfMemoryException)
         {
             // The tab stays in the main window, with its connection.
             _apart.Remove(tab);
             window.Pictures.Children.Remove(tab.Content);
-            if (!_contents.Children.Contains(tab.Content)) _contents.Children.Add(tab.Content);
+            if (!_contents.Has(tab.Content)) _contents.Add(tab.Content);
+            _panes.Add(tab);
             window.Done();
             _ = Ask.Tell(this, "無法移到獨立視窗", $"分頁留在主視窗。錯誤類型：{problem.GetType().Name}");
         }
@@ -216,8 +218,9 @@ internal sealed partial class MainWindow
         {
             window.Pictures.Children.Remove(tab.Content);
             tab.Content.IsVisible = false;
-            _contents.Children.Add(tab.Content);
+            _contents.Add(tab.Content);
             _apart.Remove(tab);
+            _panes.Add(tab);
             window.Done();
             // The person asked for it here.
             if (WindowState == WindowState.Minimized) WindowState = _unminimised.GetValueOrDefault(this, WindowState.Normal);
@@ -225,13 +228,6 @@ internal sealed partial class MainWindow
         }
         finally { _selecting = false; }
         Select(tab);
-    }
-
-    private void ShowInMain(Tab? tab)
-    {
-        _shown = tab;
-        foreach (var other in _tabs)
-            if (!_apart.ContainsKey(other)) other.Content.IsVisible = other == tab;
     }
 
     private Tab? ItsTab(Window frame) => frame is TabWindow apart ? apart.Tab : _shown;

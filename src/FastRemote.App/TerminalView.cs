@@ -84,7 +84,11 @@ internal sealed class TerminalView : Control
     public Action<string>? Typed { get; set; }
     /// <summary>Asks before text with several lines goes to the server.</summary>
     public Func<string, bool, Task<bool>>? MayPaste { get; set; }
+    /// <summary>Whether this is the terminal that the person types into; null means yes. In a split others can be seen beside it.</summary>
+    public Func<bool>? IsInFront { get; init; }
     public event Action? SizeInTextChanged, Scrolled;
+    /// <summary>For the self-test: what an input method has not finished yet.</summary>
+    public string Composing => _composing;
 
     public TerminalView(Action<string> answer)
     {
@@ -486,6 +490,7 @@ internal sealed class TerminalView : Control
     /// <summary>Programs such as htop want the mouse. With Shift it still selects text.</summary>
     private bool TellMouse(int button, Point point, bool release, KeyModifiers keys)
     {
+        if (IsInFront?.Invoke() == false) return false;
         using (Enter()) if (Text.Mouse == 0 || !Text.MouseLongForm || ScrolledBack > 0 || keys.HasFlag(KeyModifiers.Shift)) return false;
         var column = Math.Clamp((int)((point.X - 6) / _width), 0, Text.Columns - 1);
         Typed?.Invoke($"\e[<{button};{column + 1};{At(point).Row + 1}{(release ? 'm' : 'M')}");
@@ -577,6 +582,8 @@ internal sealed class TerminalView : Control
         bool other, arrows;
         using (Enter()) (other, arrows) = (Text.OtherScreen, Text.ApplicationArrows);
         if (!other) { ScrollTo(ScrolledBack + lines); return; }
+        // The wheel over a terminal that is not in front moves its own history and no more.
+        if (IsInFront?.Invoke() == false) return;
         // Programs such as less have no history here, so the wheel moves their own text.
         Typed?.Invoke(string.Concat(Enumerable.Repeat(Keys.Sequence(lines > 0 ? TerminalKey.Up : TerminalKey.Down, applicationArrows: arrows), Math.Min(Math.Abs(lines), 30))));
     }

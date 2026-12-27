@@ -99,6 +99,8 @@ internal abstract class Tab : ISigningIn
     public abstract void Close();
     /// <summary>False while this tab is not the one that the person types into.</summary>
     public virtual void MayHaveKeyboard(bool allowed) { }
+    /// <summary>While a line of the split is dragged, so that a remote desktop is resized once.</summary>
+    public virtual void HoldSize(bool held) { }
 
     protected void Set(TabState state, string detail = "")
     {

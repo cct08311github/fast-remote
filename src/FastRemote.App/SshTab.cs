@@ -41,7 +41,7 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
     public SshTab(MainWindow window, Host host) : base(window, host)
     {
         // What a person types is not sent while they search, nor after a search that ended without them.
-        _view = new TerminalView(Send) { Typed = text => { if (MayType()) Send(text); }, MayPaste = MayPaste };
+        _view = new TerminalView(Send) { Typed = text => { if (MayType()) Send(text); }, MayPaste = MayPaste, IsInFront = () => window.Current == this };
         // A press in the terminal is the person going back to it. With the search open the looks see to that.
         _view.AddHandler(InputElement.PointerPressedEvent, (_, _) =>
         {
@@ -192,7 +192,8 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
         _view.Send(Paste.Prepare(snippet.Text, bracketed) + (snippet.RunNow ? "\r" : ""));
     }
 
-    private bool MayType() => !OperatingSystem.IsWindows() || !Window.SearchBox.IsVisible && !Keyboard.IsHeld;
+    // Also a paste whose clipboard was read after the person had gone on to another tab.
+    private bool MayType() => Window.Current == this && (!OperatingSystem.IsWindows() || !Window.SearchBox.IsVisible && !Keyboard.IsHeld);
 
     protected override Control Screen => _screen;
     public TerminalView View => _view;

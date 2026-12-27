@@ -300,7 +300,8 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
             }, handledEventsToo: true);
             pane.List.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
             {
-                if (_dragging && _press is { } press && IsOver(Other(press.From), e))
+                // Only in the tab in front: the keys can have gone to another place while the button was held.
+                if (_dragging && Window.Current == this && _press is { } press && IsOver(Other(press.From), e))
                     Request(press.From == _local ? Direction.Upload : Direction.Download, press.Items);
                 EndDrag();
             }, handledEventsToo: true);
@@ -310,13 +311,13 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         DragDrop.SetAllowDrop(_screen, true);
         _screen.AddHandler(DragDrop.DragOverEvent, (_, e) =>
         {
-            e.DragEffects = IsOnRemote(e.Source) && _link is not null && _remote.Folder is not null && e.DataTransfer.Formats.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None;
+            e.DragEffects = Window.Current == this && IsOnRemote(e.Source) && _link is not null && _remote.Folder is not null && e.DataTransfer.Formats.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None;
             e.Handled = true;
         });
         _screen.AddHandler(DragDrop.DropEvent, (_, e) =>
         {
             e.Handled = true;
-            if (IsOnRemote(e.Source) && e.DataTransfer.TryGetFiles() is { } files) Upload([.. files.Select(file => file.TryGetLocalPath()).OfType<string>()]);
+            if (Window.Current == this && IsOnRemote(e.Source) && e.DataTransfer.TryGetFiles() is { } files) Upload([.. files.Select(file => file.TryGetLocalPath()).OfType<string>()]);
         });
 
         bool IsOnRemote(object? source) => source is Visual visual && (visual == _remote || visual.GetVisualAncestors().Contains(_remote));

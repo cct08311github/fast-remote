@@ -749,6 +749,7 @@ internal static class SelfTest
 
                 await TerminalSelfTest.Run(window, tab, other, Require, Save, Settle);
                 var files = await FilesSelfTest.Run(window, tab, folder, Require, Save, Settle);
+                await SplitSelfTest.Run(window, tab, other, folder, Require, Save, Settle);
 
                 window.Find("資料");
                 await Settle(400);
@@ -840,7 +841,7 @@ internal static class SelfTest
         catch (Exception problem)
         {
             problems.Add("stopped");
-            File.WriteAllText(Path.Combine(folder, "selftest.txt"), $"FAILED\n{problem}\n");
+            File.WriteAllText(Path.Combine(folder, "selftest.txt"), $"FAILED\n{string.Join((char)10, problems)}\n{problem}\n");
         }
         foreach (var open in window.Tabs.ToArray()) window.Close(open);
         desktop.Shutdown(problems.Count == 0 ? 0 : 1);

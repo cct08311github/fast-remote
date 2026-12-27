@@ -203,6 +203,7 @@ internal sealed partial class MainWindow
         _top.IsVisible = parts.Tabs;
         _foot.IsVisible = parts.Status;
         _bar.IsVisible = parts.Bar;
+        ShowPanes();
         UpdateHotKeys();
         ShowBar();
     }

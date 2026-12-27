@@ -14,7 +14,10 @@ namespace FastRemote.App;
 internal sealed partial class MainWindow : Window
 {
     private readonly StackPanel _heads = new() { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Bottom };
-    private readonly Panel _contents = new() { Background = Look.Panel };
+    private readonly PanesPanel _contents = new();
+    // Which tab of the main window is in which place of the split.
+    private readonly Panes<Tab> _panes = new();
+    private readonly Button _split;
     private readonly StackPanel _status = new() { Orientation = Orientation.Horizontal, Spacing = 18 };
     private readonly TextBlock _sharing = Look.Text("", Look.Quiet, 12);
     private readonly Border _banner = new() { Background = Look.DangerPaper, Padding = new Thickness(14, 8), IsVisible = false };
@@ -58,16 +61,23 @@ internal sealed partial class MainWindow : Window
         _sidebar = new Sidebar(this);
         _empty = Look.Column(6, Look.Text("選一台主機開始", size: 17, weight: FontWeight.SemiBold), Look.Paragraph("按 Ctrl+K 輸入名稱、位址或群組的一部分，再按 Enter。", Look.Quiet));
         (_empty.HorizontalAlignment, _empty.VerticalAlignment) = (HorizontalAlignment.Center, VerticalAlignment.Center);
-        _contents.Children.Add(_empty);
+        _contents.Add(_empty);
+        _contents.Chosen += ChoosePlace;
+        _contents.Headed += Select;
+        _contents.CloseAsked += CloseFromPlace;
+        _contents.Adjusted += GiveKeyboardBack;
+        _contents.SizeChanged += (_, _) => { if (IsTooSmall()) Dispatcher.UIThread.Post(GoBackToOne, DispatcherPriority.Background); };
 
         var heads = _headsView = new ScrollViewer { Content = _heads, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Height = 40 };
         _enter = Look.Button("全螢幕", ToggleFullScreen, "quiet");
         (_enter.Height, _enter.Focusable, _enter.IsVisible, _enter.VerticalAlignment) = (26, false, false, VerticalAlignment.Center);
         ToolTip.SetTip(_enter, "目前分頁全螢幕（F11）");
-        var top = _top = new DockPanel { Margin = new Thickness(8, 0), Children = { _enterAll, _enter, _tools, heads } };
+        _split = MakeSplitButton();
+        var top = _top = new DockPanel { Margin = new Thickness(8, 0), Children = { _enterAll, _enter, _split, _tools, heads } };
         (_enterAll.Height, _enterAll.Focusable, _enterAll.IsVisible, _enterAll.VerticalAlignment) = (26, false, false, VerticalAlignment.Center);
         DockPanel.SetDock(_enterAll, Dock.Right);
         DockPanel.SetDock(_enter, Dock.Right);
+        DockPanel.SetDock(_split, Dock.Right);
         DockPanel.SetDock(_tools, Dock.Right);
         var foot = _foot = new Border { Background = Look.Panel, BorderBrush = Look.Line, BorderThickness = new Thickness(0, 1, 0, 0), Height = 27, Padding = new Thickness(14, 0), Child = new DockPanel { Children = { _sharing, _status } } };
         DockPanel.SetDock(_sharing, Dock.Right);
@@ -95,6 +105,7 @@ internal sealed partial class MainWindow : Window
             _cleaning.IsEnabled = Book.MayCleanAgain;
             ShowBanner();
             ShowStatus();
+            ShowPanes();
             // An attempt with a saved password does not outlive the details that it was started with.
             foreach (var tab in _tabs.ToArray()) tab.ListChanged();
         };
@@ -210,13 +221,16 @@ internal sealed partial class MainWindow : Window
     public void Add(Tab tab)
     {
         _tabs.Add(tab);
-        _contents.Children.Add(tab.Content);
+        _contents.Add(tab.Content);
         tab.Changed += ShowTabs;
+        _panes.Add(tab);
         Select(tab);
     }
 
     public void Select(Tab tab)
     {
+        // A menu can outlive its tab.
+        if (!_tabs.Contains(tab)) return;
         var clock = Stopwatch.StartNew();
         var isSwitch = Current is not null && Current != tab && tab.State == TabState.Connected;
         var isActive = Frames.Any(f => f.IsActive) || _search.IsVisible;
@@ -236,7 +250,11 @@ internal sealed partial class MainWindow : Window
                 Keyboard.Release();
                 if (tab is RdpTab chosen) Keyboard.PersonChose(chosen.ProcessId);
             }
-            if (!_apart.ContainsKey(tab)) ShowInMain(tab);
+            if (!_apart.ContainsKey(tab))
+            {
+                _panes.Select(tab);
+                ShowPanes();
+            }
             ShowTabs();
             // Its window comes up, but never over another program.
             if (isActive && !Front.IsActive)
@@ -287,6 +305,8 @@ internal sealed partial class MainWindow : Window
         tab.Close();
         SignIns.Over(tab, tab.NothingSent);
         _tabs.RemoveAt(at);
+        // The next one in the main window. The tab of another window keeps its own.
+        if (!_apart.ContainsKey(tab)) _panes.Remove(tab, _tabs.Skip(at).Concat(_tabs.Take(at).Reverse()).FirstOrDefault(t => !_apart.ContainsKey(t)));
         var wasCurrent = Current == tab;
         if (wasCurrent) Current = null;
         if (_apart.Remove(tab, out var window))
@@ -296,9 +316,8 @@ internal sealed partial class MainWindow : Window
             window.Pictures.Children.Remove(tab.Content);
             window.Done();
         }
-        else _contents.Children.Remove(tab.Content);
-        // The next one in the main window. The tab of another window keeps its own.
-        if (_shown == tab) ShowInMain(_tabs.Skip(at).Concat(_tabs.Take(at).Reverse()).FirstOrDefault(t => !_apart.ContainsKey(t)));
+        else _contents.Remove(tab.Content);
+        ShowPanes();
         if (wasCurrent)
         {
             TakeKeyboardBack();
@@ -310,6 +329,9 @@ internal sealed partial class MainWindow : Window
 
     private void ShowTabs()
     {
+        ShowPanes();
+        _split.IsVisible = _shown is not null;
+        _split.IsEnabled = _panes.MaySplit;
         _empty.IsVisible = _shown is null;
         _enter.IsVisible = _shown is not null;
         ShowAllButton();
@@ -377,7 +399,18 @@ internal sealed partial class MainWindow : Window
         };
         var apart = new MenuItem { Header = IsApart(tab) ? "收回主視窗" : "移到獨立視窗" };
         apart.Click += (_, _) => { if (IsApart(tab)) Return(tab); else Detach(tab); };
-                var menu = new MenuFlyout { Items = { full, apart } };
+        var menu = new MenuFlyout { Items = { full, apart } };
+        if (!IsApart(tab))
+        {
+            foreach (var (header, side) in new[] { ("放到右邊", PaneSide.Right), ("放到下面", PaneSide.Below) })
+            {
+                var put = new MenuItem { Header = header };
+                // After the menu has gone, which gives the keyboard back to where it was.
+                put.Click += (_, _) => Dispatcher.UIThread.Post(() => PutBeside(tab, side), DispatcherPriority.Background);
+                menu.Opening += (_, _) => put.IsEnabled = _panes.MaySplit && Fits(_panes.LayoutFor(side));
+                menu.Items.Add(put);
+            }
+        }
         if (AllMonitorsItem(tab) is { } all) menu.Items.Insert(1, all);
         head.ContextFlyout = menu;
         if (tab is SshTab terminal)
@@ -488,6 +521,14 @@ internal sealed partial class MainWindow : Window
             return;
         }
         if (!control || e.KeyModifiers.HasFlag(KeyModifiers.Alt)) return;
+        // Only in a split; else these keys are the terminal's, as before.
+        if (shift && e.Key is Key.Left or Key.Right or Key.Up or Key.Down && IsAmongPlaces(sender))
+        {
+            e.Handled = true;
+            var step = e.Key switch { Key.Left => PaneStep.Left, Key.Right => PaneStep.Right, Key.Up => PaneStep.Up, _ => PaneStep.Down };
+            if (_panes.Beside(step) is { } beside) Select(beside);
+            return;
+        }
         e.Handled = true;
         switch (e.Key)
         {
