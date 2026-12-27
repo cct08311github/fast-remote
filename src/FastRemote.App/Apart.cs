@@ -92,6 +92,8 @@ internal sealed partial class MainWindow
     // The tab in the main window itself.
     private Tab? _shown;
     private bool _selecting;
+    // What each window was before it was minimised.
+    private readonly Dictionary<Window, WindowState> _unminimised = [];
 
     /// <summary>A window of the program asks something, or a card for a password is in the tab in front.</summary>
     public bool IsAsking => HasOtherWindow || OperatingSystem.IsWindows() && Current is RdpTab { Asking: not null };
@@ -224,6 +226,13 @@ internal sealed partial class MainWindow
         }, RoutingStrategies.Tunnel);
         frame.Activated += (_, _) => Activation(frame);
         WireKeys(frame);
+        frame.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != Window.WindowStateProperty) return;
+            if (frame.WindowState != WindowState.Minimized) _unminimised[frame] = frame.WindowState;
+            // A search over a window that is gone from the screen is seen by nobody and must not stay open.
+            else if (_search.IsVisible && _search.Owner == frame) _search.Hide();
+        };
     }
 
     private void Activation(Window frame)

@@ -210,13 +210,17 @@ internal sealed partial class MainWindow : Window
             if (!_apart.ContainsKey(tab)) ShowInMain(tab);
             ShowTabs();
             // Its window comes up, but never over another program.
-            if (isActive && !Front.IsActive) Front.Activate();
+            if (isActive && !Front.IsActive)
+            {
+                if (Front.WindowState == WindowState.Minimized) Front.WindowState = _unminimised.GetValueOrDefault(Front, WindowState.Normal);
+                Front.Activate();
+            }
         }
         finally { _selecting = wasSelecting; }
         // Away from the last connection in any case, so that nothing typed now still goes there.
         TakeKeyboardBack();
         AllowKeyboard();
-        if (tab.State == TabState.Connected)
+        if (tab.State == TabState.Connected && Front.WindowState != WindowState.Minimized)
         {
             if (OperatingSystem.IsWindows()) Keyboard.Note("TakeKeyboard, called for a chosen tab");
             tab.TakeKeyboard();
