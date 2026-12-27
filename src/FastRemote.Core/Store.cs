@@ -95,6 +95,9 @@ public sealed partial class Store(string folder, IProtection protection)
     private string? _readOnly;
     // Set when the last load found no list of format 2 and no mark: what another window has made since is not this one's.
     private bool _wasOld;
+    // With that: what hosts.json of version 0.1 held. The old program can still be running, and what it saves until the first
+    // save here would not be in the new list.
+    private string? _oldSeen;
 
     /// <summary>Whether the last <see cref="Load"/> had to use a backup, which can be one change older.</summary>
     public bool UsedBackup { get; private set; }
@@ -114,6 +117,7 @@ public sealed partial class Store(string folder, IProtection protection)
         var isUpgraded = isNew || File.Exists(MarkPath);
         _wasOld = !isUpgraded;
         var first = isUpgraded ? main : BytesOf(OldPath);
+        if (_wasOld) _oldSeen = Print(first);
         // Whoever has the lock puts a new file in its place in one step, so one that this program signed is whole. Anything
         // else needs the lock: the file may be about to be written for the first time.
         if (isBusy) return first is not null && Read(first) is (var own, Trust.Intact) ? (own.WithoutStaleApprovals(), Trust.Intact) : throw new IOException(BusyAtStart);
@@ -240,6 +244,8 @@ public sealed partial class Store(string folder, IProtection protection)
         Directory.CreateDirectory(folder);
         using var alone = Lock();
         RefuseNewer();
+        // Before anything is written or removed.
+        RefuseOldChanged();
         var clean = RemoveFresh();
         // Looked at first: when a file is there and cannot be read now, this fails and nothing has changed.
         var before = BytesOf(FilePath);
@@ -275,6 +281,7 @@ public sealed partial class Store(string folder, IProtection protection)
         Replace(FilePath, bytes, () =>
         {
             if (Print(BytesOf(FilePath)) != seen) throw new IOException(WrittenElsewhere);
+            RefuseOldChanged();
         });
         (_last, _wasOld) = (Print(bytes), false);
 
@@ -287,6 +294,15 @@ public sealed partial class Store(string folder, IProtection protection)
         if (forget) all &= Forget(broken, held);
         // What cannot be read now may have a removed password, so it is not clean yet.
         return all && clean && broken.All(b => b.Bytes is not null || !File.Exists(b.Path));
+    }
+
+    /// <summary>
+    /// Before the first save of an upgrade: throws when the old program has written its list since it was read. Every save of
+    /// it writes hosts.json, so the backup says nothing more. A file that cannot be read now throws as well.
+    /// </summary>
+    private void RefuseOldChanged()
+    {
+        if (_wasOld && Print(BytesOf(OldPath)) != _oldSeen) throw new IOException(WrittenElsewhere);
     }
 
     /// <summary>
