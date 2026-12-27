@@ -73,7 +73,58 @@ internal static partial class FrameLiveTest
         Require(remote.ProcessId == process && remote.State == TabState.Connected && window.Front == window, "coming back ended the connection");
         Require(window.IsFrame(GetAncestor(remote.Holder, 2)), "the picture is not back inside the main window");
         window.Close(remote);
-        window.Book.Change(i => i with { Hosts = [.. i.Hosts.Where(h => h.Id != host.Id)], Accounts = [.. i.Accounts.Where(a => a.Id != id)] });
+
+        // A connection in a window of its own, behind, that takes the focus and so brings its window up. With another tab in
+        // use, with a card for a password open, and with a question of this program open: it never gets the keyboard.
+        var other = host with { Id = Guid.NewGuid(), Name = "另一個分頁", Protocol = Protocol.Vnc, Account = null };
+        var asking = host with { Id = Guid.NewGuid(), Name = "等密碼" };
+        window.Book.Change(i => i with { Hosts = [.. i.Hosts, other, asking] });
+        foreach (var scene in new[] { "another tab in use", "a password card open", "a question of the program open" })
+        {
+            window.Open(host);
+            remote = (RdpTab)window.Current!;
+            if (!await Until(90, () => remote.State == TabState.Connected))
+            {
+                problems.Add($"frames: no connection for {scene} ({remote.Detail}).");
+                break;
+            }
+            await Task.Delay(4000);
+            var its = remote.ProcessId;
+            window.Detach(remote);
+            await Task.Delay(1500);
+            window.Open(other);
+            Task? question = null;
+            if (scene == "a password card open")
+            {
+                await window.OpenAs(asking);
+                Require(await Until(30, () => window.Current is RdpTab { Asking: not null }), "no card for a password came");
+            }
+            else if (scene == "a question of the program open")
+            {
+                question = window.ShowAccounts();
+                Require(await Until(10, () => window.HasOtherWindow), "no question came");
+            }
+            var front = window.Current;
+            await Task.Delay(1500);
+            remote.Send(new FastRemote.Rdp.SessionCommand("cling"));
+            // Time for it to be taken back, and for one that goes on to be ended. One that is left with the keyboard as
+            // if it had a right to it is not ended, and is seen below.
+            await Until(8, () => remote.State != TabState.Connected);
+            var time = Stopwatch.StartNew();
+            var had = 0;
+            while (time.ElapsedMilliseconds < 4000)
+            {
+                if (Keyboard.Owner() == its) had++;
+                await Task.Delay(50);
+            }
+            Require(had == 0, $"with {scene}, a connection that took the focus in its own window had the keyboard at {had} looks");
+            if (scene != "another tab in use") Require(window.Current == front, $"with {scene}, the tab in front changed");
+            foreach (var open in window.OwnedWindows.OfType<AccountsWindow>().ToArray()) open.Close();
+            if (question is not null) await question;
+            foreach (var open in window.Tabs.ToArray()) window.Close(open);
+            await Task.Delay(1000);
+        }
+        window.Book.Change(i => i with { Hosts = [.. i.Hosts.Where(h => h.Id != host.Id && h.Id != other.Id && h.Id != asking.Id)], Accounts = [.. i.Accounts.Where(a => a.Id != id)] });
         Console.WriteLine("fact frames: full screen and a window of its own checked");
 
         void Require(bool good, string otherwise)
