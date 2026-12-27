@@ -77,7 +77,7 @@ public sealed class KeyboardRule
     public bool MayTakeOnActivation(long now) => !IsHeld && (_wasWithAConnection || !_isPromptOpen && !(now - _promptWentAt < AfterPrompt));
 
     /// <summary>Whether the window of a connection may be open to input. Not from the click on a prompt until its answer.</summary>
-    public bool MayOpen(bool isSearchOpen, bool isAnswering) => !IsHeld && !isSearchOpen && !isAnswering;
+    public bool MayOpen(bool isSearchOpen, bool isAnswering, bool isAsking = false) => !IsHeld && !isSearchOpen && !isAnswering && !isAsking;
 
     /// <summary>The search has been opened: what was seen in front before counts no more.</summary>
     public void SearchOpened() => _other = 0;

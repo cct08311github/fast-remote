@@ -5,6 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using FastRemote.Core;
 
 namespace FastRemote.App;
@@ -150,7 +151,7 @@ internal sealed partial class MainWindow
     /// <summary>Puts a tab back into the main window.</summary>
     public void Return(Tab tab)
     {
-        if (!_apart.TryGetValue(tab, out var window)) return;
+        if (!_apart.TryGetValue(tab, out var window) || IsKeptByQuestion(tab)) return;
         KeepToFrame();
         TakeKeyboardBack();
         // It can belong to the window that goes.
@@ -187,6 +188,8 @@ internal sealed partial class MainWindow
         {
             // The window is in front and takes no keys until the question is answered.
             Focus(frame);
+            // Also the focus of Windows, which a place inside the window can have.
+            if (OperatingSystem.IsWindows()) Keyboard.Here(frame);
             return activation;
         }
         Current = its;
@@ -196,6 +199,24 @@ internal sealed partial class MainWindow
         AllowKeyboard();
         ShowTabs();
         return activation;
+    }
+
+    private Window? Question(Window frame) => frame.OwnedWindows.FirstOrDefault(w => w != _search && w.IsVisible);
+
+    private void ShowQuestion()
+    {
+        var question = Frames.Select(Question).FirstOrDefault(w => w is not null);
+        var frame = question?.Owner as Window ?? Front;
+        if (frame.WindowState == WindowState.Minimized) frame.WindowState = _unminimised.GetValueOrDefault(frame, WindowState.Normal);
+        (question ?? frame).Activate();
+    }
+
+    /// <summary>A window of one tab that asks something stays until that is answered: the question would go with it.</summary>
+    private bool IsKeptByQuestion(Tab tab)
+    {
+        if (!_apart.TryGetValue(tab, out var window) || Question(window) is null) return false;
+        ShowQuestion();
+        return true;
     }
 
     // What is typed goes to that window itself, not to a terminal in it.
@@ -217,12 +238,15 @@ internal sealed partial class MainWindow
             if (OperatingSystem.IsWindows()) Keyboard.Note("a window with tabs was deactivated");
         };
         // A click on the frame takes the keyboard away from the remote screen, which is a window of another process.
-        frame.AddHandler(PointerPressedEvent, (_, _) =>
+        frame.AddHandler(PointerPressedEvent, (_, e) =>
         {
             _frameClicked = true;
             _justOpened = null;
-            Came(frame);
+            var activation = Came(frame);
             TakeKeyboardBack();
+            // A press that is refused shows what is asked. Not one on a button, which has its own to do.
+            if (activation == FrameActivation.Refused && (e.Source as Visual)?.FindAncestorOfType<Button>(true) is null)
+                Dispatcher.UIThread.Post(ShowQuestion);
         }, RoutingStrategies.Tunnel);
         frame.Activated += (_, _) => Activation(frame);
         WireKeys(frame);
@@ -255,6 +279,8 @@ internal sealed partial class MainWindow
         if (activation != FrameActivation.AsBefore) return;
         Dispatcher.UIThread.Post(() =>
         {
+            // A question that has just gone closed the pictures to input.
+            AllowKeyboard();
             if (_frameClicked || !FrontIsActive || Front != frame || _search.IsVisible || Current is not { State: TabState.Connected } tab) return;
             if (OperatingSystem.IsWindows())
             {

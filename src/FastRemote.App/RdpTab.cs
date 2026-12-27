@@ -124,6 +124,8 @@ internal sealed partial class RdpTab : Tab
         Dispatcher.UIThread.Post(() => { if (_asking == asking && Window.MayAskForKeyboard(this)) asking.Focus(); }, DispatcherPriority.Background);
         var typed = await asking.Answer;
         if (_asking == asking) _asking = null;
+        // The card closed the picture to input.
+        Window.AllowKeyboard();
         return typed;
     }
 

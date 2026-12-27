@@ -34,6 +34,8 @@ public sealed class FrameRuleTests
         var rule = new KeyboardRule();
         Assert.False(rule.MayGive(false, false, isAsking: true));
         Assert.True(rule.MayGive(false, false, isAsking: false));
+        Assert.False(rule.MayOpen(false, false, isAsking: true));
+        Assert.True(rule.MayOpen(false, false, isAsking: false));
     }
 
     [Theory]

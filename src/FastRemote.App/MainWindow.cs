@@ -231,7 +231,7 @@ internal sealed partial class MainWindow : Window
     public void Close(Tab tab)
     {
         var at = _tabs.IndexOf(tab);
-        if (at < 0) return;
+        if (at < 0 || IsKeptByQuestion(tab)) return;
         tab.Changed -= ShowTabs;
         tab.Close();
         SignIns.Over(tab, tab.NothingSent);

@@ -107,7 +107,7 @@ internal static unsafe partial class Keyboard
     {
         HasPrompt();
         var isAnswering = _prompt != 0 && Clicks.Answering == _prompt && IsWindowVisible(_prompt) != 0 && ProcessOf(_prompt) == _promptOwner;
-        return Rule.MayOpen(SearchHandle() != 0, isAnswering);
+        return Rule.MayOpen(SearchHandle() != 0, isAnswering, IsAsking);
     }
 
     /// <summary>The window of the search while it is open, else 0.</summary>
