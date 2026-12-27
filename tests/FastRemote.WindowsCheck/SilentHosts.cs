@@ -151,26 +151,31 @@ internal static class SilentHosts
                     else if (pressed[i] != 0 && now - pressed[i] > (held == i && closed[i] == 0 ? ConnectLimit.Milliseconds + 5000 : 1000) && now >= notBefore[i] && closed[i] < 3)
                     {
                         if (asksPassword[i]) (dialog, button) = (0, 0);
+                        // The program counts no press on a prompt that has just come up from under another window, and takes
+                        // the keyboard from it. A person has to see it first too.
+                        const int seen = PromptClicks.Stands + 300;
                         if (button != 0 && !MainWindow.IsAt(button, x, y))
                         {
                             // Dialogs of two processes can lie exactly on top of each other.
                             fact($"silent host {i}: the button \"OK\" is under another window, so its dialog is put on top");
                             MainWindow.Raise(dialog);
-                            Thread.Sleep(200);
-                            if (!MainWindow.IsAt(button, x, y))
+                            // Waited for here: in a turn of another host its dialog could be put on top of this one, and the
+                            // two would take turns without an end.
+                            var (since, isReached) = (clock.ElapsedMilliseconds, true);
+                            while (isReached && clock.ElapsedMilliseconds - since < seen)
+                            {
+                                Thread.Sleep(50);
+                                isReached = MainWindow.IsAt(button, x, y);
+                            }
+                            if (!isReached)
                             {
                                 fact($"silent host {i}: the button \"OK\" is covered, so it is not clicked in this round");
                                 notBefore[i] = clock.ElapsedMilliseconds + 1000;
                                 continue;
                             }
                         }
-                        // The program counts no press on a prompt that has just come up from under another window, however it
-                        // came up, and takes the keyboard from it. A person has to see it first too.
-                        if (button != 0 && (reached[i].Button != button || clock.ElapsedMilliseconds - reached[i].Since < PromptClicks.Stands + 300))
-                        {
-                            if (reached[i].Button != button) reached[i] = (button, clock.ElapsedMilliseconds);
-                            continue;
-                        }
+                        // One that came up by itself, as when the dialog above it closed, is waited for over the looks.
+                        else if (button != 0 && (reached[i].Button != button || clock.ElapsedMilliseconds - reached[i].Since < seen)) continue;
                         if (!prompts[i]) wrong.Add($"host {i}: the program did not see the dialog as a prompt");
                         if (held == i && closed[i] == 0) fact($"silent host {i}: after {now - shownAt[i]} ms with the dialog the connection {(ends[i] is null ? "was still waiting" : "had ended")}");
                         foreach (var window in shown)
