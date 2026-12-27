@@ -117,7 +117,7 @@
 
 ### 減少檢查費用（#19，已完成，還沒實際跑過）
 
-四個私人儲存庫共用每月 10 美元的上限。規則在 [AGENTS.md](../../AGENTS.md)。`windows.yml` 與 `low-sign-in.yml` 已改，用 `actionlint` 查過，但還沒在 GitHub 上執行過，第一次使用時要留意。
+規則在 [AGENTS.md](../../AGENTS.md)。`windows.yml` 與 `low-sign-in.yml` 已改，用 `actionlint` 查過，但還沒在 GitHub 上執行過，第一次使用時要留意。
 
 ### 下一步：1.0 其他功能之前的兩項實驗
 
