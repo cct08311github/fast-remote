@@ -52,12 +52,29 @@ jobs:
         timeout-minutes: 12
         run: |
           # The measurements run as a normal user, who has to be able to read both.
-          icacls artifacts/FastRemote artifacts/container /grant '*S-1-5-32-545:(OI)(CI)RX' /Q
-          if ($LASTEXITCODE) { throw "icacls: $LASTEXITCODE" }
+          # One path for each call: icacls reads a second one as a parameter.
+          icacls artifacts\FastRemote /grant '*S-1-5-32-545:(OI)(CI)RX' /Q
+          if ($LASTEXITCODE) { throw "icacls artifacts\FastRemote: $LASTEXITCODE" }
+          icacls artifacts\container /grant '*S-1-5-32-545:(OI)(CI)RX' /Q
+          if ($LASTEXITCODE) { throw "icacls artifacts\container: $LASTEXITCODE" }
           artifacts/container/ContainerTry.exe artifacts/FastRemote artifacts/results/container
           $code = $LASTEXITCODE
           if (Test-Path artifacts/results/container/summary.md) { Get-Content artifacts/results/container/summary.md >> $env:GITHUB_STEP_SUMMARY }
           exit $code
+
+      # Whatever stopped the run before its first result, a failed publish as well: the summary must not be empty.
+      - name: "3: say when nothing was measured"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $summary = 'artifacts/results/container/summary.md'
+          if ((Test-Path $summary) -and (Select-String -Path $summary -Pattern '^(NOT )?MEASURED:' -Quiet)) { exit 0 }
+          $line = 'NOT MEASURED: the run stopped before the first result; see the log of the steps.'
+          New-Item artifacts/results/container -ItemType Directory -Force | Out-Null
+          Add-Content $summary $line
+          Add-Content $env:GITHUB_STEP_SUMMARY $line
+          exit 1
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
