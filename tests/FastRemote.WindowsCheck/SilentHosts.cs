@@ -33,7 +33,8 @@ internal static class SilentHosts
         // So that the Chinese texts are readable in the log.
         Console.OutputEncoding = Encoding.UTF8;
         var folder = Directory.CreateDirectory($"{results}/silent").FullName;
-        using var app = Process.Start(new ProcessStartInfo(program, signsIn ? ["--selftest-silent", folder, "--signs-in"] : ["--selftest-silent", folder])
+        using var loopback = Loopback.Allow();
+        using var app = Process.Start(new ProcessStartInfo(program, signsIn ? ["--selftest-silent", folder, "--signs-in", Loopback.Argument] : ["--selftest-silent", folder, Loopback.Argument])
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8,
         })!;

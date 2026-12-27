@@ -64,7 +64,8 @@ internal static unsafe partial class Probe
         var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), $"FastRemoteCheck-{Guid.NewGuid():N}");
         Directory.CreateDirectory(folder);
         // The real main program. Nothing but itself puts a label on it, which is read while it is still suspended.
-        using var main = new MainProgram(program, "--selftest-silent", Path.Combine(results, "probed"));
+        using var loopback = Loopback.Allow();
+        using var main = new MainProgram(program, "--selftest-silent", Path.Combine(results, "probed"), Loopback.Argument);
         try
         {
             var before = main.Label();

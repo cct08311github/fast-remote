@@ -74,7 +74,8 @@ internal static unsafe partial class LowSignIn
         (int Width, int Height) screenBefore = default;
         Process? watched = null;
         var folder = Directory.CreateDirectory($"{results}/app").FullName;
-        using var app = new MainProgram(program, "--selftest-low", folder);
+        using var loopback = Loopback.Allow();
+        using var app = new MainProgram(program, "--selftest-low", folder, Loopback.Argument);
         appId = app.Id;
         using var process = Process.GetProcessById(app.Id);
         _ = process.SafeHandle;

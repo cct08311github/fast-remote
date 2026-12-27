@@ -75,10 +75,11 @@ internal static unsafe partial class LowSignIn
             WorkingDirectory = Path.GetDirectoryName(program)!, RedirectStandardInput = true, RedirectStandardOutput = true,
             StandardOutputEncoding = Encoding.UTF8,
         };
-        foreach (var argument in new[] { "--selftest-low", Path.GetFullPath(folder), "--standard-user" }) start.ArgumentList.Add(argument);
+        foreach (var argument in new[] { "--selftest-low", Path.GetFullPath(folder), "--standard-user", Loopback.Argument }) start.ArgumentList.Add(argument);
 
         // Windows does not let another user onto this desktop by itself. Only this user, and taken back below.
         using var desktop = DesktopAccess.Give(user);
+        using var loopback = Loopback.Allow();
         using var app = Process.Start(start)!;
         using var tooLong = new Timer(_ => { try { app.Kill(); } catch (Exception) { } }, null, 150_000, Timeout.Infinite);
         nint connection = 0;

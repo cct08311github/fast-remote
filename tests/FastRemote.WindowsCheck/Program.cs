@@ -352,7 +352,8 @@ foreach (var (part, argument) in SelfTestArguments.Parts)
 void WholeProgram(string part, string at)
 {
     var folder = Directory.CreateDirectory($"{results}/{at}").FullName;
-    using var app = Process.Start(new ProcessStartInfo(program, ["--selftest", folder, "--part", part]) { RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = System.Text.Encoding.UTF8 })!;
+    using var loopback = Loopback.Allow();
+    using var app = Process.Start(new ProcessStartInfo(program, ["--selftest", folder, "--part", part, Loopback.Argument]) { RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = System.Text.Encoding.UTF8 })!;
     using var done = new CancellationTokenSource();
     var far = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
     var watching = Task.Run(() => { while (!done.IsCancellationRequested) { foreach (var address in Network.FarAddresses()) far[address] = true; Thread.Sleep(300); } });
