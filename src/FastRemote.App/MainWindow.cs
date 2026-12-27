@@ -1,0 +1,495 @@
+using System.Diagnostics;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using FastRemote.Core;
+
+namespace FastRemote.App;
+
+internal sealed class MainWindow : Window
+{
+    private readonly StackPanel _heads = new() { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Bottom };
+    private readonly Panel _contents = new() { Background = Look.Panel };
+    private readonly StackPanel _status = new() { Orientation = Orientation.Horizontal, Spacing = 18 };
+    private readonly TextBlock _sharing = Look.Text("", Look.Quiet, 12);
+    private readonly Border _banner = new() { Background = Look.DangerPaper, Padding = new Thickness(14, 8), IsVisible = false };
+    private readonly Control _empty;
+    private readonly Sidebar _sidebar;
+    private readonly SearchWindow _search;
+    private readonly List<Tab> _tabs = [];
+    private bool _closing, _frameClicked, _picking;
+    // Runs only while a removed password may still be in an old file.
+    private readonly DispatcherTimer _cleaning = new() { Interval = TimeSpan.FromSeconds(30) };
+    // The tab that the person has just opened and done nothing since.
+    private Tab? _justOpened;
+
+    public MainWindow(HostBook book)
+    {
+        Book = book;
+        (Title, Width, Height, MinWidth, MinHeight, WindowStartupLocation) = ("FastRemote", 1280, 800, 760, 480, WindowStartupLocation.CenterScreen);
+        Background = Look.Frame;
+        using (var icon = Avalonia.Platform.AssetLoader.Open(new Uri("avares://FastRemote/Assets/fastremote.ico"))) Icon = new WindowIcon(icon);
+        _search = new SearchWindow(this);
+        // However the search goes away. The keyboard is given on later, when this window says that it is active.
+        _search.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != IsVisibleProperty) return;
+            if (OperatingSystem.IsWindows()) Keyboard.Note($"the search is {(_search.IsVisible ? "shown" : "hidden")}");
+            if (_search.IsVisible) return;
+            if (OperatingSystem.IsWindows())
+            {
+                Keyboard.SearchClosed();
+                if (Keyboard.IsHeld) KeepToFrame();
+            }
+            AllowKeyboard();
+        };
+        _sidebar = new Sidebar(this);
+        _empty = Look.Column(6, Look.Text("選一台主機開始", size: 17, weight: FontWeight.SemiBold), Look.Paragraph("按 Ctrl+K 輸入名稱、位址或群組的一部分，再按 Enter。", Look.Quiet));
+        (_empty.HorizontalAlignment, _empty.VerticalAlignment) = (HorizontalAlignment.Center, VerticalAlignment.Center);
+        _contents.Children.Add(_empty);
+
+        var top = new ScrollViewer { Content = _heads, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Height = 40, Margin = new Thickness(8, 0) };
+        var foot = new Border { Background = Look.Panel, BorderBrush = Look.Line, BorderThickness = new Thickness(0, 1, 0, 0), Height = 27, Padding = new Thickness(14, 0), Child = new DockPanel { Children = { _sharing, _status } } };
+        DockPanel.SetDock(_sharing, Dock.Right);
+        var middle = new DockPanel { Children = { _banner, _contents } };
+        DockPanel.SetDock(_banner, Dock.Top);
+        Place(top, 0, 1);
+        Place(_sidebar, 0, 0, rows: 2);
+        Place(middle, 1, 1);
+        Place(foot, 2, 0, columns: 2);
+        Content = new Grid { ColumnDefinitions = [new ColumnDefinition(252, GridUnitType.Pixel), new ColumnDefinition(1, GridUnitType.Star)], RowDefinitions = [new RowDefinition(GridLength.Auto), new RowDefinition(1, GridUnitType.Star), new RowDefinition(GridLength.Auto)], Children = { top, _sidebar, middle, foot } };
+
+        _cleaning.Tick += (_, _) => Book.Clean();
+        book.Cleaned += () =>
+        {
+            ShowBanner();
+            _cleaning.IsEnabled = Book.MayCleanAgain;
+        };
+        // A stop can have come between the file and its backup. A moment after the window is there, so as not to hold it up.
+        Opened += (_, _) => DispatcherTimer.RunOnce(Book.Clean, TimeSpan.FromSeconds(1), DispatcherPriority.Background);
+        Closed += (_, _) => _cleaning.Stop();
+        book.Changed += () =>
+        {
+            _cleaning.IsEnabled = Book.MayCleanAgain;
+            ShowBanner();
+            ShowStatus();
+            // An attempt with a saved password does not outlive the details that it was started with.
+            foreach (var tab in _tabs.ToArray()) tab.ListChanged();
+        };
+        ShowBanner();
+        ShowStatus();
+        AddHandler(KeyDownEvent, Keys, RoutingStrategies.Tunnel);
+        AddHandler(KeyDownEvent, (_, _) => _justOpened = null, RoutingStrategies.Tunnel, handledEventsToo: true);
+        Deactivated += (_, _) => _justOpened = null;
+        // A click on the frame takes the keyboard away from the remote screen, which is a window of another process.
+        AddHandler(PointerPressedEvent, (_, _) =>
+        {
+            _frameClicked = true;
+            _justOpened = null;
+            TakeKeyboardBack();
+        }, RoutingStrategies.Tunnel);
+        Activated += (_, _) =>
+        {
+            _frameClicked = false;
+            if (OperatingSystem.IsWindows())
+            {
+                Keyboard.Note("the main window was activated");
+                // At once, not later: a terminal in this window has the keys as soon as the window is active.
+                if (_search.IsOpen)
+                {
+                    KeepToFrame();
+                    // Not for a click in this window, which closes the search or is a press on the picture: the looks see
+                    // to it, and give the search the keyboard back if it was neither.
+                    if (!Keyboard.IsPointerOnMain()) _search.Activate();
+                }
+                else if (Keyboard.IsHeld) KeepToFrame();
+            }
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_frameClicked || !IsActive || _search.IsVisible || Current is not { State: TabState.Connected } tab) return;
+                if (OperatingSystem.IsWindows())
+                {
+                    if (!Keyboard.MayTakeOnActivation())
+                    {
+                        if (Keyboard.IsHeld) KeepToFrame();
+                        return;
+                    }
+                    Keyboard.Note("TakeKeyboard, called for the activation of the main window");
+                }
+                tab.TakeKeyboard();
+            }, DispatcherPriority.Background);
+        };
+        Deactivated += (_, _) => { if (OperatingSystem.IsWindows()) Keyboard.Note("the main window was deactivated"); };
+        Opened += (_, _) => Dispatcher.UIThread.Post(() => Trial.SearchableAfter ??= Trial.SinceStart, DispatcherPriority.Background);
+
+        static void Place(Control control, int row, int column, int rows = 1, int columns = 1)
+        {
+            Grid.SetRow(control, row);
+            Grid.SetColumn(control, column);
+            Grid.SetRowSpan(control, rows);
+            Grid.SetColumnSpan(control, columns);
+        }
+    }
+
+    public HostBook Book { get; }
+    public Tab? Current { get; private set; }
+    public IReadOnlyList<Tab> Tabs => _tabs;
+    public SearchWindow SearchBox => _search;
+    public FirstSignIns SignIns { get; } = new();
+    public event Action? TabsChanged;
+
+    public Tab? TabOf(Host host) => _tabs.FirstOrDefault(t => t.Host.Id == host.Id);
+
+    /// <summary>Goes to the open connection of this host, or opens one.</summary>
+    /// <param name="host">The host to go to.</param>
+    /// <param name="byPerson">False when the program opens it again by itself.</param>
+    public void Open(Host host, bool byPerson = true)
+    {
+        if (TabOf(host) is { } open) { Select(open); return; }
+        var tab = Make(host);
+        Add(tab);
+        // Opening a host is a deliberate act: what it asks right away may have the keyboard.
+        if (byPerson) _justOpened = tab;
+        tab.Connect();
+        if (byPerson) Dispatcher.UIThread.Post(() => Remember(host.Id), DispatcherPriority.Background);
+    }
+
+    /// <summary>
+    /// A tab that signs in with what the person types, for this tab only. A connection that is open is not ended for it.
+    /// </summary>
+    public async Task OpenAs(Host host)
+    {
+        if (TabOf(host) is { } open)
+        {
+            if (open.State != TabState.Ended) { Select(open); await Ask.Tell(this, "這台主機已經有開著的分頁", "請先關閉那個分頁，再用其他帳號連線。"); return; }
+            Close(open);
+        }
+        var tab = Make(host);
+        tab.Another = true;
+        Add(tab);
+        _justOpened = tab;
+        tab.Connect();
+        Dispatcher.UIThread.Post(() => Remember(host.Id), DispatcherPriority.Background);
+    }
+
+    /// <summary>For 「最近使用」. It is no more than a convenience: a list that cannot be written says so elsewhere.</summary>
+    private void Remember(Guid host)
+    {
+        try { Book.Change(i => i.Visited(host, DateTimeOffset.UtcNow)); }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
+    }
+
+    /// <summary>
+    /// Whether a question inside a tab may take the keyboard: only that of the tab in front, when the person has just opened
+    /// it and has pressed nothing since, here or elsewhere.
+    /// </summary>
+    public bool MayAskForKeyboard(Tab tab) => _justOpened == tab && Current == tab && IsActive && !_search.IsVisible;
+
+    /// <summary>Whether a window of this program other than the search is open, like a question or the choice of a file.</summary>
+    public bool HasOtherWindow => _picking || OwnedWindows.Any(w => w != _search && w.IsVisible);
+
+    /// <summary>Whether this tab may open a question in a window of its own now.</summary>
+    public bool MayAsk(Tab tab) => QuestionRule.MayAsk(Current == tab, IsActive, _search.IsOpen, HasOtherWindow,
+        OperatingSystem.IsWindows() && Keyboard.HasPrompt());
+
+    private Tab Make(Host host) => host.Protocol switch
+    {
+        Protocol.Ssh => new SshTab(this, host),
+        Protocol.Rdp when OperatingSystem.IsWindows() => new RdpTab(this, host),
+        _ => new LaterTab(this, host),
+    };
+
+    public void Add(Tab tab)
+    {
+        _tabs.Add(tab);
+        _contents.Children.Add(tab.Content);
+        tab.Changed += ShowTabs;
+        Select(tab);
+    }
+
+    public void Select(Tab tab)
+    {
+        var clock = Stopwatch.StartNew();
+        var isSwitch = Current is not null && Current != tab && tab.State == TabState.Connected;
+        Current = tab;
+        _justOpened = null;
+        // Away from a text box of another tab, which would get what is typed though it cannot be seen.
+        KeepToFrame();
+        // Choosing a tab ends a search, and asks for that connection.
+        if (_search.IsVisible) _search.Hide();
+        if (OperatingSystem.IsWindows())
+        {
+            Keyboard.Release();
+            if (tab is RdpTab chosen) Keyboard.PersonChose(chosen.ProcessId);
+        }
+        foreach (var other in _tabs) other.Content.IsVisible = other == tab;
+        ShowTabs();
+        // Away from the last connection in any case, so that nothing typed now still goes there.
+        TakeKeyboardBack();
+        AllowKeyboard();
+        if (tab.State == TabState.Connected)
+        {
+            if (OperatingSystem.IsWindows()) Keyboard.Note("TakeKeyboard, called for a chosen tab");
+            tab.TakeKeyboard();
+        }
+        if (isSwitch) Dispatcher.UIThread.Post(() => Trial.Note(Trial.Switches, clock.Elapsed.TotalMilliseconds), DispatcherPriority.Background);
+    }
+
+    public void Close(Tab tab)
+    {
+        var at = _tabs.IndexOf(tab);
+        if (at < 0) return;
+        tab.Changed -= ShowTabs;
+        tab.Close();
+        SignIns.Over(tab, tab.NothingSent);
+        _tabs.RemoveAt(at);
+        _contents.Children.Remove(tab.Content);
+        if (Current == tab)
+        {
+            Current = null;
+            TakeKeyboardBack();
+            if (_tabs.Count > 0) { Select(_tabs[Math.Min(at, _tabs.Count - 1)]); return; }
+        }
+        ShowTabs();
+    }
+
+    private void ShowTabs()
+    {
+        _empty.IsVisible = Current is null;
+        _heads.Children.Clear();
+        foreach (var tab in _tabs) _heads.Children.Add(Head(tab));
+        ShowStatus();
+        TabsChanged?.Invoke();
+    }
+
+    private Control Head(Tab tab)
+    {
+        var place = Book.Now.PlaceOf(tab.Host);
+        var current = tab == Current;
+        var name = Look.Text(tab.Host.Name, current ? Look.Ink : Look.Quiet, weight: current ? FontWeight.SemiBold : FontWeight.Normal);
+        name.MaxWidth = 170;
+        var close = Look.IconButton(Look.CloseIcon, $"關閉 {tab.Host.Name}", () => Close(tab));
+        (close.Height, close.Padding, close.Opacity) = (22, new Thickness(3, 0), 0.7);
+        var square = Look.Square(place);
+        square.Opacity = tab.State == TabState.Connected ? 1 : 0.45;
+        var head = new Border
+        {
+            Background = current ? Look.Panel : Brushes.Transparent, BorderBrush = current ? Look.Of(place) : Brushes.Transparent, BorderThickness = new Thickness(0, 3, 0, 0),
+            CornerRadius = new CornerRadius(5, 5, 0, 0), Height = 35, Padding = new Thickness(12, 0, 5, 0), Child = Look.Row(8, square, name, close),
+        };
+        if (tab.Another) ((StackPanel)head.Child).Children.Insert(2, Look.Text(tab.Typed is { } who ? $"帳號 {who}" : "其他帳號", Look.Quiet, 11));
+        // A question waits until the person comes here.
+        if (tab.IsWaitingForAnswer) ((StackPanel)head.Child).Children.Insert(2, Look.Text("需要回答", Look.Danger, 11, FontWeight.SemiBold));
+        ToolTip.SetTip(head, $"{Book.Now.PathOf(tab.Host)}\n{tab.Host.Address}　{tab.Detail}".Trim());
+        if (OperatingSystem.IsWindows() && tab is RdpTab { State: TabState.Connected } remote)
+        {
+            var send = new MenuItem { Header = "送出 Ctrl+Alt+Del（鍵盤可按 Ctrl+Alt+End）", IsEnabled = current };
+            send.Click += (_, _) => { if (OperatingSystem.IsWindows()) remote.SendCtrlAltDel(); };
+            head.ContextFlyout = new MenuFlyout { Items = { send } };
+        }
+        head.PointerPressed += (_, e) =>
+        {
+            var button = e.GetCurrentPoint(head).Properties;
+            if (button.IsMiddleButtonPressed) Close(tab);
+            else if (button.IsLeftButtonPressed) Select(tab);
+        };
+        return head;
+    }
+
+    private void ShowStatus()
+    {
+        _status.Children.Clear();
+        _status.Children.Add(Look.Text($"已連線 {_tabs.Count(t => t.State == TabState.Connected)} 台", Look.Quiet, 12));
+        _sharing.Text = Current is { State: not TabState.Ended } shown ? shown.Sharing : "";
+        if (Current is not { } tab) return;
+        var place = Book.Now.PlaceOf(tab.Host);
+        if (place != Place.None) _status.Children.Add(Look.Text(Look.Name(place), Look.Of(place), 12, FontWeight.SemiBold));
+        _status.Children.Add(Look.Text($"{tab.Host.Name}　{tab.Host.Address}", Look.Quiet, 12));
+        _status.Children.Add(Look.Text(tab.Detail, Look.Quiet, 12));
+    }
+
+    private void ShowBanner()
+    {
+        var doubted = Book.Now.Doubted ? "主機清單被其他程式改過。為了安全，已清除儲存的密碼、金鑰檔設定、SSH 主機身分與位址的許可。請先確認主機位址再重新輸入。" : null;
+        var text = BannerRule.Text(Book.Problem, doubted, Book.Notice, Book.Exposed);
+        _banner.IsVisible = text is not null;
+        if (text is null) return;
+        var line = new DockPanel();
+        if (Book.CanGoOnWithoutKey)
+        {
+            var goOn = Look.Button("沒有金鑰檔也繼續…", async () =>
+            {
+                if (await Ask.Show(this, "沒有金鑰檔也繼續使用？", "原來的清單檔會先另存一份（檔名以 hosts2.nokey 開頭）。儲存的密碼、金鑰檔設定、SSH 主機身分與位址的許可會清除，需要重新確認與輸入。如果有自己備份的 file.key，請按取消，放回原處後重新啟動，密碼就能保住。另存的副本仍含舊的加密密碼，不需要時可手動刪除。", "繼續", careful: true))
+                    await Change(Book.GoOnWithoutKey);
+            });
+            DockPanel.SetDock(goOn, Dock.Right);
+            goOn.Margin = new Thickness(12, 0, 0, 0);
+            line.Children.Add(goOn);
+        }
+        if (Book.Problem is null && Book.Now.Doubted)
+        {
+            var seen = Look.Button("位址都確認過了", async () => await Change(() => Book.Change(i => i with { Doubted = false })));
+            DockPanel.SetDock(seen, Dock.Right);
+            seen.Margin = new Thickness(12, 0, 0, 0);
+            line.Children.Add(seen);
+        }
+        line.Children.Add(Look.Paragraph(text, Look.Danger));
+        _banner.Child = line;
+    }
+
+    // Keyboard
+
+    public void Find(string start = "") => _search.Open(start);
+
+    /// <summary>A shortcut that somebody pressed in a remote desktop.</summary>
+    public void Shortcut(int key, bool shift)
+    {
+        const int tab = 0x09, k = 0x4B;
+        if (key == k) Find();
+        else if (key == tab) Next(shift ? -1 : 1);
+    }
+
+    private void Next(int step)
+    {
+        if (_tabs.Count > 1 && Current is { } current) Select(_tabs[(_tabs.IndexOf(current) + step + _tabs.Count) % _tabs.Count]);
+    }
+
+    private void Keys(object? sender, KeyEventArgs e)
+    {
+        var (control, shift) = (e.KeyModifiers.HasFlag(KeyModifiers.Control), e.KeyModifiers.HasFlag(KeyModifiers.Shift));
+        if (!control || e.KeyModifiers.HasFlag(KeyModifiers.Alt)) return;
+        e.Handled = true;
+        switch (e.Key)
+        {
+            // Ctrl+K alone means something in a shell.
+            case Key.K when shift || FocusManager?.GetFocusedElement() is not TerminalView:
+                if (OperatingSystem.IsWindows()) Keyboard.ShortcutUsed(0x4B);
+                Find();
+                break;
+            case Key.Tab:
+                if (OperatingSystem.IsWindows()) Keyboard.ShortcutUsed(0x09);
+                Next(shift ? -1 : 1);
+                break;
+            case Key.W when shift && Current is { } tab: Close(tab); break;
+            default: e.Handled = false; break;
+        }
+    }
+
+    /// <summary>
+    /// Only the window of the tab in front is open to input, and not while the search or a prompt is open, nor after a
+    /// search that ended without the person going back. A connection that takes the keyboard by itself while it signs in
+    /// would otherwise get the rest of what is typed.
+    /// </summary>
+    public void AllowKeyboard()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            foreach (var tab in _tabs) tab.MayHaveKeyboard(tab == Current && !_search.IsVisible);
+            return;
+        }
+        var open = Keyboard.MayOpen() ? Current : null;
+        Keyboard.Allow(_tabs, open);
+        if (Keyboard.Trace is not null)
+            Keyboard.Note($"AllowKeyboard: {string.Join(", ", _tabs.Select((tab, i) => $"tab {i} {(tab == open ? "open" : "closed")}"))}");
+    }
+
+    /// <summary>What is typed goes to this window itself, not to a terminal in it.</summary>
+    public void KeepToFrame()
+    {
+        Focusable = true;
+        Focus();
+        Focusable = false;
+    }
+
+    public void TakeKeyboardBack()
+    {
+        if (OperatingSystem.IsWindows()) Keyboard.Here(this);
+    }
+
+    public void ComeForward()
+    {
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    protected override async void OnClosing(WindowClosingEventArgs e)
+    {
+        base.OnClosing(e);
+        var open = _tabs.Count(t => t.State == TabState.Connected);
+        if (!_closing && open > 0 && e.CloseReason != WindowCloseReason.OSShutdown)
+        {
+            e.Cancel = true;
+            if (!await Ask.Show(this, $"關閉並中斷 {open} 條連線？", "遠端桌面上開著的程式會留在主機上。SSH 裡正在執行的指令可能會停止。", "關閉")) return;
+            _closing = true;
+            Close();
+            return;
+        }
+        foreach (var tab in _tabs) tab.Close();
+    }
+
+    // Commands of the list
+
+    /// <summary>A server has refused the saved password. It stays unused, also after a restart.</summary>
+    public void Refuse(Guid account)
+    {
+        SignIns.Refused(account);
+        try { Book.Change(i => i with { Accounts = [.. i.Accounts.Select(a => a.Id == account ? a with { Refused = true } : a)] }); }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { /* It is remembered until the program ends. */ }
+    }
+
+    public async Task<bool> EditAccount(Account account, string reason)
+    {
+        var window = new AccountWindow(this, account, account.Protocol, reason);
+        await window.ShowDialog(this);
+        return window.Saved is not null;
+    }
+
+    public Task Edit(Host? host, Guid? inGroup = null) => new HostWindow(this, host, inGroup).ShowDialog(this);
+    public Task Edit(Group? group, Guid? parent = null) => new GroupWindow(this, group, parent).ShowDialog(this);
+    public Task EditOptions(Host host) => new OptionsWindow(this, host).ShowDialog(this);
+    public Task EditOptions(Group group) => new OptionsWindow(this, group).ShowDialog(this);
+    public Task EditRule(SmartGroup? rule) => new RuleWindow(this, rule).ShowDialog(this);
+    public Task ShowAccounts() => new AccountsWindow(this).ShowDialog(this);
+    public Task ShowTrial() => new TrialWindow().ShowDialog(this);
+
+    public async Task Remove(Host host)
+    {
+        if (await Ask.Show(this, $"刪除「{host.Name}」？", "只從清單移除，不影響主機本身。", "刪除", danger: true)) await Change(() => Book.Step($"刪除「{host.Name}」", i => i.WithoutHosts([host.Id])));
+    }
+
+    public async Task Remove(Group group)
+    {
+        if (await Ask.Show(this, $"刪除群組「{group.Name}」？", "底下的主機與群組會移到上一層，不會刪除。", "刪除", danger: true)) await Change(() => Book.Step($"刪除群組「{group.Name}」", i => i.WithoutGroup(group.Id)));
+    }
+
+    /// <returns>False when the list could not be saved; the person has been told why.</returns>
+    public async Task<bool> Change(Action change)
+    {
+        try { change(); return true; }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { await Ask.Tell(this, "無法儲存主機清單", problem.Message); return false; }
+    }
+
+    public Task AddMany(Guid? inGroup = null, ManyWindow.From from = ManyWindow.From.Paste) => new ManyWindow(this, inGroup, from).ShowDialog(this);
+
+    public async Task ExportHosts()
+    {
+        if (!await Ask.Show(this, "匯出清單", "匯出的 CSV 檔沒有密碼，但有主機名稱和位址，也有帳號名稱和備註。請存在只有您能看到的地方。", "匯出…")) return;
+        IStorageFile? file;
+        _picking = true;
+        try { file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions { Title = "匯出清單", SuggestedFileName = "FastRemote 主機清單.csv", DefaultExtension = "csv", FileTypeChoices = [new FilePickerFileType("CSV") { Patterns = ["*.csv"] }] }); }
+        finally { _picking = false; }
+        if (file is null) return;
+        try
+        {
+            await using var stream = await file.OpenWriteAsync();
+            await stream.WriteAsync(Export.Csv(Book.Now));
+        }
+        // The message of the system can have the path in it, so it is not shown.
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { await Ask.Tell(this, "沒有匯出", "無法寫入這個檔案。"); }
+    }
+}

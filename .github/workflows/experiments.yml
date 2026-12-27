@@ -1,0 +1,116 @@
+name: experiments
+
+# Experiments for the plan of 1.0 (issue 21), started by the label run-experiments, never by itself. Take the label off and
+# put it on again for another run. GitHub starts nothing while the head commit's message has [skip ci].
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: experiments-${{ github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  AVALONIA_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  experiments:
+    if: github.event.label.name == 'run-experiments'
+    runs-on: windows-latest
+    # Above the limits of the steps together, so that a slow step does not take the upload of what was measured with it.
+    timeout-minutes: 86
+    steps:
+      # The head commit itself, not its merge with main, which can differ from one run to the next.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore FastRemote.slnx --locked-mode
+
+      # ==== Experiment 1, experiments/certificate: a relay that only reads the certificate, and what else decides what is sent.
+      - name: "1: publish the program"
+        id: program
+        timeout-minutes: 10
+        run: dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote
+      # Not the product: AuthenticationLevel 1, which is stricter, in a copy built only for one of the measurements.
+      - name: "1: publish a copy with AuthenticationLevel 1"
+        id: levelone
+        if: ${{ !cancelled() && steps.program.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 10
+        run: >-
+          dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemoteLevelOne --artifacts-path artifacts/levelone-build
+          "-p:CustomAfterMicrosoftCommonTargets=$PWD/experiments/certificate/AuthLevel.targets" -p:LevelOne=true
+      - name: "1: build the experiment"
+        id: certificate
+        timeout-minutes: 5
+        run: dotnet build experiments/certificate -c Release -o artifacts/certificate
+      # Red when it fails, but it does not stop the measuring, whose controls say what the relay can.
+      - name: "1: try the relay by itself"
+        if: ${{ !cancelled() && steps.certificate.outcome == 'success' }}
+        timeout-minutes: 3
+        run: artifacts/certificate/CertificateTry.exe --self-test
+      - name: "1: Remote Desktop of this computer"
+        id: loopback
+        if: ${{ !cancelled() && steps.program.outcome == 'success' && steps.certificate.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 5
+        run: ./tools/prepare-loopback.ps1
+      # Its user and password, before the next script names others under the same names.
+      - name: "1: keep the sign-in of this computer"
+        if: ${{ !cancelled() && steps.loopback.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          "CERT_W_USER=$env:FASTREMOTE_TEST_USER" >> $env:GITHUB_ENV
+          "CERT_W_PASSWORD=$env:FASTREMOTE_TEST_PASSWORD" >> $env:GITHUB_ENV
+      - name: "1: the server with accounts of its own"
+        id: server
+        if: ${{ !cancelled() && steps.loopback.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          ./tools/prepare-nla-server.ps1
+          "CERT_F_USER=fr-target" >> $env:GITHUB_ENV
+      - name: "1: the keys for the relay, and the auditing of sign-ins"
+        id: keys
+        if: ${{ !cancelled() && steps.loopback.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 5
+        run: ./experiments/certificate/prepare.ps1
+      # Fails when a case was not measured, or when something got through the relay under another key.
+      - name: "1: measure"
+        if: ${{ !cancelled() && steps.keys.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 24
+        run: |
+          # The second script wrote these under the names of the first.
+          if ('${{ steps.server.outcome }}' -eq 'success') {
+            $env:CERT_F_PASSWORD = $env:FASTREMOTE_TEST_PASSWORD
+            $env:CERT_F_SERVER = $env:FASTREMOTE_NLA_SERVER
+            $env:CERT_F_LOG = $env:FASTREMOTE_NLA_LOG
+          }
+          New-Item artifacts/results/certificate -ItemType Directory -Force | Out-Null
+          artifacts/certificate/CertificateTry.exe artifacts/FastRemote/FastRemote.exe artifacts/FastRemoteLevelOne/FastRemote.exe artifacts/results/certificate | Tee-Object artifacts/results/certificate/log.txt
+          $code = $LASTEXITCODE
+          if (Test-Path artifacts/results/certificate/summary.md) { Get-Content artifacts/results/certificate/summary.md >> $env:GITHUB_STEP_SUMMARY }
+          exit $code
+      - name: "1: put the computer back"
+        if: ${{ always() && steps.loopback.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 3
+        run: ./experiments/certificate/prepare.ps1 -Restore
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: experiment-results
+          path: artifacts/results
+          retention-days: 14

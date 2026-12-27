@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "fastremote.core": {
+        "type": "Project"
+      },
+      "fastremote.rdp": {
+        "type": "Project",
+        "dependencies": {
+          "FastRemote.Core": "[0.1.0, )"
+        }
+      }
+    }
+  }
+}
