@@ -62,10 +62,11 @@ public sealed unsafe partial class AppContainer : IDisposable
 
     /// <summary>
     /// For the self-tests that reach their own servers on this computer: under the first of the fixed names whose record
-    /// can be taken.
+    /// can be taken and has no profile. Where there is one, another self-test may be using it: no record of this attempt
+    /// stays.
     /// </summary>
     /// <exception cref="ContainerException">As <see cref="Create(Containers, string, Func{string, bool})"/>, also when every
-    /// fixed name is taken.</exception>
+    /// fixed name is taken or has a profile.</exception>
     public static AppContainer CreateForLoopbackTest(Containers containers, Func<string, bool>? withdraw = null) =>
         CreateForLoopbackTest(containers, new WindowsProfiles(), withdraw);
 
@@ -73,12 +74,15 @@ public sealed unsafe partial class AppContainer : IDisposable
     {
         for (var number = 1; ; number++)
         {
-            try { return Create(containers, containers.TestName(number), profiles, withdraw); }
-            catch (ContainerException problem) when (problem.Failure == ContainerFailure.Record && number < Containers.TestNames) { }
+            try { return Create(containers, containers.TestName(number), profiles, withdraw, recordIfThere: false); }
+            catch (ContainerException problem) when ((problem.Failure == ContainerFailure.Record || problem.NativeErrorCode == AlreadyExists)
+                && number < Containers.TestNames) { }
         }
     }
 
-    internal static AppContainer Create(Containers containers, string name, IContainerProfiles profiles, Func<string, bool>? withdraw = null)
+    /// <param name="recordIfThere">Whether the record stays when the profile was there already.</param>
+    internal static AppContainer Create(Containers containers, string name, IContainerProfiles profiles, Func<string, bool>? withdraw = null,
+        bool recordIfThere = true)
     {
         ContainerRecord record;
         try { record = containers.Take(name); }
@@ -108,8 +112,9 @@ public sealed unsafe partial class AppContainer : IDisposable
             {
                 if (sid != 0) profiles.Free(sid);
                 // A process may live in a profile that was there already.
-                if (wasThere) record.Dispose();
-                else Delete(record, profiles);
+                if (!wasThere) Delete(record, profiles);
+                else if (recordIfThere) record.Dispose();
+                else record.Remove();
             }
         }
     }

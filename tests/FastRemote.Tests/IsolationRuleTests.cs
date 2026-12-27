@@ -78,4 +78,22 @@ public sealed class IsolationRuleTests
         Assert.NotEqual(title, RdpReasons.Explain(2308, 0, wasIn: false, saved: true, isThisComputer: true).Title);
         Assert.NotEqual(title, RdpReasons.Explain(264, 7, wasIn: false, saved: true, isThisComputer: true).Title);
     }
+
+    [Theory]
+    [InlineData(260, false, true, true, true)]
+    [InlineData(516, false, true, true, true)]
+    [InlineData(520, false, true, true, true)]
+    [InlineData(516, false, true, false, false)]
+    [InlineData(516, false, false, true, false)]
+    [InlineData(516, true, true, true, false)]
+    [InlineData(264, false, true, true, false)]
+    [InlineData(2308, false, true, true, false)]
+    public void NoConnectionToAnOwnAddressFromAContainer(int code, bool wasIn, bool isContained, bool isThisComputer, bool expected)
+    {
+        var asked = false;
+        Assert.Equal(expected, LoopbackRule.IsOwnUnreached(code, wasIn, isContained, () => { asked = true; return isThisComputer; }));
+        // The computer is only asked about when everything else fits.
+        Assert.Equal(!wasIn && isContained && code is 260 or 516 or 520, asked);
+    }
+
 }

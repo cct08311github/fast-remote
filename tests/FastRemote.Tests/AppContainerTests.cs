@@ -20,6 +20,8 @@ public sealed class AppContainerTests : IDisposable
         public bool CreateFails, TextFails, DeleteFails, IsThere;
         /// <summary>Names whose SID cannot be had, or whose profile cannot be deleted.</summary>
         public string? NoSid, Stays;
+        /// <summary>The one name that has a profile already.</summary>
+        public string? There;
         // Which name each SID that was given stands for, so that each has a text of its own.
         private readonly List<string> _derived = [];
 
@@ -34,7 +36,7 @@ public sealed class AppContainerTests : IDisposable
         public nint Create(string name)
         {
             Note("create", name);
-            if (IsThere) throw new ContainerException(ContainerFailure.Profile, unchecked((int)0x800700B7), "made up");
+            if (IsThere || name == There) throw new ContainerException(ContainerFailure.Profile, unchecked((int)0x800700B7), "made up");
             return CreateFails ? throw new ContainerException(ContainerFailure.Profile, 5, "made up") : 7;
         }
 
@@ -268,6 +270,28 @@ public sealed class AppContainerTests : IDisposable
         Assert.Equal(ContainerFailure.Record, failed.Failure);
         Assert.Empty(windows.Calls);
         held.ForEach(record => record.Dispose());
+    }
+
+    [Fact]
+    public void ALoopbackTestPassesOverAProfileThatIsThereAndLeavesNoRecordOfIt()
+    {
+        var containers = new Containers(_folder, isSelfTest: true);
+        var windows = new Fake(this) { There = containers.TestName(1) };
+        using var container = AppContainer.CreateForLoopbackTest(containers, windows);
+        Assert.Equal(containers.TestName(2), container.Name);
+        Assert.False(File.Exists(Record(containers.TestName(1))));
+        Assert.DoesNotContain(windows.Calls, call => call.StartsWith("delete", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void WithAProfileUnderEveryFixedNameALoopbackTestFailsAndLeavesNoRecord()
+    {
+        var containers = new Containers(_folder, isSelfTest: true);
+        var windows = new Fake(this) { IsThere = true };
+        var failed = Assert.Throws<ContainerException>(() => AppContainer.CreateForLoopbackTest(containers, windows));
+        Assert.Equal(ContainerFailure.Profile, failed.Failure);
+        Assert.Equal(Enumerable.Repeat("create, record held", Containers.TestNames), windows.Calls);
+        Assert.Empty(containers.Ownerless().ToList());
     }
 
     private static ContainerToken Good => new(true, Sid, ["S-1-15-3-3", "S-1-15-3-1"], "S-1-16-4096");

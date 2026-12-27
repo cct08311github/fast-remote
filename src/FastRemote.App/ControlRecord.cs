@@ -25,19 +25,21 @@ namespace FastRemote.App;
 internal static class ControlRecord
 {
     private const string Servers = @"Software\Microsoft\Terminal Server Client\Servers\";
-    // Reading an access list and writing it back must not overlap with another change. Only one instance of the program
-    // works with the list.
+    // Reading an access list and writing it back must not overlap with another change: the lock is for this process, the
+    // mutex for the same person's FastRemote in another session of Windows.
     private static readonly Lock Gate = new();
+    private const string Busy = "Another FastRemote is working with the records of the servers.";
 
     public static void Write(string host, string fingerprint)
     {
         // It would name another key, below this one.
         if (host.Contains('\\')) throw new IOException("The address cannot be the name of a server.");
-        lock (Gate)
+        var done = Alone(() =>
         {
             using var key = Registry.CurrentUser.CreateSubKey(Servers + host);
             key.SetValue("CertHash", Convert.FromHexString(fingerprint), RegistryValueKind.Binary);
-        }
+        });
+        if (!done) throw new IOException(Busy);
     }
 
     /// <summary>Takes out the value for this name, only if it is still this certificate.</summary>
@@ -46,12 +48,12 @@ internal static class ControlRecord
         if (host.Contains('\\')) return;
         try
         {
-            lock (Gate)
+            Alone(() =>
             {
                 using var key = Registry.CurrentUser.OpenSubKey(Servers + host, writable: true);
                 if (key?.GetValue("CertHash") is byte[] value && string.Equals(Convert.ToHexString(value), fingerprint, StringComparison.OrdinalIgnoreCase))
                     key.DeleteValue("CertHash", throwOnMissingValue: false);
-            }
+            });
         }
         // The list is saved already. What stays is a certificate that the person once accepted.
         catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or SecurityException) { }
@@ -67,7 +69,7 @@ internal static class ControlRecord
         if (!Containers.IsConnectionSid(containerSid)) throw new ArgumentException("Not the SID of one container.", nameof(containerSid));
         if (host.Contains('\\')) throw new IOException("The address cannot be the name of a server.");
         var sid = new SecurityIdentifier(containerSid);
-        lock (Gate)
+        var done = Alone(() =>
         {
             using var key = Registry.CurrentUser.OpenSubKey(Servers + host, RegistryKeyPermissionCheck.ReadWriteSubTree,
                 RegistryRights.ReadKey | RegistryRights.ReadPermissions | RegistryRights.ChangePermissions)
@@ -80,24 +82,25 @@ internal static class ControlRecord
                     InheritanceFlags: InheritanceFlags.None, PropagationFlags: PropagationFlags.None,
                 }])
                 throw new IOException("The list of the key does not hold the entry as it was written.");
-        }
+        });
+        if (!done) throw new IOException(Busy);
     }
 
     /// <summary>
     /// Takes the entries of this SID out of the keys of all servers. Inherited entries and those of others stay. A key
     /// whose list cannot be read is left alone: nothing was added to it here.
     /// </summary>
-    /// <returns>False when a key that has such an entry could not be changed.</returns>
+    /// <returns>False when a key that has such an entry could not be changed, or the records are in use elsewhere.</returns>
     /// <exception cref="ArgumentException">The SID is not that of one container.</exception>
     public static bool Withdraw(string containerSid)
     {
         if (!Containers.IsConnectionSid(containerSid)) throw new ArgumentException("Not the SID of one container.", nameof(containerSid));
         var sid = new SecurityIdentifier(containerSid);
-        lock (Gate)
+        var all = true;
+        var done = Alone(() =>
         {
             using var servers = Registry.CurrentUser.OpenSubKey(Servers.TrimEnd('\\'));
-            if (servers is null) return true;
-            var all = true;
+            if (servers is null) return;
             foreach (var name in servers.GetSubKeyNames())
             {
                 try
@@ -123,7 +126,37 @@ internal static class ControlRecord
                     all = false;
                 }
             }
-            return all;
+        });
+        return done && all;
+    }
+
+    /// <summary>
+    /// Does the work while no other change is made, on this thread, which also releases the mutex. False, and nothing done,
+    /// when the mutex cannot be had within five seconds.
+    /// </summary>
+    private static bool Alone(Action work)
+    {
+        lock (Gate)
+        {
+            Mutex mutex;
+            try
+            {
+                using var user = WindowsIdentity.GetCurrent();
+                mutex = new Mutex(false, $@"Global\FastRemote.ControlRecord.{user.User!.Value}");
+            }
+            catch (Exception problem) when (problem is UnauthorizedAccessException or WaitHandleCannotBeOpenedException) { return false; }
+            using (mutex)
+            {
+                try
+                {
+                    if (!mutex.WaitOne(TimeSpan.FromSeconds(5))) return false;
+                }
+                // Its owner ended without releasing it. It is this thread's now.
+                catch (AbandonedMutexException) { }
+                try { work(); }
+                finally { mutex.ReleaseMutex(); }
+                return true;
+            }
         }
     }
 

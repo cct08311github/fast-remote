@@ -282,9 +282,9 @@ internal sealed partial class RdpTab : Tab
             case "certificate differs" when ReportRule.CertificateDiffers(State == TabState.Connecting):
                 EndProcess();
                 _account = null;
-                NothingSent = true;
+                // NothingSent stays false: the password was handed to that process, and its report is not trusted.
                 _trial!.End = "憑證紀錄不符";
-                ShowCard("沒有連線", "連線部分讀不到剛才核對過的憑證紀錄，或紀錄已經改變，所以沒有送出密碼。請再連線一次；如果一直出現，請確認沒有其他程式同時連到同一台主機。", Again());
+                ShowCard("沒有連線", "連線部分讀不到剛才核對過的憑證紀錄，或紀錄已經改變，所以停止連線。請再連線一次；如果一直出現，請確認沒有其他程式同時連到同一台主機。", Again());
                 Set(TabState.Ended, "沒有連線");
                 break;
             case "dialog shown":
@@ -320,8 +320,13 @@ internal sealed partial class RdpTab : Tab
                 if (ReportRule.Refuses(wrongPassword, wasConnecting, _savedPassword) && _account is { } tried) Refuse(tried);
                 _account = null;
                 _trial!.End = $"{report.Code}/{report.Extended}";
-                ShowCard(title, text, Again());
-                Set(TabState.Ended, title);
+                // An own address that is not a loopback one is not refused beforehand: not measured.
+                if (LoopbackRule.IsOwnUnreached(report.Code, _wasIn, IsContained, () => ThisComputer.Is(Host.Address))) SayLoopback();
+                else
+                {
+                    ShowCard(title, text, Again());
+                    Set(TabState.Ended, title);
+                }
                 break;
             case "problem" or "fatal":
                 EndProcess();

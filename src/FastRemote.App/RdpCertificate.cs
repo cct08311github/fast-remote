@@ -97,7 +97,7 @@ internal sealed partial class RdpTab
     {
         const string title = "連不到這台電腦上的位址";
         NothingSent = true;
-        ShowCard(title, "為了安全，每條連線都和其他程式隔開，因此連不到 127.0.0.1 這類只在這台電腦上有效的位址，也包括其他程式在這裡轉接的連接埠。請改填主機本身的位址。", Again());
+        ShowCard(title, "為了安全，每條連線都和其他程式隔開，因此連不到這台電腦自己的位址，例如 127.0.0.1，也包括其他程式在這裡轉接的連接埠。請改填要連的那台主機本身的位址。", Again());
         Set(TabState.Ended, title);
     }
 

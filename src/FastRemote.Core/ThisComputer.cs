@@ -54,5 +54,12 @@ public static class LoopbackRule
     /// <summary>For a name: whether every address that was looked up for it is one. Without any it is not.</summary>
     public static bool IsAll(IReadOnlyList<IPAddress> addresses) => addresses.Count > 0 && addresses.All(Is);
 
+    /// <summary>
+    /// Whether a connection from a container that never was signed in ended without any connection (260, 516, 520) because
+    /// the address is this computer. The computer is only asked when the rest fits.
+    /// </summary>
+    public static bool IsOwnUnreached(int code, bool wasIn, bool isContained, Func<bool> isThisComputer) =>
+        !wasIn && code is 260 or 516 or 520 && isContained && isThisComputer();
+
     private static bool Is(IPAddress ip) => IPAddress.IsLoopback(ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip);
 }
