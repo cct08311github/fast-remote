@@ -68,6 +68,7 @@ internal sealed partial class MainWindow : Window
         DockPanel.SetDock(_enter, Dock.Right);
         var foot = _foot = new Border { Background = Look.Panel, BorderBrush = Look.Line, BorderThickness = new Thickness(0, 1, 0, 0), Height = 27, Padding = new Thickness(14, 0), Child = new DockPanel { Children = { _sharing, _status } } };
         DockPanel.SetDock(_sharing, Dock.Right);
+        _bar = MakeBar();
         var middle = new DockPanel { Children = { _bar, _banner, _contents } };
         DockPanel.SetDock(_bar, Dock.Top);
         DockPanel.SetDock(_banner, Dock.Top);
@@ -260,11 +261,30 @@ internal sealed partial class MainWindow : Window
         // Nothing is left to be full screen.
         if (_shown is null) Show(FullScreenMode.Off);
         ShowBar();
-        _heads.Children.Clear();
-        foreach (var tab in _tabs) _heads.Children.Add(Head(tab));
+        ShowHeads();
         ShowStatus();
         foreach (var (tab, window) in _apart) window.ShowBar(Book.Now.PlaceOf(tab.Host));
         TabsChanged?.Invoke();
+    }
+
+    // What the heads show and what their menus offer. Without the detail, which a connection can change at any moment.
+    private string _headsShow = "";
+
+    private void ShowHeads()
+    {
+        var show = string.Join('\n', _tabs.Select(t => string.Join('\t', t.Host.Id, t.Host.Name, Book.Now.PlaceOf(t.Host), t.State, t == Current, IsApart(t), t.IsWaitingForAnswer, t.Another, t.Typed)))
+            + $"\n{Screens.All.Count} {Spread(Home()).Refusal}";
+        if (show != _headsShow || _heads.Children.Count != _tabs.Count)
+        {
+            _headsShow = show;
+            _heads.Children.Clear();
+            foreach (var tab in _tabs) _heads.Children.Add(Head(tab));
+        }
+        for (var i = 0; i < _tabs.Count; i++)
+        {
+            var tip = $"{Book.Now.PathOf(_tabs[i].Host)}\n{_tabs[i].Host.Address}　{_tabs[i].Detail}".Trim();
+            if (ToolTip.GetTip(_heads.Children[i]) as string != tip) ToolTip.SetTip(_heads.Children[i], tip);
+        }
     }
 
     private Control Head(Tab tab)
@@ -286,7 +306,6 @@ internal sealed partial class MainWindow : Window
         // A question waits until the person comes here.
         if (IsApart(tab)) ((StackPanel)head.Child).Children.Insert(2, Look.Text("獨立視窗", Look.Quiet, 11));
         if (tab.IsWaitingForAnswer) ((StackPanel)head.Child).Children.Insert(2, Look.Text("需要回答", Look.Danger, 11, FontWeight.SemiBold));
-        ToolTip.SetTip(head, $"{Book.Now.PathOf(tab.Host)}\n{tab.Host.Address}　{tab.Detail}".Trim());
         var full = new MenuItem { Header = "全螢幕（F11）" };
         full.Click += (_, _) =>
         {

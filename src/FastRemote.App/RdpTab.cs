@@ -16,7 +16,8 @@ internal sealed partial class RdpTab : Tab
     private ConnectionSettings? _next;
     private Trial.Connection? _trial;
     private Account? _account;
-    private bool _savedPassword, _wanted, _wasIn, _mayType;
+    // _sentCtrlAltDel: one refusal may be reported for what was sent last.
+    private bool _savedPassword, _wanted, _wasIn, _mayType, _sentCtrlAltDel;
     private int _turn;
     private CredentialCard? _asking;
     private ConnectLimit _limit = new();
@@ -278,7 +279,8 @@ internal sealed partial class RdpTab : Tab
                 if (OperatingSystem.IsWindows() && ReportRule.Shortcut(Window.Current == this, Keyboard.FocusOwner() == ProcessId)
                     && Keyboard.TakeShortcut(report.Code, report.Extended != 0)) Window.Shortcut(report.Code, report.Extended != 0);
                 break;
-            case "ctrl-alt-del failed" when State == TabState.Connected:
+            case "ctrl-alt-del failed" when State == TabState.Connected && _sentCtrlAltDel:
+                _sentCtrlAltDel = false;
                 Set(State, $"沒有送出 Ctrl+Alt+Del（{report.Code}），連線沒有中斷");
                 break;
             case "disconnected":
@@ -321,7 +323,9 @@ internal sealed partial class RdpTab : Tab
     /// <summary>Only on the person's click, and only into the connection that is in front.</summary>
     public void SendCtrlAltDel()
     {
-        if (Window.Current == this && State == TabState.Connected) _process?.Send(new SessionCommand("ctrl-alt-del"));
+        if (Window.Current != this || State != TabState.Connected || _process is null) return;
+        _sentCtrlAltDel = true;
+        _process.Send(new SessionCommand("ctrl-alt-del"));
     }
 
     public override void TakeKeyboard()

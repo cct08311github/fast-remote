@@ -12,7 +12,8 @@ namespace FastRemote.App;
 /// <summary>A window of its own for one tab. Closing it puts the tab back into the main window; the connection stays.</summary>
 internal sealed class TabWindow : Window
 {
-    private readonly Border _bar = new() { Height = FullScreenRule.BarHeight, Background = Look.Panel, Padding = new Thickness(10, 0) };
+    private readonly FrameBar _bar;
+    private readonly Button _full, _send;
     private readonly MainWindow _main;
     private bool _isDone;
 
@@ -20,9 +21,12 @@ internal sealed class TabWindow : Window
     {
         (_main, Tab) = (main, tab);
         (Width, Height, MinWidth, MinHeight, Background, Icon) = (1024, 700, 480, 320, Look.Frame, main.Icon);
+        _full = FrameBar.Action("全螢幕", ToggleFullScreen);
+        _send = FrameBar.Action("送出 Ctrl+Alt+Del", () => { if (OperatingSystem.IsWindows() && Tab is RdpTab remote) remote.SendCtrlAltDel(); });
+        _bar = new FrameBar("F11 全螢幕、Ctrl+Shift+K 搜尋、Ctrl+Tab 切換", _send, _full, FrameBar.Action("收回主視窗", () => _main.Return(Tab)));
         DockPanel.SetDock(_bar, Dock.Top);
         Content = new DockPanel { Children = { _bar, Pictures } };
-        PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty) ShowBar(_place); };
+        PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty) ShowFull(); };
         Closing += (_, e) =>
         {
             // With the whole program it simply goes.
@@ -36,7 +40,6 @@ internal sealed class TabWindow : Window
     public Tab Tab { get; }
     public Panel Pictures { get; } = new() { Background = Look.Panel };
 
-    private Place _place;
     private WindowState _before;
 
     /// <summary>Full screen on the monitor that this window is on. Its bar stays.</summary>
@@ -58,29 +61,18 @@ internal sealed class TabWindow : Window
 
     public void ShowBar(Place place)
     {
-        _place = place;
-        Title = $"{Tab.Host.Name} - FastRemote";
-        var name = Look.Row(8, Look.Square(place), Look.Text(Tab.Host.Name, weight: FontWeight.SemiBold));
-        if (place != Place.None) name.Children.Add(Look.Text(Look.Name(place), Look.Of(place), 12, FontWeight.SemiBold));
-        if (Tab.Detail.Length > 0) name.Children.Add(Look.Text(Tab.Detail, Look.Quiet, 12));
-        if (Tab.Sharing.Length > 0) name.Children.Add(Look.Text(Tab.Sharing, Look.Quiet, 12));
-        var back = Look.Button("收回主視窗", () => _main.Return(Tab), "quiet");
-        (back.Height, back.Focusable) = (24, false);
-        var full = Look.Button(WindowState == WindowState.FullScreen ? "離開全螢幕" : "全螢幕", ToggleFullScreen, "quiet");
-        (full.Height, full.Focusable) = (24, false);
-        var right = Look.Row(8, Look.Text("F11 全螢幕、Ctrl+Shift+K 搜尋、Ctrl+Tab 切換", Look.Quiet, 12), full, back);
+        var title = $"{Tab.Host.Name} - FastRemote";
+        if (Title != title) Title = title;
+        _bar.Show(Tab, place);
+        ShowFull();
         // The menu of the tab strip is in the main window, and a press there puts another tab in front.
-        if (OperatingSystem.IsWindows() && Tab is RdpTab { State: TabState.Connected } remote)
-        {
-            var send = Look.Button("送出 Ctrl+Alt+Del", () => { if (OperatingSystem.IsWindows()) remote.SendCtrlAltDel(); }, "quiet");
-            (send.Height, send.Focusable) = (24, false);
-            right.Children.Insert(1, send);
-        }
-        DockPanel.SetDock(right, Dock.Right);
-        name.VerticalAlignment = right.VerticalAlignment = VerticalAlignment.Center;
-        _bar.BorderBrush = place == Place.None ? Look.Line : Look.Of(place);
-        _bar.BorderThickness = new Thickness(0, 0, 0, 3);
-        _bar.Child = new DockPanel { Children = { right, name } };
+        _send.IsVisible = OperatingSystem.IsWindows() && Tab is RdpTab { State: TabState.Connected };
+    }
+
+    private void ShowFull()
+    {
+        var text = WindowState == WindowState.FullScreen ? "離開全螢幕" : "全螢幕";
+        if (_full.Content as string != text) _full.Content = text;
     }
 }
 

@@ -85,6 +85,12 @@ internal static class SelfTest
         F11();
         await settle(1500);
         save(window, "full-screen");
+        // What is shown anew, as at every report of a connection, keeps its buttons: a click on one can be under way.
+        List<Button> Buttons() => [.. window.GetVisualDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible)];
+        var buttons = Buttons();
+        window.Select(tab);
+        await settle(100);
+        require(buttons.Count > 0 && buttons.SequenceEqual(Buttons()), "A button of full screen was made anew.");
         require(window.FullScreen == FullScreenMode.OneMonitor && window.WindowState == WindowState.FullScreen, "F11 did not make the window full screen.");
         require(tab.Content.Bounds.Width > size.Width && tab.Content.Bounds.Width >= window.Bounds.Width - 1, "The picture does not take the whole width in full screen.");
         require(tab.Content.TranslatePoint(default, window) is { Y: >= FullScreenRule.BarHeight }, "The bar of full screen is not above the picture.");

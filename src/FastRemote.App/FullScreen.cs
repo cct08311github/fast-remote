@@ -13,7 +13,7 @@ namespace FastRemote.App;
 /// </summary>
 internal sealed partial class MainWindow
 {
-    private readonly Border _bar = new() { Height = FullScreenRule.BarHeight, Background = Look.Panel, IsVisible = false, Padding = new Thickness(10, 0) };
+    private readonly FrameBar _bar;
     private WindowState _before;
     // While this program changes the window itself.
     private bool _changing;
@@ -179,26 +179,12 @@ internal sealed partial class MainWindow
         ShowBar();
     }
 
+    private FrameBar MakeBar() => new("F11 或 Ctrl+Alt+Break 離開", FrameBar.Action("離開全螢幕", ToggleFullScreen),
+        // The tab that the bar names when it is pressed.
+        FrameBar.Action("關閉分頁", () => { if (_shown is { } tab) Close(tab); })) { IsVisible = false };
+
     private void ShowBar()
     {
-        if (!_bar.IsVisible || _shown is not { } tab) return;
-        var place = Book.Now.PlaceOf(tab.Host);
-        var name = Look.Row(8, Look.Square(place), Look.Text(tab.Host.Name, weight: FontWeight.SemiBold));
-        if (place != Place.None) name.Children.Add(Look.Text(Look.Name(place), Look.Of(place), 12, FontWeight.SemiBold));
-        if (tab.Detail.Length > 0) name.Children.Add(Look.Text(tab.Detail, Look.Quiet, 12));
-        if (tab.Sharing.Length > 0) name.Children.Add(Look.Text(tab.Sharing, Look.Quiet, 12));
-        var buttons = Look.Row(8, Look.Text("F11 或 Ctrl+Alt+Break 離開", Look.Quiet, 12), BarButton("離開全螢幕", ToggleFullScreen), BarButton("關閉分頁", () => Close(tab)));
-        DockPanel.SetDock(buttons, Dock.Right);
-        name.VerticalAlignment = buttons.VerticalAlignment = VerticalAlignment.Center;
-        _bar.BorderBrush = place == Place.None ? Look.Line : Look.Of(place);
-        _bar.BorderThickness = new Thickness(0, 0, 0, 3);
-        _bar.Child = new DockPanel { Children = { buttons, name } };
-
-        static Button BarButton(string text, Action click)
-        {
-            var button = Look.Button(text, click, "quiet");
-            (button.Height, button.Focusable) = (24, false);
-            return button;
-        }
+        if (_bar.IsVisible && _shown is { } tab) _bar.Show(tab, Book.Now.PlaceOf(tab.Host));
     }
 }
