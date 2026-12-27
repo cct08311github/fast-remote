@@ -1,3 +1,4 @@
+using Fast.Log;
 using System.Runtime.Versioning;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -37,7 +38,12 @@ internal sealed class CredentialCard
             var id = Guid.NewGuid();
             byte[] secret;
             try { secret = Secrets.Protect(password, id.ToString()); }
-            catch (System.ComponentModel.Win32Exception failure) { Say($"不能加密密碼：{failure.Message}"); return; }
+            catch (System.ComponentModel.Win32Exception failure)
+            {
+                ErrorLog.Error(Stage.ProtectPassword, failure);
+                Say($"不能加密密碼：{failure.Message}");
+                return;
+            }
             // Before the answer: whoever waits for it goes on at once.
             _password.Text = "";
             _done.TrySetResult(new TypedSignIn(user, domain, id, secret, keep.IsChecked == true));

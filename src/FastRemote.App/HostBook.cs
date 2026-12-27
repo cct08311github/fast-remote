@@ -1,3 +1,4 @@
+using Fast.Log;
 using FastRemote.Core;
 
 namespace FastRemote.App;
@@ -47,7 +48,7 @@ internal sealed class HostBook
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static bool Protect()
+    internal static bool Protect()
     {
         try { Directory.CreateDirectory(Folder); }
         // Saving says what is wrong with the folder.
@@ -61,6 +62,8 @@ internal sealed class HostBook
         try
         {
             var (list, trust) = store.Load();
+            if (trust == Trust.Locked) ErrorLog.Error(Stage.HostsKeyLocked, 0);
+            if (trust == Trust.NoKey) ErrorLog.Error(Stage.HostsKeyMissing, 0);
             // Without a store nothing is written, as when the list cannot be read.
             return trust switch
             {
@@ -72,6 +75,7 @@ internal sealed class HostBook
         catch (IOException problem) when (problem.Message == Store.BusyAtStart) { return new HostBook(new Inventory()) { Problem = problem.Message }; }
         catch (Exception problem) when (problem is InvalidDataException or IOException or UnauthorizedAccessException)
         {
+            ErrorLog.Error(Stage.ReadHosts, problem);
             return new HostBook(new Inventory()) { Problem = Store.WhyNotRead(problem, Folder) };
         }
     }

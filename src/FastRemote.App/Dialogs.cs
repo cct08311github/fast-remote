@@ -1,3 +1,4 @@
+using Fast.Log;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -31,7 +32,12 @@ internal abstract class SmallWindow : Window
     protected bool Try(Action change)
     {
         try { change(); return true; }
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { Say("無法儲存：" + problem.Message); return false; }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            ErrorLog.Error(Stage.SaveHosts, problem);
+            Say("無法儲存：" + problem.Message);
+            return false;
+        }
     }
 
     protected const string SharingStays = "換群組不會自動打開分享；要分享請到「連線設定」開啟。";

@@ -1,3 +1,4 @@
+using Fast.Log;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
@@ -285,6 +286,7 @@ internal sealed class ManyWindow : SmallWindow
         // The message of the system can have the path in it, so it is not shown.
         catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or TooLarge)
         {
+            if (problem is not TooLarge) ErrorLog.Error(Stage.ReadImport, problem);
             if (_work?.Token == cancel) (_reading, _file.Text, _stop.IsVisible) = (false, problem is TooLarge ? problem.Message : "無法讀取這個檔案。", false);
         }
     }

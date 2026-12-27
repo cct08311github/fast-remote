@@ -1,3 +1,4 @@
+using Fast.Log;
 using System.Runtime.Versioning;
 using Avalonia.Controls;
 using Avalonia.Threading;
@@ -103,7 +104,11 @@ internal sealed partial class RdpTab : Tab
             ShowScreen();
             Start();
         }
-        catch (Exception problem) when (problem is not OutOfMemoryException) { Fail(problem.Message); }
+        catch (Exception problem) when (problem is not OutOfMemoryException)
+        {
+            ErrorLog.Error(Stage.StartRdp, problem);
+            Fail(problem.Message);
+        }
     }
 
     /// <summary>
@@ -198,7 +203,11 @@ internal sealed partial class RdpTab : Tab
             _trial!.ProcessId = mine.Id;
             mine.Send(new SessionCommand("connect") { Settings = settings });
         }
-        catch (Exception problem) when (problem is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException or System.Security.SecurityException) { Fail(problem.Message); }
+        catch (Exception problem) when (problem is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            ErrorLog.Error(Stage.StartRdp, problem);
+            Fail(problem.Message);
+        }
     }
 
     /// <summary>In pixels, the size of the place for the picture. Null until the layout has given it one.</summary>
@@ -230,6 +239,7 @@ internal sealed partial class RdpTab : Tab
         EndProcess();
         _account = null;
         _trial!.End = "沒有回應";
+        ErrorLog.Error(Stage.RdpNoAnswer, 0);
         ShowCard(ConnectLimit.Title, ConnectLimit.Text, Again());
         Set(TabState.Ended, ConnectLimit.Title);
     }
@@ -281,6 +291,12 @@ internal sealed partial class RdpTab : Tab
                 var (title, text, wrongPassword) = RdpReasons.Explain(report.Code, report.Extended, _wasIn, _savedPassword,
                     // Asked only for the one code that it can explain.
                     !RdpProcess.SignsInHere && report is { Code: 2308, Extended: 7 } && ThisComputer.Is(Host.Address));
+                // Not when a person has ended it, here (1), there (2) or for the administrator (3), nor for a wrong password.
+                if (report.Code is not (1 or 2 or 3) && !wrongPassword)
+                {
+                    ErrorLog.Error(Stage.RdpDisconnected, report.Code);
+                    if (report.Extended != 0) ErrorLog.Error(Stage.RdpDisconnectedMore, report.Extended);
+                }
                 if (ReportRule.Refuses(wrongPassword, wasConnecting, _savedPassword) && _account is { } tried) Refuse(tried);
                 _account = null;
                 _trial!.End = $"{report.Code}/{report.Extended}";
@@ -290,11 +306,14 @@ internal sealed partial class RdpTab : Tab
             case "problem" or "fatal":
                 EndProcess();
                 _trial!.End = report.Kind;
+                // Only the number: the text comes from the connection process.
+                ErrorLog.Error(Stage.RdpComponent, report.Code);
                 Fail($"Windows 的遠端桌面元件回報錯誤（{report.Code}）。{report.Text}");
                 break;
             case RdpProcess.Misbehaved:
                 EndProcess();
                 _trial!.End = "行為異常";
+                ErrorLog.Error(report.Text == RdpProcess.Grabbing ? Stage.RdpGrabbedKeyboard : Stage.RdpMisbehaved, 0);
                 if (report.Text == RdpProcess.Grabbing)
                     ShowCard(GrabbingTitle, "您沒有點它，鍵盤卻一再或一直在它那裡，也可能是它停止回應、沒有把鍵盤交還。其他連線不受影響。重新連線之前，請確認連到的主機是正確的。", Again());
                 else ShowCard("這條連線的行為不正常", "連線程序送出了不合規定或過多的訊息，FastRemote 已把它結束。其他連線不受影響。如果一再發生，請確認連到的主機是正確的。", Again());
@@ -303,6 +322,7 @@ internal sealed partial class RdpTab : Tab
             case "ended":
                 EndProcess();
                 _trial!.End = "程序中止";
+                ErrorLog.Error(Stage.RdpEnded, report.Code);
                 var number = report.Text is { } hex ? $"\n（結束代碼 {hex}）" : "";
                 ShowCard("這條連線停止運作", "其他連線不受影響。遠端主機上的工作通常還在，重新連線就會看到。" + number, Again());
                 Set(TabState.Ended, "停止運作");

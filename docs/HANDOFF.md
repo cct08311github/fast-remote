@@ -6,6 +6,7 @@
 
 ## 現況
 
+- **錯誤日誌**（2026-12-27，分支 `claude/project-thread-pj7jzu`，PR 目標是工作分支）：見 `docs/handover/README.md`。
 **進度只更新在工作分支的 [`docs/handover/README.md`](https://github.com/cct08311github/fast-remote/blob/claude/project-thread-42tvvt/docs/handover/README.md)，接手時先讀它。** 下面是 2026-12-25 的摘要，不一致時以那一頁為準。
 
 - **0.1.2 安全版可以交付：`5b354be`**，Windows 檢查與低權限登入檢查全部通過。說明在 [`docs/releases/0.1.2.md`](releases/0.1.2.md)。還沒連過另一台真實的 Windows 主機。

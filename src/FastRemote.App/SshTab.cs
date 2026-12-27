@@ -1,3 +1,4 @@
+using Fast.Log;
 using System.Text;
 using System.Threading.Channels;
 using Avalonia;
@@ -89,6 +90,7 @@ internal sealed class SshTab : Tab
         catch (Exception problem) when (problem is not OutOfMemoryException)
         {
             if (stop.IsCancellationRequested) return;
+            ErrorLog.Error(Stage.StartSsh, problem);
             ShowCard("無法連線", problem.Message, Again());
             Set(TabState.Ended, "無法連線");
         }
@@ -213,6 +215,7 @@ internal sealed class SshTab : Tab
 
     private void ShowFailure(SshFailure failure)
     {
+        if (failure.Problem is not (SshProblem.WrongSignIn or SshProblem.ServerNotAccepted or SshProblem.KeyFileLocked)) ErrorLog.Error(Stage.StartSsh, failure);
         var (title, text) = failure.Problem switch
         {
             SshProblem.WrongSignIn => ("登入被拒絕", "主機不接受這組帳號、密碼或金鑰。密碼只送出一次，不會自動重試。"),
@@ -279,6 +282,7 @@ internal sealed class SshTab : Tab
     private void ReadAll(Link link)
     {
         var buffer = new byte[32 * 1024];
+        Exception? why = null;
         try
         {
             while (link.Terminal.Read(buffer) is > 0 and var count)
@@ -286,10 +290,12 @@ internal sealed class SshTab : Tab
                 Show(buffer.AsSpan(0, count));
             }
         }
-        catch (Exception problem) when (problem is not OutOfMemoryException) { /* However it ended, it is over. */ }
+        catch (Exception problem) when (problem is not OutOfMemoryException) { why = problem; }
         Dispatcher.UIThread.Post(() =>
         {
             if (!ReferenceEquals(link, _link)) return;
+            // Else the person has closed it.
+            if (why is not null) ErrorLog.Error(Stage.SshTerminal, why);
             End();
             // What the terminal showed last stays readable until the person signs in again.
             using (_view.Enter()) _parser.Take("\r\n\e[0;7m 連線已結束，按 Enter 重新連線 \e[0m"u8);

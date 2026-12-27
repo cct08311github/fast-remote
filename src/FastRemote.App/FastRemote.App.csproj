@@ -16,6 +16,7 @@
     <AvaloniaResource Include="Assets/fastremote.ico" />
     <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
+    <ProjectReference Include="../../fast-common/log/csharp/Fast.Log.csproj" />
     <ProjectReference Include="../FastRemote.Core/FastRemote.Core.csproj" />
     <ProjectReference Include="../FastRemote.Rdp/FastRemote.Rdp.csproj" />
     <ProjectReference Include="../FastRemote.Ssh/FastRemote.Ssh.csproj" />

@@ -22,6 +22,11 @@
   - 待修（低風險）：`SessionHost.cs` 的 `ctrl-alt-del` 失敗時會結束整條連線，應只回報這一次失敗；`RdpTab.cs` 的 `AskHere` 在這個模式仍提到「沒有勾選儲存」，但畫面上沒有那個選項。
   - **還沒開始：** 全螢幕（含多螢幕）、獨立視窗、深色外觀。
 - 之後：每條連線一個 AppContainer（做法見下面），再合併成一次 Windows 檢查（標籤 `check-release`）。
+- **錯誤日誌：在分支 `claude/project-thread-pj7jzu`，PR 目標是工作分支。** 錯誤、崩潰與不正常結束記在 `%LOCALAPPDATA%\FastRemote\Logs\`，格式見 `fast-common/log/SPEC.md`；沒有主機、帳號、密碼、訊息或畫面內容。Fable 與 Gemini 都還沒審。
+  - fast-common 是子模組，固定在 `aeecc28`（它的 PR 13）。複製後先執行 `git submodule update --init`；工作流程的 checkout 都加了 `submodules: true`。
+  - 只有主程式寫。連線程序權限較低，寫不進那個資料夾；它的錯誤代碼與結束代碼由所屬頁籤記下。自我測試不寫。
+  - 新增會失敗的動作時，在 `Stage.cs` 加一個名字，並在處理例外的地方呼叫 `ErrorLog.Error`。密碼錯誤、使用者取消不記。
+  - `tools/check-log.ps1` 在 Windows 檢查裡強制結束正式建置的程式，再確認下次啟動有記下。
 - **#24 主程式先核對並記住憑證：已接上工作分支，741 項單元測試通過，安全審查的 5 項已修，還沒有在 Windows 上執行。** 下次 Windows 檢查要看 `CertificateLiveTest`：第一次詢問、第二次不問、憑證改變時不啟動程序也不送出任何內容、不下載憑證裡寫的網址。`RdpCertificate` 的「回答期間記錄已改變」與「核對過的位址和實際連線不同」沒有單元測試。以前由 Windows 遠端桌面記住的值，在這裡接受憑證後會被蓋掉，不會恢復（寫入 1.0 說明）。
 - 審查紀錄：[Gemini](../reviews/gemini-0.1.1.md)、[Fable](../reviews/fable-0.1.md)。
 
