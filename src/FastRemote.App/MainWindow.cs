@@ -402,6 +402,9 @@ internal sealed partial class MainWindow : Window
             || e.Key is Key.Pause or Key.Cancel && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Alt))
         {
             e.Handled = true;
+            // Once for one press, however long the key is held.
+            if (_held == e.Key) return;
+            _held = e.Key;
             ToggleFullScreen();
             return;
         }

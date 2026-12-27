@@ -80,7 +80,12 @@ internal static class SelfTest
     /// <summary>F11 in a terminal, the bar over the picture, and the way back.</summary>
     private static async Task FullScreens(MainWindow window, SshTab tab, Action<bool, string> require, Action<Window, string> save, Func<int, Task> settle)
     {
-        void F11() => tab.View.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.F11 });
+        // Down twice and up once, as a key that is held a moment: it switches once.
+        void F11()
+        {
+            foreach (var route in new[] { InputElement.KeyDownEvent, InputElement.KeyDownEvent, InputElement.KeyUpEvent })
+                tab.View.RaiseEvent(new KeyEventArgs { RoutedEvent = route, Key = Key.F11 });
+        }
         var (before, size) = (window.WindowState, tab.Content.Bounds.Size);
         F11();
         await settle(1500);
@@ -118,6 +123,7 @@ internal static class SelfTest
             foreach (var full in new[] { true, false })
             {
                 tab.View.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.F11 });
+                tab.View.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyUpEvent, Key = Key.F11 });
                 await settle(1500);
                 require(apart.WindowState == WindowState.FullScreen == full && window.FullScreen == FullScreenMode.Off, "F11 in a window of one tab did not toggle the full screen of that window alone.");
             }
