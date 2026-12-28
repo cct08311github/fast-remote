@@ -35,7 +35,46 @@ internal static class SplitSelfTest
 
     /// <param name="tab">A terminal that stays open.</param>
     /// <param name="other">A second one. It is closed on the way, and another one of its host is opened in its place.</param>
+    /// <summary>Puts the list, the size of the window and the clipboard back, however the check ends.</summary>
     public static async Task Run(MainWindow window, SshTab tab, SshTab other, string folder, Action<bool, string> require, Action<Window, string> save, Func<int, Task> settle)
+    {
+        var before = window.Book.Now;
+        var (width, height, minWidth, minHeight) = (window.Width, window.Height, window.MinWidth, window.MinHeight);
+        var clipboard = TopLevel.GetTopLevel(window)!.Clipboard!;
+        // The clipboard of the system can be held by another program for a moment.
+        async Task<bool> Clipboard(Func<Task<bool>> act)
+        {
+            for (var i = 0; i < 20; i++)
+            {
+                try
+                {
+                    if (await act()) return true;
+                }
+                catch (Exception problem) when (problem is System.Runtime.InteropServices.COMException or TimeoutException) { }
+                await settle(100);
+            }
+            return false;
+        }
+        string? had = null;
+        await Clipboard(async () => { had = await clipboard.TryGetTextAsync(); return true; });
+        try { await Check(window, tab, other, folder, Clipboard, require, save, settle); }
+        finally
+        {
+            (window.MinWidth, window.MinHeight, window.Width, window.Height) = (minWidth, minHeight, width, height);
+            window.Book.Change(_ => before);
+            var restored = await Clipboard(async () =>
+            {
+                if (had is null) await clipboard.ClearAsync();
+                else await clipboard.SetTextAsync(had);
+                return true;
+            });
+            require(restored, "The clipboard was not put back.");
+            await settle(400);
+        }
+    }
+
+    private static async Task Check(MainWindow window, SshTab tab, SshTab other, string folder, Func<Func<Task<bool>>, Task<bool>> onClipboard,
+        Action<bool, string> require, Action<Window, string> save, Func<int, Task> settle)
     {
         require(window.Tabs.Count == 2 && window.Tabs.Contains(tab) && window.Tabs.Contains(other), "The check of the split does not start with its two terminals.");
         var before = window.Book.Now;
@@ -154,6 +193,8 @@ internal static class SplitSelfTest
         require(ReferenceEquals(tab.Content, contents.Item1) && ReferenceEquals(other.Content, contents.Item2) && tab.Content.GetVisualParent() == panel && other.Content.GetVisualParent() == panel,
             "A content was made anew or moved by the split.");
         require(Texts(Tag).Count == 1 && IsTagged(tab) && window.Current == tab, "The tag is not on the one place of the tab that is selected.");
+        // Also the place that has never been the one in front.
+        require(Texts(tab.Host.Name).Any(t => t.Foreground == Look.Ink) && Texts(other.Host.Name).Any(t => t.Foreground == Look.Quiet), "The names of the places are not told apart by their colour.");
         tab.Pretend("\ec\e[1;32mops@web01\e[0m:\e[1;34m~\e[0m$ systemctl status nginx\r\n● nginx.service\r\n   Active: \e[1;32mactive (running)\e[0m\r\nops@web01:~$ ");
         other.Pretend("\ec\e[3J" + string.Concat(Enumerable.Range(1, 120).Select(i => $"第 {i:000} 行　服務狀態正常\r\n")) + "ops@test01:~$ ");
         await settle(400);
@@ -170,18 +211,11 @@ internal static class SplitSelfTest
 
         // A press in the other one chooses it and does nothing else.
         var clipboard = TopLevel.GetTopLevel(window)!.Clipboard!;
-        // The clipboard of the system can be held by another program for a moment.
-        var isCopied = false;
-        for (var i = 0; i < 20 && !isCopied; i++)
+        var isCopied = await onClipboard(async () =>
         {
-            try
-            {
-                await clipboard.SetTextAsync("pasted");
-                isCopied = await clipboard.TryGetTextAsync() == "pasted";
-            }
-            catch (Exception problem) when (problem is System.Runtime.InteropServices.COMException or TimeoutException) { }
-            if (!isCopied) await settle(100);
-        }
+            await clipboard.SetTextAsync("pasted");
+            return await clipboard.TryGetTextAsync() == "pasted";
+        });
         require(isCopied, "NOT MEASURED: the clipboard does not take the text for the paste.");
         foreach (var isReporting in new[] { false, true })
         {
@@ -579,8 +613,5 @@ internal static class SplitSelfTest
         window.Arrange(PaneLayout.One);
         window.Select(tab);
         (window.Width, window.Height) = size;
-        window.Book.Change(_ => before);
-        await clipboard.ClearAsync();
-        await settle(400);
     }
 }

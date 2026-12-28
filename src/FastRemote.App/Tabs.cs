@@ -54,6 +54,8 @@ internal abstract class Tab : ISigningIn
     public virtual bool IsWaitingForAnswer => State == TabState.Connecting && Detail == Waiting;
     /// <summary>A tab for the files of a host, which can be there beside the usual one.</summary>
     public virtual bool IsFiles => false;
+    /// <summary>A tab that can tell more than the list of hosts does, see <see cref="MainWindow.PlaceOf"/>.</summary>
+    public virtual bool IsProduction => false;
     /// <summary>Something is under way that closing would cut off, so the person is asked first.</summary>
     public virtual bool IsBusy => false;
     /// <summary>For before the program ends: stops what is under way and tidies up after it.</summary>
@@ -201,7 +203,7 @@ internal abstract class Tab : ISigningIn
         {
             Background = Look.Card, BorderBrush = Look.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(24, 20), Width = 460,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-            Child = Look.Column(8, Look.Row(9, Look.Square(Book.Now.PlaceOf(Host)), Look.Text(Host.Name, Look.Quiet)), Look.Text(title, size: 16, weight: Avalonia.Media.FontWeight.SemiBold), Look.Paragraph(text, Look.Quiet), row),
+            Child = Look.Column(8, Look.Row(9, Look.Square(Window.PlaceOf(this)), Look.Text(Host.Name, Look.Quiet)), Look.Text(title, size: 16, weight: Avalonia.Media.FontWeight.SemiBold), Look.Paragraph(text, Look.Quiet), row),
         };
         _card.IsVisible = true;
     }

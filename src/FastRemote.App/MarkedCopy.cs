@@ -10,6 +10,35 @@ namespace FastRemote.App;
 /// </summary>
 internal static class MarkedCopy
 {
+    /// <summary>Also Ctrl+C and the menu of a text that shows what a server wrote leave the mark.</summary>
+    public static SelectableTextBlock Watch(SelectableTextBlock block)
+    {
+        block.CopyingToClipboard += async (_, e) =>
+        {
+            e.Handled = true;
+            await Put(block, block.SelectedText);
+        };
+        return block;
+    }
+
+    /// <summary>The same for a box, which can also be cut from.</summary>
+    public static TextBox Watch(TextBox box)
+    {
+        box.CopyingToClipboard += async (_, e) =>
+        {
+            e.Handled = true;
+            await Put(box, box.SelectedText);
+        };
+        box.CuttingToClipboard += async (_, e) =>
+        {
+            e.Handled = true;
+            var text = box.SelectedText;
+            // Taken out only once it is on the clipboard, and when the same is still chosen.
+            if (await Put(box, text) && !box.IsReadOnly && box.SelectedText == text) box.SelectedText = "";
+        };
+        return box;
+    }
+
     public static async Task<bool> Put(Control from, string text)
     {
         if (text.Length == 0 || TopLevel.GetTopLevel(from)?.Clipboard is not { } clipboard) return false;

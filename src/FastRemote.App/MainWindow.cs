@@ -32,7 +32,7 @@ internal sealed partial class MainWindow : Window
     private readonly StackPanel _tools = new() { Orientation = Orientation.Horizontal };
     private readonly SearchWindow _search;
     private readonly List<Tab> _tabs = [];
-    private bool _closing, _frameClicked, _picking;
+    private bool _closing, _closed, _askingToClose, _frameClicked, _picking;
     // Runs only while a removed password may still be in an old file.
     private readonly DispatcherTimer _cleaning = new() { Interval = TimeSpan.FromSeconds(30) };
     // The tab that the person has just opened and done nothing since.
@@ -142,14 +142,15 @@ internal sealed partial class MainWindow : Window
     /// <summary>The tab for the files of this host, which can be there beside the other one.</summary>
     public FilesTab? FilesOf(Host host) => _tabs.OfType<FilesTab>().FirstOrDefault(t => t.Host.Id == host.Id);
 
-    /// <summary>Goes to the file tab of this host, or opens one.</summary>
+    /// <summary>Goes to the file tab of this host that is signed in the same way, or opens one.</summary>
     /// <param name="host">An SSH host.</param>
     /// <param name="another">It signs in with what the person types, as the terminal that it was opened from does.</param>
     /// <param name="typed">The user name that was typed there, offered again. Never a password.</param>
     public void OpenFiles(Host host, bool another, string? typed = null)
     {
         if (host.Protocol != Protocol.Ssh) return;
-        if (FilesOf(host) is { } open) { Select(open); return; }
+        // Only a tab that is signed in the same way: with another account the rights on the host are others.
+        if (_tabs.OfType<FilesTab>().FirstOrDefault(t => t.Host.Id == host.Id && TabRule.IsSameSignIn(t.Another, t.Typed, another, typed)) is { } open) { Select(open); return; }
         var tab = new FilesTab(this, host, typed) { Another = another };
         Add(tab);
         _justOpened = tab;
@@ -293,7 +294,7 @@ internal sealed partial class MainWindow : Window
         {
             // The question comes over the tab that it is about.
             Select(tab);
-            if (await Ask.Show(Front, "傳輸還沒完成", $"關閉「{tab.Host.Name}」的檔案分頁會停止傳輸。已經傳完的檔案會留著，未完成的暫存檔會清除。", "停止並關閉", danger: true) && _tabs.Contains(tab)) CloseNow(tab);
+            if (await Ask.Show(Front, "傳輸還沒完成", $"關閉「{tab.Host.Name}」的檔案分頁會停止檔案傳輸或刪除。已經傳完的檔案會留著，未完成的暫存檔會清除。", "停止並關閉", danger: true) && _tabs.Contains(tab)) CloseNow(tab);
         }
         finally { _asked = null; }
     }
@@ -327,6 +328,9 @@ internal sealed partial class MainWindow : Window
         ShowTabs();
     }
 
+    /// <summary>The place that a tab is shown with: the list as it is now, and production whenever the tab says so.</summary>
+    public Place PlaceOf(Tab tab) => tab.IsProduction ? Place.Production : Book.Now.PlaceOf(Book.Now.Hosts.FirstOrDefault(h => h.Id == tab.Host.Id) ?? tab.Host);
+
     private void ShowTabs()
     {
         ShowPanes();
@@ -347,7 +351,7 @@ internal sealed partial class MainWindow : Window
         ShowBar();
         ShowHeads();
         ShowStatus();
-        foreach (var (tab, window) in _apart) window.ShowBar(Book.Now.PlaceOf(tab.Host));
+        foreach (var (tab, window) in _apart) window.ShowBar(PlaceOf(tab));
         TabsChanged?.Invoke();
     }
 
@@ -356,7 +360,7 @@ internal sealed partial class MainWindow : Window
 
     private void ShowHeads()
     {
-        var show = string.Join('\n', _tabs.Select(t => string.Join('\t', t.Host.Id, t.Host.Name, Book.Now.PlaceOf(t.Host), t.State, t == Current, IsApart(t), t.IsWaitingForAnswer, t.Another, t.Typed, t.IsFiles)))
+        var show = string.Join('\n', _tabs.Select(t => string.Join('\t', t.Host.Id, t.Host.Name, PlaceOf(t), t.State, t == Current, IsApart(t), t.IsWaitingForAnswer, t.Another, t.Typed, t.IsFiles)))
             + $"\n{Screens.All.Count} {Spread(Home()).Refusal}";
         if (show != _headsShow || _heads.Children.Count != _tabs.Count)
         {
@@ -373,7 +377,7 @@ internal sealed partial class MainWindow : Window
 
     private Control Head(Tab tab)
     {
-        var place = Book.Now.PlaceOf(tab.Host);
+        var place = PlaceOf(tab);
         var current = tab == Current;
         var name = Look.Text(tab.Host.Name, current ? Look.Ink : Look.Quiet, weight: current ? FontWeight.SemiBold : FontWeight.Normal);
         name.MaxWidth = 170;
@@ -454,7 +458,7 @@ internal sealed partial class MainWindow : Window
         _status.Children.Add(Look.Text($"已連線 {_tabs.Count(t => t.State == TabState.Connected)} 台", Look.Quiet, 12));
         _sharing.Text = Current is { State: not TabState.Ended } shown ? shown.Sharing : "";
         if (Current is not { } tab) return;
-        var place = Book.Now.PlaceOf(tab.Host);
+        var place = PlaceOf(tab);
         if (place != Place.None) _status.Children.Add(Look.Text(Look.Name(place), Look.Of(place), 12, FontWeight.SemiBold));
         _status.Children.Add(Look.Text($"{tab.Host.Name}　{tab.Host.Address}", Look.Quiet, 12));
         _status.Children.Add(Look.Text(tab.Detail, Look.Quiet, 12));
@@ -462,6 +466,7 @@ internal sealed partial class MainWindow : Window
 
     private void ShowBanner()
     {
+        if (_closing) return;
         var doubted = Book.Now.Doubted ? "主機清單被其他程式改過。為了安全，已清除儲存的密碼、金鑰檔設定、SSH 主機身分、位址的許可與常用指令。請先確認主機位址再重新輸入。" : null;
         var text = BannerRule.Text(Book.Problem, doubted, Book.Notice, Book.Exposed);
         _banner.IsVisible = text is not null;
@@ -508,6 +513,7 @@ internal sealed partial class MainWindow : Window
 
     private void Keys(object? sender, KeyEventArgs e)
     {
+        if (_closing) { e.Handled = true; return; }
         var (control, shift) = (e.KeyModifiers.HasFlag(KeyModifiers.Control), e.KeyModifiers.HasFlag(KeyModifiers.Shift));
         // Also out of a terminal, as F11 is in a terminal of Windows. Ctrl+Alt+Break is what Remote Desktop itself uses.
         if (e.Key == Key.F11 && e.KeyModifiers == KeyModifiers.None
@@ -590,19 +596,34 @@ internal sealed partial class MainWindow : Window
         var open = _tabs.Count(t => t.State == TabState.Connected);
         var busy = _tabs.Any(t => t.IsBusy);
         var unfinished = _commands?.Unfinished ?? 0;
-        if (!_closing && (open > 0 || busy || unfinished > 0) && e.CloseReason != WindowCloseReason.OSShutdown)
+        var step = CloseRule.On(_closing, _closed, e.CloseReason == WindowCloseReason.OSShutdown, open > 0 || busy || unfinished > 0, _askingToClose);
+        if (step != CloseStep.Close)
         {
             e.Cancel = true;
+            if (step == CloseStep.Stay) return;
             var (title, text) = CloseQuestion(open, unfinished, busy);
-            if (!await Ask.Show(this, title, text, "關閉", danger: busy)) return;
+            _askingToClose = true;
+            try { if (!await Ask.Show(this, title, text, "關閉", danger: busy)) return; }
+            finally { _askingToClose = false; }
             _closing = true;
+            ShowEnding();
             // The unfinished files are removed while the connections are still there, but a server that is gone is not waited for long.
             await Task.WhenAny(Task.WhenAll(_tabs.Select(t => t.Finish())), Task.Delay(TimeSpan.FromSeconds(8)));
+            _closed = true;
             Close();
             return;
         }
         foreach (var tab in _tabs) tab.Close();
         foreach (var window in _apart.Values.ToArray()) window.Done();
+    }
+
+    /// <summary>Nothing more can be done here while the transfers are stopped, and it says why the window is still there.</summary>
+    private void ShowEnding()
+    {
+        foreach (var part in _grid.Children) part.IsEnabled = false;
+        // In the line above the tabs, which no window of a remote desktop covers.
+        _banner.Child = Look.Paragraph("正在停止傳輸並清除暫存檔…", Look.Danger);
+        _banner.IsVisible = true;
     }
 
     // Commands of the list

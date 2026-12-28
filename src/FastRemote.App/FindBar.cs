@@ -33,6 +33,7 @@ internal sealed class FindBar : Border
     public FindBar(TerminalView view, Action close)
     {
         _view = view;
+        MarkedCopy.Watch(_query);
         (Background, BorderBrush, BorderThickness, CornerRadius, Padding, Margin) = (Look.Card, Look.Line, new Thickness(1), new CornerRadius(8), new Thickness(6), new Thickness(8));
         (HorizontalAlignment, VerticalAlignment, IsVisible) = (HorizontalAlignment.Right, VerticalAlignment.Top, false);
         _count.MinWidth = 92;
@@ -179,7 +180,9 @@ internal sealed class FindBar : Border
         Drop();
         var at = IndexOfCurrent();
         if (at < 0) _current = _matches.Count > 0 ? _matches[at = _matches.Count - 1] : null;
-        _count.Text = _matches.Count == 0 ? "找不到" : $"{at + 1} / {_matches.Count}{(_more ? "+" : "")}";
+        // None so far is not none, when the search for this word has not come back.
+        var none = Find.Clean(_query.Text ?? "") is { Length: > 0 } query && query != _found ? "尋找中…" : "找不到";
+        _count.Text = _matches.Count == 0 ? none : $"{at + 1} / {_matches.Count}{(_more ? "+" : "")}";
         _view.Mark(_matches, _current);
         if (!reveal || _current is not { } current) return;
         _view.Reveal(current);

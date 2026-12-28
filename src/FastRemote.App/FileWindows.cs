@@ -107,11 +107,13 @@ internal sealed class NameWindow : SmallWindow
     public static async Task<string?> Ask(Window owner, string title, string now, Func<string, string?> problem)
     {
         var window = new NameWindow();
-        var box = new TextBox { Text = now, MaxLength = 255 };
+        var shown = FileNames.Shown(now);
+        var box = MarkedCopy.Watch(new TextBox { Text = shown, MaxLength = Math.Max(255, shown.Length) });
         var good = Look.Button("確定", () =>
         {
-            var name = box.Text ?? "";
-            if (problem(name) is { } why) { window.Say(why); return; }
+            // Left as it was offered, it is the name itself.
+            var name = FileNames.Meant(box.Text ?? "", now);
+            if ((name != now || now.Length == 0) && problem(name) is { } why) { window.Say(why); return; }
             window._typed = name;
             window.Close();
         }, "primary");
@@ -122,7 +124,7 @@ internal sealed class NameWindow : SmallWindow
             box.Focus();
             // Typing replaces the name and leaves what says which kind of file it is.
             box.SelectionStart = 0;
-            box.SelectionEnd = now.LastIndexOf('.') is var dot and > 0 ? dot : now.Length;
+            box.SelectionEnd = shown.LastIndexOf('.') is var dot and > 0 ? dot : shown.Length;
         };
         await window.ShowDialog(owner);
         return window._typed;
@@ -138,7 +140,7 @@ internal sealed class ListWindow : SmallWindow
     {
         var text = string.Join('\n', lines.Take(MostShown));
         if (lines.Count > MostShown) text += $"\n另有 {lines.Count - MostShown:N0} 行沒有顯示。";
-        var box = new SelectableTextBlock { Text = text, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(10, 8), LineHeight = 19 };
+        var box = MarkedCopy.Watch(new SelectableTextBlock { Text = text, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(10, 8), LineHeight = 19 });
         var close = Look.Button("關閉", Close, "primary");
         Fill("傳送檔案", 600, Look.Column(10, Look.Text(title, size: 16, weight: FontWeight.SemiBold),
             new Border { Background = Look.Card, BorderBrush = Look.Line, BorderThickness = new Thickness(1), Child = new ScrollViewer { Height = 260, Content = box } }), close);

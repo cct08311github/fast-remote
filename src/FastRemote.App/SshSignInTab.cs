@@ -12,11 +12,32 @@ internal abstract class SshSignInTab<T>(MainWindow window, Host host) : Tab(wind
 {
     private CancellationTokenSource? _stop;
     private Trial.Connection? _trial;
+    // What the host was when the tab was made, and the place of the host when the last sign-in ended.
+    private readonly Host _made = host;
+    private Place _signedIn;
 
     /// <summary>Of the connection that was made last.</summary>
-    protected SshDestination? Destination { get; set; }
+    protected SshDestination? Destination
+    {
+        get;
+        set
+        {
+            field = value;
+            _signedIn = Book.Now.PlaceOf(Listed);
+        }
+    }
 
-    protected string Fingerprints(string host, int port) => string.Join(' ', Book.Now.Servers
+    /// <summary>The host as the list has it now.</summary>
+    protected Host Listed => Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) ?? Host;
+
+    /// <summary>
+    /// Whether this is production by the list as it is now, by the host that the tab was made for, or by what it was at
+    /// sign-in: a session does not move when a host is moved in the list.
+    /// </summary>
+    public override bool IsProduction =>
+        _signedIn == Place.Production || Book.Now.PlaceOf(Listed) == Place.Production || Book.Now.PlaceOf(_made) == Place.Production;
+
+    private static string Fingerprints(Inventory now, string host, int port) => string.Join(' ', now.Servers
         .Where(s => s.Kind != CertificateRule.Kind && s.Port == port && string.Equals(s.Host, host, StringComparison.OrdinalIgnoreCase)).Select(s => s.Fingerprint).Order(StringComparer.Ordinal));
 
     /// <summary>Connects and signs in with these settings, away from the thread of the window.</summary>
@@ -94,11 +115,14 @@ internal abstract class SshSignInTab<T>(MainWindow window, Host host) : Tab(wind
                 Set(TabState.Connecting, "連線中");
                 // Each time round, directly before the password is handed over.
                 if (saved && !MayStillSendHere(account!)) return;
+                // One look at the list for what is trusted and for what is remembered of it.
+                var now = Book.Now;
                 var settings = new SshSettings
                 {
                     Host = Host.Address, Port = Host.RealPort, User = user!, Password = password is { Length: > 0 } ? password : null, KeyFile = Another ? null : Host.KeyFile, KeyPassphrase = passphrase,
                 };
-                var keys = new HostKeys(Book.Now.Servers.Where(s => s.Kind != CertificateRule.Kind).Select(s => new HostKey(s.Host, s.Port, s.Kind, s.Fingerprint)));
+                var trusted = Fingerprints(now, settings.Host, settings.Port);
+                var keys = new HostKeys(now.Servers.Where(s => s.Kind != CertificateRule.Kind).Select(s => new HostKey(s.Host, s.Port, s.Kind, s.Fingerprint)));
                 HostKey? shown = null;
                 try
                 {
@@ -108,7 +132,7 @@ internal abstract class SshSignInTab<T>(MainWindow window, Host host) : Tab(wind
                     // Saying goodbye can wait for the server, so not on the thread of the window.
                     if (stop.IsCancellationRequested) { _ = Task.Run(connection.Dispose, CancellationToken.None); return; }
                     _trial.SignedIn = _trial.Clock.ElapsedMilliseconds;
-                    Destination = new(settings.Host, settings.Port, settings.User, Fingerprints(settings.Host, settings.Port));
+                    Destination = new(settings.Host, settings.Port, settings.User, trusted);
                     Begin(connection);
                     return;
                 }
@@ -128,11 +152,13 @@ internal abstract class SshSignInTab<T>(MainWindow window, Host host) : Tab(wind
                     stop.ThrowIfCancellationRequested();
                     while (!Window.MayAsk(this))
                         if (!await WaitToAsk("金鑰檔需要密碼。", account, saved, IsWanted)) return;
-                    if (await PasswordWindow.Passphrase(Window.Front, Host, again: passphrase is not null) is not { } typed) { NotConnected("金鑰檔沒有開啟。"); return; }
-                    passphrase = typed;
+                    var typed = await PasswordWindow.Passphrase(Window.Front, Host, again: passphrase is not null);
+                    // A tab that was closed or cancelled while the question was open has nothing to say.
                     stop.ThrowIfCancellationRequested();
+                    if (typed is null) { NotConnected("金鑰檔沒有開啟。"); return; }
+                    passphrase = typed;
                 }
-                catch (SshFailure failure) when (failure.Problem == SshProblem.WrongSignIn && saved && !stop.IsCancellationRequested)
+                catch (SshFailure failure) when (failure.Problem == SshProblem.WrongSignIn && saved && failure.PasswordSent && !stop.IsCancellationRequested)
                 {
                     Refuse(account!);
                     throw;
@@ -159,7 +185,8 @@ internal abstract class SshSignInTab<T>(MainWindow window, Host host) : Tab(wind
         return Book.Now.StateOf(server);
     }
 
-    private static SelectableTextBlock Fingerprint(HostKey key) => new() { Text = $"{key.Kind}\nSHA256:{key.Fingerprint}", FontFamily = Look.Fixed, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+    private static SelectableTextBlock Fingerprint(HostKey key) =>
+        MarkedCopy.Watch(new SelectableTextBlock { Text = $"{key.Kind}\nSHA256:{key.Fingerprint}", FontFamily = Look.Fixed, TextWrapping = Avalonia.Media.TextWrapping.Wrap });
 
     private void NotConnected(string text)
     {
@@ -171,6 +198,7 @@ internal abstract class SshSignInTab<T>(MainWindow window, Host host) : Tab(wind
     {
         var (title, text) = failure.Problem switch
         {
+            SshProblem.WrongSignIn when !failure.PasswordSent => ("登入被拒絕", Host.KeyFile is null || Another ? "主機不接受這種登入方式，沒有送出密碼。" : "主機不接受這把金鑰，沒有送出密碼。"),
             SshProblem.WrongSignIn => ("登入被拒絕", "主機不接受這組帳號、密碼或金鑰。密碼只送出一次，不會自動重試。"),
             SshProblem.ServerChanged => ("主機身分和上次不同，已停止連線", "可能是主機重灌過，也可能有人冒充這台主機。沒有送出帳號或密碼。請先向主機管理員確認。"),
             SshProblem.Unreachable => ("主機沒有回應", "可能是主機關機、位址或連接埠不對，或被防火牆擋下。"),
@@ -180,7 +208,7 @@ internal abstract class SshSignInTab<T>(MainWindow window, Host host) : Tab(wind
         };
         if (failure.Problem == SshProblem.ServerChanged) ShowCard(title, text, ForgetButton(), Again());
         else ShowCard(title, text, Again());
-        NothingSent = !failure.SignInBegan;
+        NothingSent = !failure.SignInBegan || !failure.PasswordSent;
         if (_trial is not null) _trial.End = failure.Problem.ToString();
         Set(TabState.Ended, title);
     }

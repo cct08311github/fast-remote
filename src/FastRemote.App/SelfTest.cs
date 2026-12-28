@@ -814,7 +814,7 @@ internal static class SelfTest
                 await FirstTurns(window, Require);
                 await Questions(window, Require);
                 Refusal(window, Require);
-                steps += "\n" + await CommandSelfTest.Run(window, Require, Save, Settle);
+                steps += "\n" + await CommandSelfTest.Run(window, folder, Require, Save, Settle);
                 OldFiles(folder, Require);
                 measured = $"{steps}\n{files}\n20000 lines in {flood} ms\nlongest wait in ms during a flood:{worst}";
                 Console.WriteLine($"time {time.Elapsed.TotalSeconds:0.0} s: the window without a connection");

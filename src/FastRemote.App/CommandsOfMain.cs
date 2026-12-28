@@ -20,7 +20,7 @@ internal sealed partial class MainWindow
         if (_commands is { } open)
         {
             open.Activate();
-            if (!open.TryPrepare(hosts)) await Ask.Tell(open, "已經有一次執行開著", "看完結果後按「再執行」，或關閉那個視窗再選主機。");
+            if (!open.TryAdd(hosts)) await Ask.Tell(open, "已經有一次執行開著", "看完結果後按「再執行」，或關閉那個視窗再選主機。");
             return;
         }
         var window = _commands = new CommandWindow(this);
@@ -58,7 +58,7 @@ internal sealed partial class MainWindow
     private static (string Title, string Text) CloseQuestion(int open, int unfinished, bool busy)
     {
         var parts = new List<string>();
-        if (busy) parts.Add("關閉 FastRemote 會停止檔案傳輸，未完成的暫存檔會清除。");
+        if (busy) parts.Add("關閉 FastRemote 會停止檔案傳輸或刪除，未完成的暫存檔會清除。");
         if (open > 0) parts.Add("遠端桌面上開著的程式會留在主機上。SSH 裡正在執行的指令可能會停止。");
         if (unfinished > 0) parts.Add($"還有 {unfinished} 台的指令沒有完成，結果不會保留。已經送出的指令可能還在主機上執行。");
         var title = busy ? "傳輸還沒完成" : open > 0 ? $"關閉並中斷 {open} 條連線？" : "中斷指令並關閉？";

@@ -187,6 +187,16 @@ internal static class FilesSelfTest
         window.Select(terminal);
         window.OpenFiles(host, another: false);
         require(window.Current == tab && window.Tabs.Count(t => t.Host.Id == host.Id) == 2, "Opening the files of a host does not go to the open tab.");
+        // With another account the rights are others, so each way of signing in has its own tab.
+        var asOther = new FilesTab(window, host, "root") { Another = true };
+        window.Add(asOther);
+        window.Select(tab);
+        window.OpenFiles(host, another: true, typed: "root");
+        require(window.Current == asOther, "Files for another account go to the tab of the saved one.");
+        window.OpenFiles(host, another: false);
+        require(window.Current == tab, "Files for the saved account go to the tab of another one.");
+        window.Close(asOther);
+        window.Select(tab);
         require(tab.Local.Items[0].Kind == EntryKind.Folder && tab.Remote.Items.TakeWhile(e => e.Kind == EntryKind.Folder).Count() == 4, "Folders are not first.");
         require(!tab.Remote.Items.Single(e => e.Name.StartsWith("caf", StringComparison.Ordinal)).IsUsable, "A name that is not UTF-8 counts as usable.");
         Choose(tab.Remote, "caf\uFFFD.txt");
@@ -230,7 +240,36 @@ internal static class FilesSelfTest
         await late;
         await settle(100);
         require(tab.Remote.Folder == "/data/demo/conf", "A late answer takes the pane elsewhere.");
+        // Reading again, as after a delete or a transfer, does not undo a folder that is being opened.
+        open = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Gate = ("/data/demo/slow", open);
+        var going = tab.Remote.Go("/data/demo/slow");
+        var reread = tab.Remote.Reload();
+        open.SetResult();
+        await reread;
+        await going;
+        require(tab.Remote.Folder == "/data/demo/slow", $"Reading again takes the pane back to {tab.Remote.Folder}.");
         server.Gate = null;
+
+        // A name that reads other than it is: shown with a mark, and left as shown it means the real one.
+        const string odd = "/data/demo/slow/log\u202egpj";
+        server.Folder(odd);
+        await tab.Remote.Go(odd);
+        require(tab.Remote.Folder == odd && tab.Remote.PathBox.Text == FileNames.Shown(odd) && !tab.Remote.PathBox.Text!.Contains('\u202e'), "The path box shows a name as it came.");
+        Key(tab.Remote.PathBox, Avalonia.Input.Key.Enter);
+        await settle(300);
+        require(tab.Remote.Folder == odd && tab.Remote.Note.Length == 0, $"Enter on the path as shown does not stay there: {tab.Remote.Note}");
+        tab.Remote.Up();
+        require(await Shows(tab.Remote, "/data/demo/slow"), "Up does not leave the folder.");
+        Choose(tab.Remote, RemotePath.Name(odd));
+        Key(tab.Remote.List, Avalonia.Input.Key.F2);
+        var offered = await Comes<NameWindow>();
+        require(offered is not null && offered.GetVisualDescendants().OfType<TextBox>().First().Text == FileNames.Shown(RemotePath.Name(odd)), "Renaming offers a name as it came.");
+        if (offered is not null) Press(offered, "確定");
+        await settle(300);
+        require(server.Nodes.ContainsKey(odd), "A name that was left as offered is changed.");
+        server.Nodes.Remove(odd);
+        await tab.Remote.Go("/data/demo");
 
         // Very many entries.
         for (var i = 0; i < 50_000; i++) server.Nodes[$"/data/demo/many/file-{i:00000}.log"] = new(RemoteKind.File, [], PretendFiles.Then);
@@ -313,6 +352,52 @@ internal static class FilesSelfTest
             Press(sure, "取消");
         }
         require(await Until(() => !tab.IsBusy) && !server.Nodes.ContainsKey("/data/demo/安裝包.zip"), "A refused upload was made.");
+
+        // A session does not leave production because its host is moved in the list.
+        var inProduction = window.Book.Now;
+        window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == host.Id ? h with { Group = null } : h)] });
+        require(window.Book.Now.PlaceOf(window.Book.Now.Hosts.First(h => h.Id == host.Id)) != Place.Production, "The host was not moved out of production.");
+        require(window.PlaceOf(tab) == Place.Production && window.PlaceOf(terminal) == Place.Production, "A tab that was signed in to production is shown as something else.");
+        Choose(tab.Local, "安裝包.zip");
+        Click(tab.UploadButton);
+        sure = await Comes<Ask>();
+        require(sure is not null && Says(sure, "正式環境"), "After the host was moved an upload starts without a question.");
+        sure?.Close();
+        await Until(() => !tab.IsBusy);
+        window.Book.Change(_ => inProduction);
+
+        // Given up while it was being counted, and the connection goes: it was cancelled, and is not planned again.
+        var cut = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Gate = ("/data/demo/slow", cut);
+        Choose(tab.Remote, "slow");
+        Click(tab.DownloadButton);
+        require(await Until(() => tab.IsBusy && tab.Panel.Contains("正在計算", StringComparison.Ordinal)), $"The download is not being planned: {tab.Panel}");
+        // Until the listing that is held has been asked for.
+        await settle(300);
+        Click(PanelButton("取消"));
+        cut.SetException(new RemoteFault(RemoteProblem.Lost, "lost"));
+        require(await Until(() => !tab.IsBusy) && tab.State == TabState.Ended && tab.Panel.Contains("已取消", StringComparison.Ordinal), $"A cancelled plan that lost its connection is kept: {tab.Panel}");
+        server.Gate = null;
+        tab.Pretend(server);
+        require(await Shows(tab.Remote, "/data/demo"), "The folder is not shown again.");
+
+        // A delete counts as work from the start: closing asks first.
+        var counted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Gate = ("/data/demo/slow", counted);
+        Choose(tab.Remote, "slow");
+        Key(tab.Remote.List, Avalonia.Input.Key.Delete);
+        require(await Until(() => tab.IsBusy), "A delete that is being counted does not count as work.");
+        window.Close(tab);
+        sure = await Comes<Ask>();
+        require(sure is not null && Says(sure, "刪除") && window.Tabs.Contains(tab), "A tab with a delete closes without a question.");
+        if (sure is not null) Press(sure, "取消");
+        await settle(200);
+        counted.SetResult();
+        sure = await Comes<Ask>();
+        require(sure is not null && tab.IsBusy, "The delete does not ask after counting.");
+        sure?.Close();
+        require(await Until(() => !tab.IsBusy) && server.Nodes.ContainsKey("/data/demo/slow"), "A refused delete was made, or still counts as work.");
+        server.Gate = null;
         // Files from the file manager of the system go onto the side of the host only.
         var dropped = await window.StorageProvider.TryGetFileFromPathAsync(Path.Combine(local, "安裝包.zip"));
         foreach (var (pane, counts) in new[] { (tab.Local, false), (tab.Remote, true) })

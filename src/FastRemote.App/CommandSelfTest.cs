@@ -135,7 +135,7 @@ internal static class CommandSelfTest
         return measured;
     }
 
-    public static async Task<string> Run(MainWindow window, Action<bool, string> require, Action<Window, string> save, Func<int, Task> settle)
+    public static async Task<string> Run(MainWindow window, string folder, Action<bool, string> require, Action<Window, string> save, Func<int, Task> settle)
     {
         var before = window.Book.Now;
         var account = new Account { Id = Guid.NewGuid(), Name = "指令測試", User = "ops", Protocol = Protocol.Ssh, Secret = [1] };
@@ -213,6 +213,13 @@ internal static class CommandSelfTest
         {
             closing.Close();
             await settle(400);
+            // A second close while the question is open asks no second one.
+            if (closing == window)
+            {
+                window.Close();
+                await settle(400);
+                require(window.OwnedWindows.OfType<Ask>().Count(w => w.IsVisible) == 1, "A second close asks a second time.");
+            }
             var sure = closing.OwnedWindows.OfType<Ask>().FirstOrDefault();
             require(sure is not null && commands.IsVisible && commands.Unfinished == 1 && sure.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains(title) == true), $"Closing did not ask: {title}");
             if (sure is null) return "";
@@ -231,10 +238,43 @@ internal static class CommandSelfTest
         Press(Find(commands, "再執行一次：失敗的 1 台"));
         await settle(300);
         require(commands.Run is null && commands.Checked.Count == 1 && commands.CommandBox.Text == "df -h / /var", "Running again does not start from the failed hosts and the same command.");
+        require(!commands.GetVisualDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible && b.Content is string text && text.StartsWith("加入正式環境", StringComparison.Ordinal)),
+            "Running the failed ones again offers to add production hosts that did not run.");
+        // The window is asked for again: without hosts it only comes up, with hosts they are added.
+        await window.RunCommands(null);
+        require(commands.Checked.Count == 1 && commands.CommandBox.Text == "df -h / /var", "Bringing the window up changes what is in it.");
+        await window.RunCommands([hosts[1].Id, hosts[7].Id]);
+        require(commands.Checked.Count == 2 && commands.Checked.Contains(hosts[1].Id) && !commands.Checked.Contains(hosts[7].Id) && commands.CommandBox.Text == "df -h / /var",
+            "Hosts that are asked for are not added, or a production host is checked by it.");
         commands.Close();
         await settle(200);
         require(window.Commands is null, "The window is kept after it closed.");
         await Refusals(window, account, [.. hosts.Take(3).Select(h => h.Id)], require, settle, Find, Press);
+
+        // A key file that was fine when the window opened and is not at the question: the host is not left out without a word.
+        var key = Path.Combine(folder, "commands-key");
+        using (var made = System.Security.Cryptography.RSA.Create(2048)) File.WriteAllText(key, made.ExportRSAPrivateKeyPem());
+        var keyed = window.Book.Now with
+        {
+            // The check of the refusals has left the account marked.
+            Accounts = [.. window.Book.Now.Accounts.Select(a => a.Id == account.Id ? a with { Refused = false } : a)],
+            Hosts = [.. window.Book.Now.Hosts.Select(h => h.Id == hosts[0].Id ? h with { KeyFile = key } : h)],
+        };
+        window.Book.Change(_ => keyed with { Hosts = [.. keyed.Hosts.Select(h => h.Id == hosts[0].Id ? h with { Allowed = keyed.AllowanceFor(h) } : h)] });
+        await window.RunCommands([hosts[0].Id, hosts[1].Id]);
+        commands = window.Commands!;
+        await settle(1500);
+        require(commands.Checked.Count == 2, $"With a key file {commands.Checked.Count} of 2 are checked.");
+        File.WriteAllText(key, "made up");
+        commands.CommandBox.Text = "true";
+        await settle(200);
+        Press(Find(commands, "下一步"));
+        await settle(900);
+        require(!commands.OwnedWindows.OfType<Ask>().Any() && commands.Checked.Count == 1
+            && commands.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.StartsWith("有 1 台勾選的主機現在不能執行", StringComparison.Ordinal) == true), "A host with a key file that cannot be used is left out without a word.");
+        commands.Close();
+        await settle(200);
+        File.Delete(key);
         window.Book.Change(_ => before);
         await Dispatcher.UIThread.InvokeAsync(() => { });
         return await Large(window, require, save, settle);

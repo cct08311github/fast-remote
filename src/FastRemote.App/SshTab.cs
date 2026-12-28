@@ -109,9 +109,6 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
     public FindBar Finder => _find;
     public SnippetList Snippets => _snippets;
 
-    /// <summary>The host as the list has it now.</summary>
-    private Host Listed => Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) ?? Host;
-
     private void Appearance()
     {
         var settings = Book.Now.SettingsOf(Listed);
@@ -173,9 +170,9 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
             return;
         }
         CloseSnippets();
-        if (snippet.RunNow && Book.Now.PlaceOf(Listed) == Place.Production)
+        if (snippet.RunNow && IsProduction)
         {
-            var whole = new ScrollViewer { MaxHeight = 170, Content = new SelectableTextBlock { Text = snippet.Text, FontFamily = Look.Fixed, TextWrapping = Avalonia.Media.TextWrapping.Wrap } };
+            var whole = new ScrollViewer { MaxHeight = 170, Content = MarkedCopy.Watch(new SelectableTextBlock { Text = snippet.Text, FontFamily = Look.Fixed, TextWrapping = Avalonia.Media.TextWrapping.Wrap }) };
             if (Window.Current != this || !await Ask.Show(Window.Front, $"在「{Host.Name}」直接執行「{snippet.Name}」？", "這是正式環境。指令送出後會立刻執行。", "執行", danger: true, more: whole)) return;
         }
         else if (Paste.Lines(snippet.Text) > 1)
@@ -301,12 +298,12 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
     /// <param name="careful">After an Enter that chose something: the same Enter held a moment must not say yes.</param>
     private Task<bool> MayPaste(string text, bool bracketed, bool careful)
     {
-        var production = Book.Now.PlaceOf(Host) == Place.Production;
+        var production = IsProduction;
         // The clipboard is read a moment after the key, and the person can have gone to another tab since.
         if (Window.Current != this) return Task.FromResult(false);
         if (bracketed && !production) return Task.FromResult(true);
         var lines = Paste.Lines(text);
-        var preview = new SelectableTextBlock { Text = string.Join('\n', Paste.Prepare(text, false).Split('\r').Take(8)), FontFamily = Look.Fixed, MaxHeight = 170 };
+        var preview = MarkedCopy.Watch(new SelectableTextBlock { Text = string.Join('\n', Paste.Prepare(text, false).Split('\r').Take(8)), FontFamily = Look.Fixed, MaxHeight = 170 });
         return Ask.Show(Window.Front, $"貼上 {lines} 行到「{Host.Name}」？", production ? "這是正式環境。每一行都可能立刻執行。" : "每一行都可能立刻執行。", "貼上", danger: production, careful: careful, more: preview);
     }
 

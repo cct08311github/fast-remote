@@ -33,7 +33,7 @@ internal sealed class SnippetList : Border
         DockPanel.SetDock(_note, Dock.Bottom);
         _list.Margin = new Thickness(0, 6, 0, 0);
         Child = body;
-        _filter.TextChanged += (_, _) => { if (IsVisible) Fill(); };
+        _filter.TextChanged += (_, _) => { if (IsVisible) Fill(0); };
         AddHandler(KeyDownEvent, (_, e) =>
         {
             if (e.Key == Key.Escape) _close();
@@ -54,7 +54,7 @@ internal sealed class SnippetList : Border
         _filter.Text = "";
         Say(null);
         IsVisible = true;
-        Fill();
+        Fill(0);
         FocusBox();
     }
 
@@ -65,20 +65,22 @@ internal sealed class SnippetList : Border
     /// <summary>After a change of the list of hosts, which the commands are part of.</summary>
     public void Refresh()
     {
-        if (IsVisible) Fill();
+        // What was chosen stays chosen, or nothing is: an Enter on its way must not run another command.
+        if (IsVisible) Fill(null);
     }
 
     public void Say(string? note) => (_note.Text, _note.IsVisible) = (note ?? "", note is not null);
 
-    private void Fill()
+    private void Fill(int? choose)
     {
+        var (before, chosen) = (_shown, _list.SelectedIndex);
         var wanted = (_filter.Text ?? "").Trim();
         bool Has(string text) => text.Contains(wanted, StringComparison.OrdinalIgnoreCase);
         var all = _offered();
         // The last entry, without a command, opens the editor.
         _shown = [.. all.Where(s => wanted.Length == 0 || Has(s.Name) || Has(s.Text)), null];
         _list.ItemsSource = _shown.Select(Item).ToArray();
-        _list.SelectedIndex = 0;
+        _list.SelectedIndex = choose ?? Snippet.ChosenAfter(before, chosen, _shown);
     }
 
     private ListBoxItem Item(Snippet? snippet)
@@ -124,4 +126,5 @@ internal sealed class SnippetList : Border
     /// <summary>For the self-test.</summary>
     public TextBox Box => _filter;
     public IReadOnlyList<Snippet?> Shown => _shown;
+    public int Chosen => _list.SelectedIndex;
 }

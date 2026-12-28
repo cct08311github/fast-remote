@@ -57,6 +57,11 @@ internal static class TerminalSelfTest
         find.Box.Text = "沒有這個";
         await settle(800);
         require(find.Counted == "找不到", $"Nothing found is not said: {find.Counted}.");
+        // An Enter that is quicker than the search for a new word.
+        find.Box.Text = "error";
+        Key(find.Box, Avalonia.Input.Key.Enter);
+        require(find.Counted == "尋找中…", $"Before the search has come back it says: {find.Counted}.");
+        await settle(800);
         // Another tab and back: what was typed into the search still does not go to the server.
         window.Select(other);
         window.Select(tab);
@@ -102,6 +107,14 @@ internal static class TerminalSelfTest
         await Open("");
         require(list.Shown.Count == 4, $"The list of commands has {list.Shown.Count} entries.");
         save(window, "snippets");
+        // The list changes elsewhere while one is chosen: it stays chosen, and when it goes nothing is.
+        Key(list.Box, Avalonia.Input.Key.Down);
+        window.Book.Change(i => i with { Snippets = commands[1..] });
+        require(list.Chosen == 0 && list.Shown[0]?.Id == commands[1].Id, $"A change of the list chooses another command: {list.Chosen}.");
+        window.Book.Change(i => i with { Snippets = commands[2..] });
+        Key(list.Box, Avalonia.Input.Key.Enter);
+        require(list.Chosen == -1 && list.IsVisible && window.OwnedWindows.OfType<Ask>().SingleOrDefault() is null && sent.Length == 0, "Enter runs a command that the person did not choose.");
+        window.Book.Change(i => i with { Snippets = commands });
         Key(list.Box, Avalonia.Input.Key.Escape);
         require(!list.IsVisible && Focused(view) && sent.Length == 0, "Escape does not close the saved commands.");
         await Open("df");
@@ -155,6 +168,27 @@ internal static class TerminalSelfTest
         require(window.Book.Now.Snippets.Count == 4, "Undo does not take a new command back.");
         editor.Close();
         await settle(200);
+
+        // A command that was changed elsewhere is not written over, and a text that is too long is not cut.
+        editor = new SnippetsWindow(window);
+        editor.Show(window);
+        await settle(300);
+        bool Says(string text) => editor.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text?.Contains(text, StringComparison.Ordinal) == true);
+        var tooLong = new string('a', Snippet.LongestText + 1);
+        Named<TextBox>("內容").Text = tooLong;
+        Press("儲存");
+        await settle(200);
+        require(Named<TextBox>("內容").Text == tooLong && Says("內容最多") && window.Book.Now.Snippets[0].Text == commands[0].Text, "A text that is too long is cut or saved.");
+        Named<TextBox>("內容").Text = "df -i";
+        window.Book.Change(i => i with { Snippets = [commands[0] with { Text = "df -k" }, .. commands[1..]] });
+        Press("儲存");
+        await settle(200);
+        require(Says("在別處改過了") && window.Book.Now.Snippets[0].Text == "df -k", "A command that was changed elsewhere is written over.");
+        editor.Close();
+        await settle(900);
+        editor.OwnedWindows.OfType<Ask>().SingleOrDefault()?.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == "放棄").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await settle(300);
+        require(!editor.IsVisible, "The editor does not close.");
 
         // The size of the letters.
         window.Select(tab);

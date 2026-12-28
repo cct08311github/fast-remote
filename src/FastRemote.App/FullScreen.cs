@@ -216,6 +216,6 @@ internal sealed partial class MainWindow
     {
         if (!_bar.IsVisible || _shown is not { } tab) return;
         _bar.Hint(FullScreenRule.Hint(_isHotKeyRefused, "F11 或 Ctrl+Alt+Break 離開"));
-        _bar.Show(tab, Book.Now.PlaceOf(tab.Host));
+        _bar.Show(tab, PlaceOf(tab));
     }
 }

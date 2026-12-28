@@ -29,6 +29,8 @@ internal sealed class CommandWindow : Window, ICommandWorld
     private readonly TextBlock _noHosts = Look.Paragraph("清單裡沒有 SSH 主機。", Look.Quiet);
     // Production hosts that could be checked and are not.
     private int _productionLeft;
+    // After "run again", the hosts that run again: only those are meant by the button for production.
+    private HashSet<Guid>? _rerun;
     private bool _refreshPosted;
     private readonly TextBlock _chosen = Look.Text("", size: 13, weight: FontWeight.SemiBold);
     private readonly TextBox _command = new()
@@ -62,7 +64,7 @@ internal sealed class CommandWindow : Window, ICommandWorld
         _main = main;
         (Title, Width, Height, MinWidth, MinHeight, WindowStartupLocation, ShowInTaskbar) = ("執行指令", 1000, 700, 780, 500, WindowStartupLocation.CenterOwner, false);
         Icon = main.Icon;
-        _production = Look.Button("", () => CheckMany(r => r.Place == Place.Production));
+        _production = Look.Button("", () => CheckMany(r => r.Place == Place.Production && IsOfProductionButton(r.Id)));
         _stopAll = Look.Button("全部中斷", StopAll, "danger");
         _againFailed = Look.Button("", () => Again(failedOnly: true));
         _againAll = Look.Button("再執行一次：全部", () => Again(failedOnly: false));
@@ -135,7 +137,7 @@ internal sealed class CommandWindow : Window, ICommandWorld
                 SshProblem.KeyFileLocked => CommandProblem.KeyFileLocked,
                 _ => CommandProblem.Other,
             };
-            throw new CommandConnectFailure(problem, failure.SignInBegan, failure);
+            throw new CommandConnectFailure(problem, failure.SignInBegan, failure) { PasswordSent = failure.PasswordSent };
         }
         finally { if (password is not null) System.Security.Cryptography.CryptographicOperations.ZeroMemory(password); }
     }
@@ -152,8 +154,10 @@ internal sealed class CommandWindow : Window, ICommandWorld
         var now = _main.Book.Now;
         _listed = hosts ?? [.. now.Hosts.Where(h => h.Protocol == Protocol.Ssh).Select(h => h.Id)];
         _checked.Clear();
-        if (hosts is not null)
-            _checked.UnionWith(now.Hosts.Where(h => hosts.Contains(h.Id) && now.PlaceOf(h) != Place.Production).Select(h => h.Id));
+        if (hosts is not null) Check(hosts);
+        _rerun = null;
+        // What was found in a key file can be of another day.
+        _keys.Clear();
         Content = _prepare;
         _unseen.IsVisible = false;
         _problem.Text = "";
@@ -161,6 +165,27 @@ internal sealed class CommandWindow : Window, ICommandWorld
         ShowHosts();
         return true;
     }
+
+    /// <summary>The same for a window that may be at its first step already: what it has there stays, and the hosts are added.</summary>
+    public bool TryAdd(IReadOnlyList<Guid>? hosts)
+    {
+        if (_run is not null) return false;
+        if (hosts is null) return true;
+        var listed = _listed.ToHashSet();
+        _listed = [.. _listed, .. hosts.Where(id => !listed.Contains(id))];
+        _rerun?.UnionWith(hosts);
+        Check(hosts);
+        ShowHosts();
+        return true;
+    }
+
+    private void Check(IReadOnlyList<Guid> hosts)
+    {
+        var (now, wanted) = (_main.Book.Now, hosts.ToHashSet());
+        _checked.UnionWith(now.Hosts.Where(h => wanted.Contains(h.Id) && now.PlaceOf(h) != Place.Production).Select(h => h.Id));
+    }
+
+    private bool IsOfProductionButton(Guid id) => _rerun?.Contains(id) ?? true;
 
     private Control MakePrepare()
     {
@@ -297,6 +322,8 @@ internal sealed class CommandWindow : Window, ICommandWorld
                 if (i >= _items.Count || _items[i].Id != next[i].Id) _items.Insert(i, next[i]);
                 else if (_items[i] != next[i]) _items[i] = next[i];
         }
+        // A host that is gone from the list, or is no SSH host any more, is not checked out of sight.
+        _checked.IntersectWith(next.Select(r => r.Id));
         _noHosts.IsVisible = _items.Count == 0;
         ShowMarks();
     }
@@ -315,7 +342,7 @@ internal sealed class CommandWindow : Window, ICommandWorld
             // Nothing changes when the box only follows what is kept already.
             var changed = box.IsChecked == true ? _checked.Add(row.Id) : _checked.Remove(row.Id);
             if (!changed) return;
-            if (row.Place == Place.Production && row.Why is null) _productionLeft += box.IsChecked == true ? -1 : 1;
+            if (row.Place == Place.Production && row.Why is null && IsOfProductionButton(row.Id)) _productionLeft += box.IsChecked == true ? -1 : 1;
             ShowCount();
         };
         return box;
@@ -326,7 +353,7 @@ internal sealed class CommandWindow : Window, ICommandWorld
     {
         foreach (var container in _rows.GetRealizedContainers())
             if (container is ContentPresenter { Content: HostRow row, Child: CheckBox box }) box.IsChecked = _checked.Contains(row.Id);
-        _productionLeft = _items.Count(r => r.Place == Place.Production && r.Why is null && !_checked.Contains(r.Id));
+        _productionLeft = _items.Count(r => r.Place == Place.Production && r.Why is null && !_checked.Contains(r.Id) && IsOfProductionButton(r.Id));
         ShowCount();
     }
 
@@ -349,21 +376,37 @@ internal sealed class CommandWindow : Window, ICommandWorld
         if (_asking) return;
         var typed = _command.Text ?? "";
         var command = Snippet.Cleaned(typed);
-        var now = _main.Book.Now;
-        var lookup = new HostLookup(now);
-        var targets = Listed().Where(h => _checked.Contains(h.Id)).Select(h => (Host: h, Own: lookup.For(h)))
-            .Where(x => WhyNot(x.Own, x.Host) is null).Select(x => CommandRun.TargetOf(x.Own, x.Host)).ToArray();
         _problem.Text = command.Trim().Length == 0 ? "請輸入指令。"
             // A command that is cut would be another command.
-            : typed.ReplaceLineEndings("\n").Length > Snippet.LongestText ? $"指令太長，最多 {Snippet.LongestText:N0} 個字元。"
-            : targets.Length == 0 ? "請勾選至少一台主機。" : "";
+            : typed.ReplaceLineEndings("\n").Length > Snippet.LongestText ? $"指令太長，最多 {Snippet.LongestText:N0} 個字元。" : "";
         if (_problem.Text.Length > 0) return;
 
         var limit = Limits[Math.Max(0, _limit.SelectedIndex)];
-        var production = targets.Count(t => t.Place == Place.Production);
+        CommandTarget[] targets;
         _asking = true;
         try
         {
+            // A key file can have changed since it was looked at.
+            var files = Connector is null ? Listed().Where(h => _checked.Contains(h.Id)).Select(h => h.KeyFile).OfType<string>().Distinct(StringComparer.Ordinal).ToArray() : [];
+            if (files.Length > 0)
+            {
+                var states = await Task.Run(() => files.Select(path => (path, state: SshOneCommand.StateOfKeyFile(path))).ToArray());
+                if (_closed || _run is not null) return;
+                foreach (var (path, state) in states) _keys[path] = state;
+            }
+            var lookup = new HostLookup(_main.Book.Now);
+            var chosen = Listed().Where(h => _checked.Contains(h.Id)).Select(h => (Host: h, Own: lookup.For(h))).ToArray();
+            // None is left out without a word: what was checked is what the person takes to run.
+            var cannot = chosen.Count(x => WhyNot(x.Own, x.Host) is not null);
+            _problem.Text = cannot > 0 ? $"有 {cannot} 台勾選的主機現在不能執行，請看過清單後再按一次。"
+                : chosen.Length == 0 ? "請勾選至少一台主機。" : "";
+            if (_problem.Text.Length > 0)
+            {
+                ShowHosts();
+                return;
+            }
+            targets = [.. chosen.Select(x => CommandRun.TargetOf(x.Own, x.Host))];
+            var production = targets.Count(t => t.Place == Place.Production);
             var yes = production > 0 ? $"在 {targets.Length} 台執行，含正式環境 {production} 台" : $"在 {targets.Length} 台執行";
             if (!await Ask.Show(this, $"在 {targets.Length} 台主機執行這個指令？", $"指令送出後會立刻執行。每台的時間上限：{limit.Name}。", yes, danger: production > 0, careful: true, more: Summary(command, targets))) return;
         }
@@ -385,14 +428,14 @@ internal sealed class CommandWindow : Window, ICommandWorld
             var dangerous = target.Place == Place.Production;
             var text = new TextBlock
             {
-                Text = $"{target.Host.Name}　{target.Account.User}@{Inventory.PlaceText(target.Host)}{(dangerous ? "　正式環境" : "")}", TextWrapping = TextWrapping.Wrap,
+                Text = $"{CommandText.Line(target.Host.Name, 200)}　{CommandText.Line(target.Account.User, 200)}@{Inventory.PlaceText(target.Host)}{(dangerous ? "　正式環境" : "")}", TextWrapping = TextWrapping.Wrap,
                 Foreground = dangerous ? Look.Danger : Look.Ink, FontWeight = dangerous ? FontWeight.SemiBold : FontWeight.Normal,
             };
             var row = new DockPanel { Children = { new Border { Child = Look.Square(target.Place), Margin = new Thickness(0, 0, 8, 0) }, text } };
             DockPanel.SetDock(row.Children[0], Dock.Left);
             list.Children.Add(row);
         }
-        var all = Look.Column(8, Framed(new SelectableTextBlock { Text = command, FontFamily = Look.Fixed, TextWrapping = TextWrapping.Wrap }, 140), Framed(list, 170));
+        var all = Look.Column(8, Framed(MarkedCopy.Watch(new SelectableTextBlock { Text = command, FontFamily = Look.Fixed, TextWrapping = TextWrapping.Wrap }), 140), Framed(list, 170));
         var production = targets.Count(t => t.Place == Place.Production);
         if (production > 0)
         {
@@ -593,13 +636,7 @@ internal sealed class CommandWindow : Window, ICommandWorld
     {
         var block = new SelectableTextBlock { Text = text, Foreground = brush, TextWrapping = TextWrapping.Wrap };
         if (fixedWidth) block.FontFamily = Look.Fixed;
-        // Also Ctrl+C and the menu leave the mark for the clipboard history.
-        block.CopyingToClipboard += async (_, e) =>
-        {
-            e.Handled = true;
-            await MarkedCopy.Put(block, block.SelectedText);
-        };
-        return block;
+        return MarkedCopy.Watch(block);
     }
 
     private async void StopAll()
@@ -625,6 +662,7 @@ internal sealed class CommandWindow : Window, ICommandWorld
         TryPrepare(hosts);
         // The others of the list can still be chosen.
         _listed = listed;
+        _rerun = [.. hosts];
         ShowHosts();
         _command.Text = command;
         _limit.SelectedIndex = Math.Max(0, Array.FindIndex(Limits, l => l.Value == run.Limit));

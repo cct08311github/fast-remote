@@ -66,6 +66,10 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
     private Task? _running, _finishing;
     private readonly CancellationTokenSource _closing = new();
     private CancellationTokenSource? _work;
+    // The work is all on this computer, and goes on without the connection.
+    private bool _worksHere;
+    // What is using the connection besides a transfer: a delete, and the removal of unfinished files.
+    private Task _deleting = Task.CompletedTask, _tidying = Task.CompletedTask;
     private Link? _link;
     private SshDestination? _shownFor;
     private string _home = "/";
@@ -140,7 +144,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
 
     public override bool IsFiles => true;
     public override bool IsWaitingForAnswer => base.IsWaitingForAnswer || _asking > 0;
-    public override bool IsBusy => _active is not null || _again is not null || _queue.Count > 0;
+    public override bool IsBusy => _active is not null || _again is not null || _queue.Count > 0 || _work is not null || !_tidying.IsCompleted;
     protected override Control Screen => _screen;
 
     // For the self-test.
@@ -150,9 +154,6 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
     public bool IsTransferring => _timer.IsEnabled;
     public Button UploadButton => _upload;
     public Button DownloadButton => _download;
-
-    /// <summary>The host as the list has it now.</summary>
-    private Host Listed => Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) ?? Host;
 
     protected override void AfterListChanged() => _remote.Title.Text = Listed.Name;
 
@@ -389,9 +390,12 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
 
     private async Task ReadHome(Link link, string? folder)
     {
-        try { _home = await Task.Run(() => link.Files.Home(_closing.Token)); }
-        catch (Exception problem) when (problem is RemoteFault or OperationCanceledException) { _home = "/"; }
+        string home;
+        try { home = await Task.Run(() => link.Files.Home(_closing.Token)); }
+        catch (Exception problem) when (problem is RemoteFault or OperationCanceledException) { home = "/"; }
+        // Too late for this one: the folder of another connection is not to be replaced.
         if (_link != link) return;
+        _home = home;
         await _remote.Go(folder ?? _home);
         ShowChoices();
     }
@@ -409,7 +413,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
     {
         if (_link is not { } link) return;
         _link = null;
-        _work?.Cancel();
+        if (!_worksHere) _work?.Cancel();
         // Saying goodbye can take a while when the server is gone.
         if (link.Owner is { } owner) Task.Run(owner.Dispose);
     }
@@ -445,14 +449,20 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         _active?.Stop.Cancel();
         var link = _link;
         _link = null;
-        if (_running is { } running)
-        {
-            try { await running; }
-            catch (Exception problem) when (problem is not OutOfMemoryException) { /* It is over in any case. */ }
-        }
+        // All of them were told to stop, and until they have they use the connection.
+        await Over(_running);
+        await Over(_deleting);
+        await Over(_tidying);
         if (_active is { Transfer: not null } active) await Clean(active, link);
         _active = null;
         if (link?.Owner is { } owner) await Task.Run(owner.Dispose);
+    }
+
+    private static async Task Over(Task? work)
+    {
+        if (work is null) return;
+        try { await work; }
+        catch (Exception problem) when (problem is not OutOfMemoryException) { /* It is over in any case, and who started it says how. */ }
     }
 
     // Transfers
@@ -488,8 +498,9 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
             {
                 if (_again is { } first) _again = null;
                 else if (!_queue.TryDequeue(out first)) break;
-                _active = new(first);
-                await Start(_active);
+                var active = _active = new(first);
+                try { await Start(active); }
+                catch (Exception problem) when (problem is not OutOfMemoryException) { await Broke(active, problem); }
             }
         }
         finally
@@ -553,10 +564,14 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         catch (Exception problem) when (problem is OperationCanceledException && stop.IsCancellationRequested) { Over("已取消，沒有傳輸任何東西。"); return; }
         catch (Exception problem) when (problem is OperationCanceledException or RemoteFault { Problem: RemoteProblem.Lost })
         {
-            // Nothing has been made yet, so it is planned again after the next sign-in.
-            Over(null);
             if (_isClosed) return;
-            _again = job;
+            // Nothing has been made yet. Unless the person had given it up, it is planned again after the next sign-in.
+            if (stop.IsCancellationRequested) Over("已取消，沒有傳輸任何東西。");
+            else
+            {
+                Over(null);
+                _again = job;
+            }
             LostConnection(link);
             return;
         }
@@ -576,7 +591,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
 
         active.Plan = plan;
         var conflicts = new Conflicts(plan);
-        var isProduction = job.Direction == Direction.Upload && Book.Now.PlaceOf(Listed) == Place.Production;
+        var isProduction = job.Direction == Direction.Upload && IsProduction;
         if (conflicts.Items.Count > 0 || isProduction)
         {
             ShowPanel();
@@ -602,8 +617,21 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
     {
         if (_link is not { } link) return;
         active.IsPaused = false;
-        await Drive(active, link);
+        try { await Drive(active, link); }
+        catch (Exception problem) when (problem is not OutOfMemoryException) { await Broke(active, problem); }
         Kick();
+    }
+
+    /// <summary>A transfer that something unexpected ended is not left as the one under way, which would hold up the rest.</summary>
+    private async Task Broke(Active active, Exception problem)
+    {
+        _timer.Stop();
+        if (_isClosed || _active != active) return;
+        if (active.Transfer is not null) await Clean(active, _link);
+        if (_isClosed) return;
+        var left = active.Transfer is { HasUnfinished: true } ? FileList.LeftUnfinished(active.Job.Direction) : "。";
+        _active = null;
+        Say(new($"傳輸因為未預期的錯誤停止（{problem.GetType().Name}）{left}", []), "");
     }
 
     private async Task Drive(Active active, Link link)
@@ -641,7 +669,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         if (_isClosed) return;
         var result = WorkResult.Of(active.Plan!, transfer, cancelled);
         if (broken is not null) result = result with { Line = broken + result.Line };
-        if (transfer.HasUnfinished) result = result with { Line = result.Line + "。主機上可能留下未完成的暫存檔（.part）" };
+        if (transfer.HasUnfinished) result = result with { Line = result.Line + FileList.LeftUnfinished(active.Job.Direction) };
         _active = null;
         Say(result);
         await (active.Job.Direction == Direction.Download ? _local : _remote).Reload();
@@ -656,8 +684,10 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
     {
         var files = Destination == active.Job.Destination ? link?.Files : null;
         using var enough = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        try { await Task.Run(() => active.Transfer!.Clean(files, enough.Token)); }
-        catch (Exception problem) when (problem is not OutOfMemoryException) { /* What is left is said by HasUnfinished. */ }
+        var removing = Task.Run(() => active.Transfer!.Clean(files, enough.Token));
+        _tidying = Task.WhenAll(_tidying, removing);
+        // What is left is said by HasUnfinished.
+        await Over(removing);
     }
 
     private void Cancel()
@@ -674,7 +704,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         await Clean(active, _link);
         if (_isClosed) return;
         var result = WorkResult.Of(plan, transfer, cancelled: true);
-        if (transfer.HasUnfinished) result = result with { Line = result.Line + "。主機上可能留下未完成的暫存檔（.part）" };
+        if (transfer.HasUnfinished) result = result with { Line = result.Line + FileList.LeftUnfinished(active.Job.Direction) };
         Say(result);
         Kick();
     }
@@ -767,6 +797,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         var isLocal = pane == _local;
         var link = _link;
         if (pane.Folder is not { } folder || pane.Chosen is not [var entry] || !isLocal && link is null || !Window.MayAsk(this)) return;
+        if (isLocal && FileNames.AnyLosesItsEnd(entry.Path)) { pane.Say("沒有改名：名稱結尾有點或空白，Windows 會當成另一個檔案。"); return; }
         var name = await NameWindow.Ask(Window.Front, "重新命名", entry.Name, typed => Unusable(isLocal, typed));
         if (name is null || name == entry.Name || _isClosed || pane.Folder != folder || !isLocal && !IsStillThere(link!)) return;
         await Do(pane, "沒有改名", async () =>
@@ -829,13 +860,19 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         if (isLocal && !OperatingSystem.IsWindows()) return;
         var work = _work = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
         var stop = work.Token;
+        _worksHere = isLocal;
         try
         {
             pane.Working("正在計算要刪除多少…");
             RemoteItem[] items = [.. chosen.Select(e => e.Remote).OfType<RemoteItem>()];
             string[] paths = [.. chosen.Select(e => e.Path)];
             WorkCount? count;
-            try { count = await Task.Run(async () => isLocal ? FileList.CountLocal(paths, stop) : await FileWork.Count(link!.Files, items, stop).ConfigureAwait(false), stop); }
+            try
+            {
+                var counting = Task.Run(async () => isLocal ? FileList.CountLocal(paths, stop) : await FileWork.Count(link!.Files, items, stop).ConfigureAwait(false), stop);
+                _deleting = counting;
+                count = await counting;
+            }
             catch (PlanRefused refused) { pane.Say($"沒有刪除：{refused.Message}"); return; }
             catch (Exception problem) when (problem is RemoteFault or IOException or UnauthorizedAccessException) { pane.Say("沒有刪除：無法數清楚要刪除的項目。"); return; }
             if (count is null) { pane.Say("沒有刪除：項目太多，請分批刪除。"); return; }
@@ -843,14 +880,17 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
             bool IsWanted() => !stop.IsCancellationRequested && pane.Folder == folder && (isLocal ? !_isClosed : IsStillThere(link!));
             if (!await WaitForTurn(IsWanted)) return;
             var names = string.Join('\n', chosen.Take(5).Select(e => $"「{e.Shown}」")) + (chosen.Count > 5 ? $"\n等 {chosen.Count:N0} 個" : "");
-            var what = $"{count.Folders:N0} 個資料夾、{count.Files:N0} 個檔案";
+            var what = count.Amount;
+            var unread = count.Warning is { } warning ? $"\n{warning}" : "";
             var yes = isLocal
-                ? await Ask.Show(Window.Front, $"把 {what}移到資源回收筒？", $"{names}\n放不進資源回收筒的項目不會刪除。如果 Windows 詢問是否永久刪除，選「否」就會保留。", "移到資源回收筒", danger: true)
-                : await Ask.Show(Window.Front, $"從「{Listed.Name}」刪除 {what}？", $"{names}\n主機上沒有資源回收筒，刪掉就找不回來。{(Book.Now.PlaceOf(Listed) == Place.Production ? "\n這是正式環境。" : "")}", "刪除", danger: true);
+                ? await Ask.Show(Window.Front, $"把 {what}移到資源回收筒？", $"{names}\n放不進資源回收筒的項目不會刪除。如果 Windows 詢問是否永久刪除，選「否」就會保留。{unread}", "移到資源回收筒", danger: true)
+                : await Ask.Show(Window.Front, $"從「{Listed.Name}」刪除 {what}？", $"{names}\n主機上沒有資源回收筒，刪掉就找不回來。{unread}{(IsProduction ? "\n這是正式環境。" : "")}", "刪除", danger: true);
             if (!yes || !IsWanted()) return;
             pane.Working(isLocal ? "正在移到資源回收筒…" : "正在刪除…");
             var owner = Window.Front.TryGetPlatformHandle()?.Handle ?? 0;
-            var report = isLocal && OperatingSystem.IsWindows() ? await RecycleBin.Move(paths, owner, stop) : await Task.Run(() => FileWork.DeleteTree(link!.Files, items, stop));
+            var deleting = isLocal && OperatingSystem.IsWindows() ? RecycleBin.Move(paths, owner, stop) : Task.Run(() => FileWork.DeleteTree(link!.Files, items, stop));
+            _deleting = deleting;
+            var report = await deleting;
             if (_isClosed) return;
             Say(WorkResult.Of(report, recycled: isLocal), "先前的刪除：");
             await pane.Reload();

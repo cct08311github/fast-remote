@@ -297,7 +297,8 @@ internal sealed class PanesPanel : Panel
             if (_name.Text != (says.Name ?? "")) _name.Text = says.Name ?? "";
             if (_user.Text != (says.User ?? "")) _user.Text = says.User ?? "";
             var (weight, ink) = isCurrent ? (FontWeight.SemiBold, Look.Ink) : (FontWeight.Normal, Look.Quiet);
-            if (_name.FontWeight != weight) (_name.FontWeight, _name.Foreground) = (weight, ink);
+            if (_name.FontWeight != weight) _name.FontWeight = weight;
+            if (_name.Foreground != ink) _name.Foreground = ink;
             var edge = isCurrent ? Look.Focus : Look.Line;
             if (Frame.BorderBrush != edge) Frame.BorderBrush = edge;
             Set(_head, isCurrent ? Look.Selected : Look.Frame);

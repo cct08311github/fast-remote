@@ -25,7 +25,7 @@ internal sealed partial class MainWindow
     {
         var listed = Book.Now.Hosts.FirstOrDefault(h => h.Id == tab.Host.Id);
         var user = tab.Typed ?? (tab.Another ? "其他帳號" : listed is null ? "" : Book.Now.AccountOf(listed)?.User ?? "");
-        return new(Book.Now.PlaceOf(tab.Host), tab.Host.Name, user, tab.IsFiles, tab.IsWaitingForAnswer);
+        return new(PlaceOf(tab), tab.Host.Name, user, tab.IsFiles, tab.IsWaitingForAnswer);
     }
 
     /// <summary>A press in a place that is not in front. It chooses the tab there, as a press on its head does.</summary>

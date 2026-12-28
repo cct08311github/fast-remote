@@ -39,6 +39,9 @@ internal sealed class FilePane : Border
     private FileColumn _column = FileColumn.Name;
     private bool _descending, _narrow;
     private CancellationTokenSource? _reading;
+    // The read under way, and what it is of.
+    private string? _goingTo;
+    private Task _going = Task.CompletedTask;
     private string? _problem, _working;
 
     public FilePane(string title, Control? places = null)
@@ -79,19 +82,23 @@ internal sealed class FilePane : Border
         DockPanel.SetDock(_note, Dock.Bottom);
         Child = new DockPanel { Children = { _head, _line, header, _note, new Panel { Children = { _list, _empty } } } };
         (Background, BorderBrush, BorderThickness) = (Look.Card, Look.Line, new Thickness(1));
+        MarkedCopy.Watch(_path);
 
         _path.KeyDown += (_, e) =>
         {
             if (e.Key == Key.Enter)
             {
                 e.Handled = true;
-                if (Resolve?.Invoke(_path.Text ?? "") is { } to) _ = Go(to);
+                // Untouched, it means the folder it stands for and not the marks that show what is in its name.
+                var typed = _path.Text ?? "";
+                var to = _shown is { } now && typed == FileNames.Shown(now.Folder) ? now.Folder : Resolve?.Invoke(typed);
+                if (to is not null) _ = Go(to);
                 else Say("這不是可以開啟的路徑。");
             }
             else if (e.Key == Key.Escape)
             {
                 e.Handled = true;
-                _path.Text = _shown?.Folder ?? "";
+                ShowPath();
                 _list.Focus();
             }
         };
@@ -159,14 +166,22 @@ internal sealed class FilePane : Border
         if (_shown is { } now && Above(now.Folder) is { } parent && parent != now.Folder) _ = Go(parent);
     }
 
-    public Task Reload() => _shown is { } now ? Go(now.Folder, keep: true) : Task.CompletedTask;
+    /// <summary>Reads what is shown again. A folder that is being opened meanwhile is left to arrive instead.</summary>
+    public Task Reload() =>
+        _reading is not null && _goingTo != _shown?.Folder ? _going : _shown is { } now ? Go(now.Folder, keep: true) : Task.CompletedTask;
 
     /// <param name="folder">The folder to show.</param>
     /// <param name="keep">The same folder again: the scroll place and what is chosen, by name, stay.</param>
-    public async Task Go(string folder, bool keep = false)
+    public Task Go(string folder, bool keep = false)
     {
         _reading?.Cancel();
         var reading = _reading = new CancellationTokenSource();
+        _goingTo = folder;
+        return _going = Load(folder, keep, reading);
+    }
+
+    private async Task Load(string folder, bool keep, CancellationTokenSource reading)
+    {
         _problem = null;
         ShowNote();
         var (column, descending) = (_column, _descending);
@@ -196,16 +211,14 @@ internal sealed class FilePane : Border
         if (list is null)
         {
             _problem = problem;
-            _path.Text = _shown?.Folder ?? "";
+            ShowPath();
             ShowNote();
             return;
         }
         var chosen = keep && _shown?.Folder == list.Folder ? _list.Selection.SelectedItems.OfType<FileEntry>().Select(e => e.Name).ToHashSet(StringComparer.Ordinal) : null;
         var at = _list.Scroll?.Offset ?? default;
         _shown = list;
-        _path.Text = list.Folder;
-        _path.CaretIndex = list.Folder.Length;
-        ToolTip.SetTip(_path, list.Folder);
+        ShowPath();
         // The list can have been sorted another way while the folder was read.
         if ((column, descending) != (_column, _descending)) sorted = FileList.Sort(list.Items, _column, _descending);
         Show(sorted, chosen);
@@ -221,9 +234,17 @@ internal sealed class FilePane : Border
         _shown = null;
         _problem = null;
         Show([], null);
-        _path.Text = "";
-        ToolTip.SetTip(_path, null);
+        ShowPath();
         ShowNote();
+    }
+
+    /// <summary>The path of what is shown, with characters that change how it reads made visible.</summary>
+    private void ShowPath()
+    {
+        var path = FileNames.Shown(_shown?.Folder ?? "");
+        _path.Text = path;
+        _path.CaretIndex = path.Length;
+        ToolTip.SetTip(_path, _shown is null ? null : path);
     }
 
     public void Say(string problem)

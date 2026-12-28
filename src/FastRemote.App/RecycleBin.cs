@@ -61,6 +61,8 @@ internal sealed partial class OnlyRecycle : IFileOperationProgressSink
 {
     private const uint RecycleIfPossible = 0x80;
     private const int Abort = unchecked((int)0x80004004);
+    // COPYENGINE_S_USER_IGNORED and COPYENGINE_S_NOT_HANDLED: successes of an item that was left where it is.
+    private const int Ignored = 0x00270005, NotHandled = 0x00270003;
 
     public bool Refused { get; private set; }
     /// <summary>Something was deleted and is not in the bin.</summary>
@@ -84,7 +86,7 @@ internal sealed partial class OnlyRecycle : IFileOperationProgressSink
     public int PostDeleteItem(uint flags, nint item, int result, nint made)
     {
         // What went into the bin is named as made there; nothing is named for what is gone for good.
-        if (result >= 0 && made == 0) Destroyed = true;
+        if (result >= 0 && result is not (Ignored or NotHandled) && made == 0) Destroyed = true;
         return 0;
     }
 
@@ -139,14 +141,17 @@ internal static partial class RecycleBin
     private static string? One(string path, nint owner, out bool destroyed)
     {
         destroyed = false;
+        // Windows drops such an ending on the way, and would delete whatever has the shorter name.
+        if (FileNames.AnyLosesItsEnd(path)) return "名稱結尾有點或空白，Windows 會當成另一個檔案，沒有刪除";
         var full = Path.GetFullPath(path);
         if (Path.GetPathRoot(full) is not { Length: > 0 } root || root.StartsWith(@"\\", StringComparison.Ordinal) || new DriveInfo(root).DriveType != DriveType.Fixed) return NoBin;
         var (kind, wanted) = (new Guid("3ad05575-8857-4850-9277-11b85bdb8e09"), typeof(IFileOperation).GUID);
         Marshal.ThrowExceptionForHR(CoCreateInstance(in kind, 0, 1, in wanted, out var operation));
-        var itemId = new Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe");
-        Marshal.ThrowExceptionForHR(SHCreateItemFromParsingName(full, 0, in itemId, out var item));
+        var item = nint.Zero;
         try
         {
+            var itemId = new Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe");
+            Marshal.ThrowExceptionForHR(SHCreateItemFromParsingName(full, 0, in itemId, out item));
             var sink = new OnlyRecycle();
             Marshal.ThrowExceptionForHR(operation.SetOperationFlags(Flags));
             if (owner != 0) Marshal.ThrowExceptionForHR(operation.SetOwnerWindow(owner));
@@ -162,9 +167,19 @@ internal static partial class RecycleBin
             if (sink.Refused) return "放不進資源回收筒，沒有刪除";
             return result < 0 || aborted || isThere ? "沒有刪除（已取消、使用中，或沒有權限）" : null;
         }
-        finally { Marshal.Release(item); }
+        finally
+        {
+            try
+            {
+                if (item != 0) Marshal.Release(item);
+            }
+            // Here, on the thread that made it, and not some time later on the thread of the finalizer.
+            finally { ((ComObject)(object)operation).FinalRelease(); }
+        }
     }
 
-    [LibraryImport("ole32")] private static partial int CoCreateInstance(in Guid kind, nint outer, uint context, in Guid wanted, out IFileOperation result);
+    [LibraryImport("ole32")] private static partial int CoCreateInstance(in Guid kind, nint outer, uint context, in Guid wanted,
+        // Its own wrapper, which alone can be released by hand.
+        [MarshalUsing(typeof(UniqueComInterfaceMarshaller<IFileOperation>))] out IFileOperation result);
     [LibraryImport("shell32", StringMarshalling = StringMarshalling.Utf16)] private static partial int SHCreateItemFromParsingName(string path, nint context, in Guid wanted, out nint item);
 }
