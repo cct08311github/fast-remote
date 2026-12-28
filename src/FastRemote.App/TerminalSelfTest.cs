@@ -167,6 +167,33 @@ internal static class TerminalSelfTest
         await settle(300);
         await clipboard.ClearAsync();
 
+        // A command written with a line end at its end: one that only pastes does not run by it, another runs once.
+        Snippet[] ended =
+        [
+            new() { Id = Guid.NewGuid(), Name = "只貼上", Text = "uptime\n" },
+            new() { Id = Guid.NewGuid(), Name = "直接跑", Text = "whoami\r\n", RunNow = true },
+        ];
+        window.Book.Change(i => i with { Snippets = [.. commands, .. ended] });
+        foreach (var isBracketed in new[] { false, true })
+        {
+            window.Select(tab);
+            tab.Pretend(isBracketed ? "\e[?2004h" : "\e[?2004l");
+            sent = "";
+            await Open("只貼上");
+            Key(list.Box, Avalonia.Input.Key.Enter);
+            await settle(300);
+            require(sent == (isBracketed ? "\e[200~uptime\e[201~" : "uptime") && !window.OwnedWindows.OfType<Ask>().Any(), $"A command that only pastes was sent as {sent.Length} characters.");
+        }
+        tab.Pretend("\e[?2004l");
+        sent = "";
+        await Open("直接跑");
+        Key(list.Box, Avalonia.Input.Key.Enter);
+        await settle(900);
+        window.OwnedWindows.OfType<Ask>().SingleOrDefault()?.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == "執行").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await settle(300);
+        require(sent == "whoami\r", $"A command with a line end runs as {sent.Length} characters.");
+        window.Book.Change(i => i with { Snippets = commands });
+
         window.Select(tab);
         sent = "";
         await Open("暫存");

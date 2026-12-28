@@ -130,6 +130,23 @@ public sealed class EdgeRuleTests
     [InlineData("a\nb", true)]
     public void TextWithAnyLineEndRuns(string text, bool ends) => Assert.Equal(ends, Paste.EndsALine(text));
 
+    [Theory]
+    [InlineData("uptime\n", "uptime")]
+    [InlineData("uptime\r", "uptime")]
+    [InlineData("uptime\r\n\r\n", "uptime")]
+    [InlineData("uptime\f", "uptime")]
+    [InlineData("uptime\u0085", "uptime")]
+    [InlineData("uptime\u2028", "uptime")]
+    [InlineData("uptime\u2029", "uptime")]
+    [InlineData("uptime\n\a", "uptime")]
+    [InlineData("cd /srv\r\nls\n", "cd /srv\nls")]
+    public void ASavedCommandNeverEndsWithALineEndHoweverItWasMade(string written, string kept)
+    {
+        var snippet = Command("a", written);
+        Assert.Equal(kept, snippet.Text);
+        Assert.Equal(kept, (snippet with { Text = written }).Text);
+    }
+
     [Fact]
     public void APathThroughALinkedFolderIsFound()
     {
