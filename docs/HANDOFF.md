@@ -1,6 +1,6 @@
 # FastRemote 交接
 
-**接力棒：** 可接手（Claude 主責）。上一棒在 `claude/project-thread-e8apdg` 修正 `453b27e` 之後整批審查的發現；這個檔案出現在工作分支 `claude/project-thread-42tvvt` 上時，代表複審已通過並合回。合回前不要在那個分支上提交，以免收據失效。
+**接力棒：** 可接手（Claude 主責），依使用者 2026-12-28 的指示暫停，等通知再繼續。上一棒在 `claude/project-thread-e8apdg` 修完 `453b27e` 之後整批審查第一、二輪的發現。**第三輪 ai-review 還沒送，這批程式還沒通過審查。** 使用者 2026-12-28 選擇先合併到 `main`，之後補審；出版前仍要通過全版審查。
 
 步驟見 [relay.md](relay.md)，歷程、決定與各項細節見 [handover/README.md](handover/README.md)，SSH 見 [handover/ssh.md](handover/ssh.md)，分割畫面見 [handover/split-view.md](handover/split-view.md)。
 
@@ -10,28 +10,29 @@
 - **1.0 還不能交付。** 鍵盤保護、憑證先核對、清單新格式、連線設定、一次加入多台、整理主機、全螢幕與獨立視窗、每條連線一個 AppContainer 都已接上。
 - SSH 階段做完終端機補齊、雙欄檔案傳輸、批次指令；`631da48` 的 `build`、`ime`、`ssh`、`low-sign-in` 都通過。
 - 分割畫面做完；`0c341ac` 的 `build`、`ime`、`ssh`、`low-sign-in` 都通過。
-- 整批審查 SSH 階段與分割畫面後的修正都做完；改動與限制寫在 [handover/ssh.md](handover/ssh.md)。最後提交的檢查編號寫在合回工作分支的 PR。
+- SSH 階段與分割畫面審過兩輪，發現都已修正；改動與限制寫在 [handover/ssh.md](handover/ssh.md)。
 - 連線隔離階段完成：
   - 單元測試 1079 項；`build`、`ime`、`ssh` 與 `low-sign-in` 在 `25577a7` 通過（run 52143950443、52147221261），之後的小修由合回工作分支的 PR 記錄檢查結果。
   - 證據與說明見 [handover/isolation.md](handover/isolation.md)。
-- 合回工作分支的 PR 要先有 ai-review 的審查收據；收據跟著提交走，送審後不再加提交。
+- ai-review 的收據跟著提交走，送審後不再加提交。
 
 | 審查 | 範圍 |
 |---|---|
 | Fable | 到 `c42e94f`（差異；`1dbc19f` 只改檢查的連線計數，由主代理讀過），紀錄見 [reviews/fable-0.1.md](reviews/fable-0.1.md) |
 | ai-review | 連線隔離這一段（`b42c49f` 之後）：結果看合回工作分支的 PR |
-| ai-review | SSH 階段與分割畫面（`453b27e` 之後）：結果看合回工作分支的 PR |
+| ai-review | SSH 階段與分割畫面（`453b27e` 之後）：待審查，前兩輪的發現已修，第三輪未送 |
 | ai-review 全版審查 | 待審查；出版前要通過 |
 
 ## 下一步
 
-1. VNC、總覽、外觀，見 [plan.md](plan.md)。
-2. 併入錯誤日誌（PR 31），等 `fast-common` 最終提交審過。
-3. 出版前：原版登入一台真實 Windows 主機的證據；全版 ai-review 通過；移除 `--selftest` 與 `--for-tests`；完成不公開的安全待辦（使用者的專案檔案裡）；連線時間上限的有無容器對照。
+1. 做完不公開安全待辦裡「第三輪前」的項目，再送第三輪 ai-review（從 `453b27e` 起整批）。
+2. VNC、總覽、外觀，見 [plan.md](plan.md)。
+3. 併入錯誤日誌（PR 31），等 `fast-common` 最終提交審過。
+4. 出版前：原版登入一台真實 Windows 主機的證據；全版 ai-review 通過；移除 `--selftest` 與 `--for-tests`；完成不公開的安全待辦（使用者的專案檔案裡）；連線時間上限的有無容器對照。
 
 ## 不可以做
 
-- 不合併到 `main`、不出版、不改儲存庫設定，都要使用者同意。
+- 不出版、不改儲存庫設定，都要使用者同意。合併到 `main` 依使用者 2026-12-28 的通則：任務做完、審查與檢查通過後主動合併，並清理已併入的分支。
 - 不放寬 NLA、`AuthenticationLevel`、憑證核對、低完整性與鍵盤保護，也不提供關閉隔離的開關。
 - 不做本機轉送。1.0 連不到 `127.0.0.1` 這類位址，只顯示說明，清單資料保留。
 - 掛鉤、監看按鍵、代打、剪貼簿、擷取畫面的攻擊測試維持「未量測」，不改說法重試，也不寫成已擋住。
