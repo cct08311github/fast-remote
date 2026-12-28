@@ -594,6 +594,8 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
             if (!IsStillThere(link)) { Over("沒有開始傳輸：連線或主機在回答前改變了。"); return; }
             conflicts.Apply();
         }
+        try { plan.RequireRoom(); }
+        catch (PlanRefused refused) { Over(refused.Message); return; }
         active.Transfer = new Transfer(plan);
         await Drive(active, link);
     }

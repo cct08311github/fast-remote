@@ -23,6 +23,8 @@ public sealed class TransferFile
     /// <summary>Size and time of the source when its transfer began.</summary>
     internal long StartSize;
     internal DateTime StartTime;
+    /// <summary>The mode that the server gave the unfinished file by itself, which a new file gets in the end.</summary>
+    internal int? UsualMode;
     /// <summary>The connection was lost while the finished file was given its name.</summary>
     internal bool Naming;
 }
@@ -265,19 +267,31 @@ public sealed partial class Transfer
         finally { Volatile.Write(ref _running, 0); }
     }
 
-    /// <summary>Whether the last bytes before <paramref name="end"/> are the same here and there.</summary>
+    private delegate Task<int> ReadAt(long offset, Memory<byte> into, CancellationToken stop);
+
     private static async Task<bool> SameEnd(IRemoteFiles remote, string path, Stream local, long end, long most, CancellationToken stop)
     {
-        var from = Math.Max(0, end - most);
         await using var there = await remote.OpenRead(path, stop).ConfigureAwait(false);
-        there.Position = from;
+        there.Position = Math.Max(0, end - most);
+        return await SameEnd((_, into, stop) => there.ReadAsync(into, stop).AsTask(), local, end, most, stop).ConfigureAwait(false);
+    }
+
+    /// <summary>Whether the last bytes before <paramref name="end"/> are the same here and there.</summary>
+    private static async Task<bool> SameEnd(ReadAt there, Stream local, long end, long most, CancellationToken stop)
+    {
+        var from = Math.Max(0, end - most);
         local.Position = from;
         byte[] mine = new byte[Tail], theirs = new byte[Tail];
         while (from < end)
         {
             var count = (int)Math.Min(Tail, end - from);
             if (await local.ReadAtLeastAsync(mine.AsMemory(0, count), count, false, stop).ConfigureAwait(false) < count) return false;
-            if (await there.ReadAtLeastAsync(theirs.AsMemory(0, count), count, false, stop).ConfigureAwait(false) < count) return false;
+            for (var read = 0; read < count;)
+            {
+                var more = await there(from + read, theirs.AsMemory(read, count - read), stop).ConfigureAwait(false);
+                if (more <= 0) return false;
+                read += more;
+            }
             if (!mine.AsSpan(0, count).SequenceEqual(theirs.AsSpan(0, count))) return false;
             from += count;
         }

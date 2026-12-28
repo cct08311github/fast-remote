@@ -43,18 +43,26 @@ public static class FileNames
     /// The name, or "name (2).ext" and so on until one is not taken. Whether case counts is for <paramref name="isTaken"/>
     /// to say: it does not for this computer, and does for the server.
     /// </summary>
-    public static string Free(string name, Func<string, bool> isTaken)
+    public static string Free(string name, Func<string, bool> isTaken) => Free(name, isTaken, null);
+
+    /// <summary>
+    /// As above. <paramref name="numbers"/> keeps where the search for each name got to, so that many equal names do not
+    /// each search from the start. Only for names that are never given back.
+    /// </summary>
+    internal static string Free(string name, Func<string, bool> isTaken, Dictionary<string, int>? numbers)
     {
         if (!isTaken(name)) return name;
         var (stem, extension) = Split(name);
-        for (var number = 2; ; number++)
+        for (var number = numbers?.GetValueOrDefault(name, 2) ?? 2; ; number++)
         {
             var tail = $" ({number}){extension}";
             var (units, bytes) = (MostUnits - tail.Length, 255 - Encoding.UTF8.GetByteCount(tail));
             // An extension that leaves no room for a letter before it is shortened like the rest of the name.
             var next = Start(stem, units, bytes).Length > 0 ? Cut(stem, units, bytes) + tail
                 : Start(name, MostUnits - $" ({number})".Length, 255 - $" ({number})".Length) + $" ({number})";
-            if (!isTaken(next)) return next;
+            if (isTaken(next)) continue;
+            if (numbers is not null) numbers[name] = number + 1;
+            return next;
         }
     }
 

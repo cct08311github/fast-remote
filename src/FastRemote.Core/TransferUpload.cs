@@ -2,8 +2,10 @@ namespace FastRemote.Core;
 
 public sealed partial class Transfer
 {
-    private const int Private = 6 * 64, NewFile = 6 * 64 + 4 * 8 + 4; // 0600 and 0644
-    private const string NotReplaced = "原本的檔案已經改變，沒有覆寫", Owner = "會改變這個檔案的擁有者，所以沒有覆寫";
+    private const int Private = 6 * 64; // 0600
+    // Less than this is sent again: a match of so little says too little about what was opened.
+    private const int LeastContinued = 64 * 1024, MostNamesTried = 100;
+    private const string Appeared = "同名檔案剛剛出現", NotReplaced = "原本的檔案已經改變，沒有覆寫", Owner = "會改變這個檔案的擁有者，所以沒有覆寫";
 
     private async Task<string?> UploadFile(IRemoteFiles remote, TransferFile file, CancellationToken stop)
     {
@@ -35,96 +37,104 @@ public sealed partial class Transfer
         }
 
         if (file.Plan.Replaces) Unchanged(await remote.Find(to, stop).ConfigureAwait(false), file.Plan.Conflict!);
+        else to = await FreeName(remote, file, stop).ConfigureAwait(false);
 
-        var have = await ContinuedUpload(remote, file, source, length, time, stop).ConfigureAwait(false);
-        if (have < 0)
+        var (part, have) = await ContinuedUpload(remote, file, source, length, time, stop).ConfigureAwait(false);
+        if (part is null)
         {
-            await NewRemotePart(remote, file, folder, stop).ConfigureAwait(false);
-            (file.StartSize, file.StartTime) = (length, time);
+            part = await NewRemotePart(remote, file, folder, stop).ConfigureAwait(false);
+            (file.StartSize, file.StartTime, file.UsualMode) = (length, time, part.UsualMode);
         }
-        var part = file.Part!;
-        // Before the content goes up: an owner that cannot be kept is found while nothing has been sent.
-        if (file.Plan.Replaces) await KeepOwner(remote, part, to, stop).ConfigureAwait(false);
-        Resize(file, length);
-        Progress(file, Math.Max(0, have));
+        // Everything from here to the rename is done on the open file, not on what its path leads to.
+        await using (part.ConfigureAwait(false))
+        {
+            // Before the content goes up: an owner that cannot be kept is found while nothing has been sent.
+            if (file.Plan.Replaces) await KeepOwner(remote, part, to, stop).ConfigureAwait(false);
+            Resize(file, length);
+            Progress(file, have);
 
-        source.Position = Math.Max(0, have);
-        // A source that grows meanwhile is read no further than it was at the start.
-        await using var limited = new Limited(source, length - source.Position);
-        if (have < 0)
-        {
-            await remote.Upload(limited, part, new Arrived(this, file, length), stop).ConfigureAwait(false);
-        }
-        else if (have < length)
-        {
-            await using var target = await remote.OpenWrite(part, have, stop).ConfigureAwait(false);
-            var buffer = new byte[Tail];
-            for (int count; (count = await limited.ReadAsync(buffer, stop).ConfigureAwait(false)) > 0;)
+            if (have < length)
             {
-                await target.WriteAsync(buffer.AsMemory(0, count), stop).ConfigureAwait(false);
-                have += count;
-                Progress(file, have);
+                source.Position = have;
+                // A source that grows meanwhile is read no further than it was at the start.
+                await using var limited = new Limited(source, length - have);
+                await part.Write(limited, have, new Arrived(this, file, length), stop).ConfigureAwait(false);
             }
-            await target.FlushAsync(stop).ConfigureAwait(false);
+
+            var sent = await part.Look(stop).ConfigureAwait(false);
+            info.Refresh();
+            if (sent.Kind != RemoteKind.File || sent.Size != length || !info.Exists || info.Length != length || source.Length != length
+                || info.LastWriteTimeUtc != time) throw new Failed(Changed);
+            Progress(file, length);
+
+            // The content is whole, and only now can others be let in.
+            if (file.Plan.Replaces)
+            {
+                var there = Unchanged(await remote.Find(to, stop).ConfigureAwait(false), file.Plan.Conflict!);
+                await KeepOwner(remote, part, to, stop).ConfigureAwait(false);
+                await part.SetMode(there.Mode, stop).ConfigureAwait(false);
+            }
+            else await part.SetMode(file.UsualMode!.Value, stop).ConfigureAwait(false);
         }
 
-        var sent = await remote.Find(part, stop).ConfigureAwait(false);
-        info.Refresh();
-        if (sent is not { Kind: RemoteKind.File } || sent.Size != length || !info.Exists || info.Length != length || source.Length != length
-            || info.LastWriteTimeUtc != time) throw new Failed(Changed);
-        Progress(file, length);
-
+        // The rename goes by path, so what is at the path now must still be a file like the one that was written.
+        if (await remote.Find(file.Part!, stop).ConfigureAwait(false) is not { Kind: RemoteKind.File } last || last.Size != length) throw new Failed(Changed);
         if (file.Plan.Replaces)
         {
-            var there = Unchanged(await remote.Find(to, stop).ConfigureAwait(false), file.Plan.Conflict!);
-            await KeepOwner(remote, part, to, stop).ConfigureAwait(false);
-            await remote.SetMode(part, there.Mode, stop).ConfigureAwait(false);
             // Looked at again, as close to the step as can be.
             Unchanged(await remote.Find(to, stop).ConfigureAwait(false), file.Plan.Conflict!);
             file.Naming = true;
-            try { await remote.Replace(part, to, stop).ConfigureAwait(false); }
+            try { await remote.Replace(file.Part!, to, stop).ConfigureAwait(false); }
             catch (RemoteFault fault) when (fault.Problem == RemoteProblem.Unsupported) { throw new Failed("這台主機不支援安全的覆寫，原本的檔案沒有改"); }
         }
         else
         {
-            await remote.SetMode(part, NewFile, stop).ConfigureAwait(false);
-            // MoveNew looks first and never replaces. Looking here too would read a large folder twice.
             file.Naming = true;
-            try { await remote.MoveNew(part, to, stop).ConfigureAwait(false); }
-            catch (RemoteFault fault) when (fault.Problem == RemoteProblem.Exists) { throw new Failed("同名檔案剛剛出現"); }
+            try { await remote.MoveNew(file.Part!, to, stop).ConfigureAwait(false); }
+            catch (RemoteFault fault) when (fault.Problem == RemoteProblem.Exists) { throw new Failed(Appeared); }
         }
         file.Naming = false;
         return null;
     }
 
+    /// <summary>
+    /// The name to write to, where nothing is: looked at before any content is sent. Where the person wanted to keep both
+    /// and the listing of the folder was cut, a name that is taken gives way to the next one.
+    /// </summary>
+    private async Task<string> FreeName(IRemoteFiles remote, TransferFile file, CancellationToken stop)
+    {
+        for (var tried = 0; ; tried++)
+        {
+            if (await remote.Find(file.Plan.To, stop).ConfigureAwait(false) is null) return file.Plan.To;
+            if (tried >= MostNamesTried || !_plan.TakeAnotherName(file.Plan)) throw new Failed(Appeared);
+        }
+    }
+
     private static RemoteItem Unchanged(RemoteItem? there, Existing seen) =>
         there is { Kind: RemoteKind.File } && there.Size == seen.Size && there.Modified == seen.Modified ? there : throw new Failed(NotReplaced);
 
-    private static async Task KeepOwner(IRemoteFiles remote, string part, string to, CancellationToken stop)
+    private static async Task KeepOwner(IRemoteFiles remote, IRemotePart part, string to, CancellationToken stop)
     {
         var there = await remote.Find(to, stop).ConfigureAwait(false) ?? throw new Failed(NotReplaced);
-        var made = await remote.Find(part, stop).ConfigureAwait(false) ?? throw new Failed(Changed);
+        var made = await part.Look(stop).ConfigureAwait(false);
         if (made.Owner == there.Owner && made.Group == there.Group) return;
-        try { await remote.SetOwner(part, there.Owner, there.Group, stop).ConfigureAwait(false); }
+        try { await part.SetOwner(there.Owner, there.Group, stop).ConfigureAwait(false); }
         catch (RemoteFault fault) when (fault.Problem != RemoteProblem.Lost) { throw new Failed(Owner); }
         // Some servers say yes and do nothing.
-        made = await remote.Find(part, stop).ConfigureAwait(false) ?? throw new Failed(Changed);
+        made = await part.Look(stop).ConfigureAwait(false);
         if (made.Owner != there.Owner || made.Group != there.Group) throw new Failed(Owner);
     }
 
-    private static async Task NewRemotePart(IRemoteFiles remote, TransferFile file, string folder, CancellationToken stop)
+    private static async Task<IRemotePart> NewRemotePart(IRemoteFiles remote, TransferFile file, string folder, CancellationToken stop)
     {
         var name = RemotePath.Name(file.Plan.To);
+        file.UsualMode = null;
         for (var attempt = 0; ; attempt++)
         {
             var path = RemotePath.Join(folder, PartName(name, hidden: true));
             // Remembered before it is made: when the connection is lost here, it may be there. The name is random, so it is ours.
             file.Part = path;
-            try
-            {
-                await remote.Create(path, Private, stop).ConfigureAwait(false);
-                return;
-            }
+            try { return await remote.Create(path, stop).ConfigureAwait(false); }
             catch (RemoteFault fault) when (fault.Problem == RemoteProblem.Exists)
             {
                 file.Part = null;
@@ -133,17 +143,42 @@ public sealed partial class Transfer
         }
     }
 
-    /// <summary>How much of an earlier try can be kept, or -1 to start over, after removing what was there.</summary>
-    private async Task<long> ContinuedUpload(IRemoteFiles remote, TransferFile file, FileStream source, long length, DateTime time, CancellationToken stop)
+    /// <summary>
+    /// The unfinished file of an earlier try, open, and how much of it can be kept. Otherwise it is removed, and null is
+    /// returned with 0.
+    /// </summary>
+    private async Task<(IRemotePart? Part, long Have)> ContinuedUpload(IRemoteFiles remote, TransferFile file, FileStream source, long length, DateTime time, CancellationToken stop)
     {
-        if (file.Part is not { } part) return -1;
-        var there = await remote.Find(part, stop).ConfigureAwait(false);
-        if (there is { Kind: RemoteKind.File } && there.Size >= 0 && there.Size <= length && length == file.StartSize && time == file.StartTime
-            && await SameEnd(remote, part, source, there.Size, UnderWay, stop).ConfigureAwait(false)) return there.Size;
-        if (there is not null && there.Kind != RemoteKind.Folder) await remote.Delete(there, stop).ConfigureAwait(false);
+        if (file.Part is not { } path) return (null, 0);
+        if ((file.UsualMode is not null || file.Plan.Replaces) && length == file.StartSize && time == file.StartTime)
+        {
+            IRemotePart? part = null;
+            var keep = false;
+            try
+            {
+                part = await remote.Reopen(path, stop).ConfigureAwait(false);
+                // Only what the open file says and holds counts, since the path can lead elsewhere by now.
+                var there = await part.Look(stop).ConfigureAwait(false);
+                if (there.Kind == RemoteKind.File && there.Size >= LeastContinued && there.Size <= length
+                    && await SameEnd(part.Read, source, there.Size, UnderWay, stop).ConfigureAwait(false))
+                {
+                    // It may have had its last mode already.
+                    await part.SetMode(Private, stop).ConfigureAwait(false);
+                    keep = true;
+                    return (part, there.Size);
+                }
+            }
+            // Gone, a link, or a mode that no longer lets it be opened: it starts over.
+            catch (RemoteFault fault) when (fault.Problem != RemoteProblem.Lost) { }
+            finally
+            {
+                if (!keep && part is not null) await part.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        if (await remote.Find(path, stop).ConfigureAwait(false) is { } old && old.Kind != RemoteKind.Folder) await remote.Delete(old, stop).ConfigureAwait(false);
         file.Part = null;
         Progress(file, 0);
-        return -1;
+        return (null, 0);
     }
 
     private sealed class Arrived(Transfer transfer, TransferFile file, long length) : IProgress<long>

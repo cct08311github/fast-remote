@@ -22,6 +22,7 @@ public sealed partial class Transfer
         RequireLocalFolder(folder);
         var item = await remote.Find(file.Plan.From, stop).ConfigureAwait(false) ?? throw new Failed("主機上找不到這個檔案");
         if (item.Kind != RemoteKind.File) throw new Failed("這個項目已經不是一般檔案");
+        RequireSamePlace(item, file);
         var size = Math.Max(0, item.Size);
         long have;
 
@@ -29,6 +30,8 @@ public sealed partial class Transfer
         {
             have = part.Length;
             part.Position = have;
+            // The room was counted for what was planned.
+            if (size > file.Plan.Size && _plan.FreeAt(folder) is { } free && size - have > free) throw DiskFull();
             (file.StartSize, file.StartTime) = (size, item.Modified);
             // A size of 0 can be a file whose size nobody knows, such as those in /proc. It is read to its end.
             if (size > 0) Resize(file, size);
@@ -51,8 +54,11 @@ public sealed partial class Transfer
             part.Flush(true);
         }
 
+        // Before the unfinished file is looked at: through a link it would only seem to be gone.
+        RequireLocalFolder(folder);
         var written = new FileInfo(file.Part!);
         var now = await remote.Find(file.Plan.From, stop).ConfigureAwait(false);
+        if (now is not null) RequireSamePlace(now, file);
         if (now is not { Kind: RemoteKind.File } || now.Size < size || (now.Size == size && now.Modified != item.Modified)) throw new Failed(Changed);
         if (written.LinkTarget is not null || written.Length != have || (size > 0 && have != size)) throw new Failed("收到的內容不完整");
         if (size == 0) Resize(file, have);
@@ -81,6 +87,14 @@ public sealed partial class Transfer
         return now.Size > size ? "傳輸期間檔案變大，只有開始時的內容" : null;
     }
 
+    // Another path than planned means that a folder on the way has become a link.
+    private static void RequireSamePlace(RemoteItem item, TransferFile file)
+    {
+        if (item.Path != file.Plan.From) throw new Failed("主機上的資料夾變成了連結");
+    }
+
+    private static IOException DiskFull() => new("The disk is full.", OperatingSystem.IsWindows() ? unchecked((int)0x80070070) : 28);
+
     private static FileStream NewPart(TransferFile file, string folder)
     {
         var name = Path.GetFileName(file.Plan.To);
@@ -98,15 +112,15 @@ public sealed partial class Transfer
     }
 
     /// <summary>
-    /// The unfinished file of an earlier try, when the source is the same or has only grown and the last bytes here are still
-    /// those there. Otherwise it is removed and null is returned.
+    /// The unfinished file of an earlier try, when the source has the size and time that it had then and the last bytes here
+    /// are still those there. Otherwise it is removed and null is returned.
     /// </summary>
     private async Task<FileStream?> Continued(IRemoteFiles remote, TransferFile file, RemoteItem item, CancellationToken stop)
     {
         if (file.Part is not { } path) return null;
         var info = new FileInfo(path);
-        if (info.Exists && info.LinkTarget is null && item.Size >= info.Length
-            && ((item.Size == file.StartSize && item.Modified == file.StartTime) || item.Size > file.StartSize))
+        // A source that has grown may also have been written anew, which its end cannot tell.
+        if (info.Exists && info.LinkTarget is null && item.Size >= info.Length && item.Size == file.StartSize && item.Modified == file.StartTime)
         {
             var part = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
             var same = false;

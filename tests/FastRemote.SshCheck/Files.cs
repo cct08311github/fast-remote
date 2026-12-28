@@ -55,8 +55,9 @@ internal static class FileChecks
         }
         async Task Write(string path, string text, int mode = 420)
         {
-            await files.Create(path, mode, None);
-            await files.Upload(new MemoryStream(Encoding.UTF8.GetBytes(text)), path, new Nothing(), None);
+            await using var part = await files.Create(path, None);
+            await part.Write(new MemoryStream(Encoding.UTF8.GetBytes(text)), 0, new Nothing(), None);
+            await part.SetMode(mode, None);
         }
         async Task Fails(RemoteProblem problem, Func<Task> work)
         {
@@ -144,12 +145,79 @@ internal static class FileChecks
             await Fails(RemoteProblem.Exists, async () => await files.MoveNew(At("links/plain"), At("links/d"), None));
             await Fails(RemoteProblem.Exists, async () => await files.Rename(await Item(At("links/plain")), "d", None));
             await Fails(RemoteProblem.Exists, () => files.MakeFolder(At("links/d"), None));
-            await Fails(RemoteProblem.Other, () => files.Replace(At("links/plain"), At("links/f"), None));
-            await Fails(RemoteProblem.Other, async () => (await files.OpenWrite(At("links/f"), 0, None)).Dispose());
-            await Fails(RemoteProblem.Other, () => files.Upload(new MemoryStream([1]), At("links/f"), new Nothing(), None));
-            await Fails(RemoteProblem.Unsupported, () => files.SetMode(At("links/f"), 511, None));
+            await Fails(RemoteProblem.Other, async () => await (await files.Reopen(At("links/f"), None)).DisposeAsync());
+            await Fails(RemoteProblem.Exists, async () => await (await files.Create(At("links/f"), None)).DisposeAsync());
+            // A link at the new name is replaced itself.
+            await files.Replace(At("links/plain"), At("links/f"), None);
+            Require(await files.Find(At("links/f"), None) is { Kind: RemoteKind.File } && Encoding.UTF8.GetString(await Read(At("links/f"))) == "plain", "The link was not replaced.");
             Require(await files.Find(At("links/gone"), None) is null, "Something was made where a link leads to.");
             Require(Encoding.UTF8.GetString(await Read(At("links/target"))) == "target" && (await Item(At("links/target"))).Mode == 420, "The target was changed.");
+        });
+
+        await check("files: what becomes a link after it was listed is deleted or renamed as the link, or not at all", async () =>
+        {
+            await files.MakeFolder(At("swap"), None);
+            await Write(At("swap/target"), "target");
+            Shell("cd swap && mkdir sub kept && touch kept/inside one two");
+            var listed = (await files.List(At("swap"), None)).Items.ToDictionary(item => item.Name);
+            Shell("cd swap && ln -sfn target one && ln -sfn target two && rmdir sub && ln -s kept sub");
+            await files.Delete(listed["one"], None);
+            await files.Rename(listed["two"], "three", None);
+            // The server says for a link where a folder was that there is no such thing.
+            await Fails(RemoteProblem.Gone, () => files.Delete(listed["sub"], None));
+            Require(await files.Find(At("swap/three"), None) is { Kind: RemoteKind.Link } && await files.Find(At("swap/one"), None) is null, "Not the link.");
+            Require(await files.Find(At("swap/kept/inside"), None) is not null && await files.Find(At("swap/sub"), None) is { Kind: RemoteKind.Link }, "The folder was touched.");
+            Require(Encoding.UTF8.GetString(await Read(At("swap/target"))) == "target", "The target was changed.");
+        });
+
+        await check("files: what is done on an open file stays on it when its path becomes a link", async () =>
+        {
+            await files.MakeFolder(At("held"), None);
+            await Write(At("held/victim"), "victim", 416);
+            await using (var part = await files.Create(At("held/part"), None))
+            {
+                Require(part.UsualMode == 420 && (await part.Look(None)).Mode == 384, $"Usual {part.UsualMode}.");
+                Shell("cd held && test \"$(stat -c %a part)\" = 600 && mv part moved && ln -s victim part && touch was-private");
+                await part.Write(new MemoryStream(Encoding.UTF8.GetBytes("content")), 0, new Nothing(), None);
+                var item = await part.Look(None);
+                await part.SetOwner(item.Owner, item.Group, None);
+                await Fails(RemoteProblem.Denied, () => part.SetOwner(0, 0, None));
+                await part.SetMode(511, None);
+                var buffer = new byte[100];
+                Require(Encoding.UTF8.GetString(buffer, 0, await part.Read(0, buffer, None)) == "content", "Not read back.");
+            }
+            Require(await files.Find(At("held/was-private"), None) is not null, "It was not private before the content.");
+            Require(Encoding.UTF8.GetString(await Read(At("held/victim"))) == "victim" && (await Item(At("held/victim"))).Mode == 416, "The target was changed.");
+            Require((await Item(At("held/moved"))) is { Size: 7, Mode: 511 }, "Not on the open file.");
+        });
+
+        await check("files: a new file gets the mode of the server's own rules, 022 or 077", async () =>
+        {
+            File.WriteAllText(Here("ruled-022"), "x");
+            File.WriteAllText(Here("ruled-077"), "x");
+            AllDone(await Up(files, root, Choice.Skip, "ruled-022"));
+            using var strict = await SftpFiles.Open(To(port + 1), new HostKeys([]), _ => true);
+            AllDone(await Up(strict, root, Choice.Skip, "ruled-077"));
+            Shell("test \"$(stat -c %a ruled-022 ruled-077 | tr '\\n' ' ')\" = '644 600 ' && touch ruled");
+            Require(await files.Find(At("ruled"), None) is not null, "The modes are not 644 and 600.");
+        });
+
+        await check("files: an unfinished file that becomes a link while it is sent changes nothing it leads to", async () =>
+        {
+            await files.MakeFolder(At("raced"), None);
+            await Write(At("raced/victim"), "victim", 416);
+            Random(Here("raced-up"), 20 << 20);
+            await using var relay = new Relay(port, TimeSpan.FromMilliseconds(5));
+            using var slow = await Connect(relay.Port);
+            var transfer = new Transfer(await TransferPlan.Upload(slow, [Here("raced-up")], At("raced"), None));
+            var running = transfer.Run(slow, None);
+            while (transfer.DoneBytes < 1 << 20 && !running.IsCompleted) await Task.Delay(5);
+            Shell("cd raced && ln -sfn victim .raced-up.*.part");
+            Require(!running.IsCompleted, "It had ended before the swap.");
+            await running.WaitAsync(TimeSpan.FromSeconds(60));
+            Require(transfer.Files[0].Status is { State: FileState.Failed, Note: "傳輸期間檔案被改過" }, $"{transfer.Files[0].Status}");
+            Require(Encoding.UTF8.GetString(await Read(At("raced/victim"))) == "victim" && (await Item(At("raced/victim"))).Mode == 416, "The target was changed.");
+            Require((await files.List(At("raced"), None)).Items.Single().Name == "victim", "Something is left.");
         });
 
         await check("files: a new file must not exist, renaming never replaces, replacing does in one step", async () =>
@@ -157,24 +225,28 @@ internal static class FileChecks
             await Write(At("one"), "one", 384);
             await Write(At("two"), "two");
             Require((await Item(At("one"))).Mode == 384, "The mode.");
-            await Fails(RemoteProblem.Exists, () => files.Create(At("one"), 420, None));
+            await Fails(RemoteProblem.Exists, async () => await (await files.Create(At("one"), None)).DisposeAsync());
             await Fails(RemoteProblem.Exists, () => files.MoveNew(At("two"), At("one"), None));
             await Fails(RemoteProblem.Exists, async () => await files.Rename(await Item(At("two")), "one", None));
             Require(Encoding.UTF8.GetString(await Read(At("one"))) == "one", "It was replaced.");
             // Also when the server alone has to refuse.
             Shell("touch there");
-            var two = (Renci.SshNet.Sftp.ISftpFile)(await files.List(root, None)).Items.Single(item => item.Name == "two").Handle!;
+            using var bare = new Renci.SshNet.SftpClient("127.0.0.1", port, user, Encoding.UTF8.GetString(password));
+            bare.Connect();
             try
             {
-                two.MoveTo(At("there"));
+                bare.RenameFile(At("two"), At("there"));
                 throw new InvalidOperationException("The server replaced a file on a plain rename.");
             }
             catch (Renci.SshNet.Common.SshException) { }
             await files.Replace(At("two"), At("one"), None);
             Require(Encoding.UTF8.GetString(await Read(At("one"))) == "two" && await files.Find(At("two"), None) is null, "Not replaced.");
             var item = await Item(At("one"));
-            await files.SetOwner(At("one"), item.Owner, item.Group, None);
-            await Fails(RemoteProblem.Denied, () => files.SetOwner(At("one"), 0, 0, None));
+            await using (var open = await files.Reopen(At("one"), None))
+            {
+                await open.SetOwner(item.Owner, item.Group, None);
+                await Fails(RemoteProblem.Denied, () => open.SetOwner(0, 0, None));
+            }
             Require(!await files.IsFull(root, None), "The disk is said to be full.");
         });
 
@@ -210,7 +282,7 @@ internal static class FileChecks
         {
             File.WriteAllText(Here("private"), "first");
             AllDone(await Up(files, root, Choice.Skip, "private"));
-            await files.SetMode(At("private"), 384, None);
+            await using (var open = await files.Reopen(At("private"), None)) await open.SetMode(384, None);
             File.WriteAllText(Here("private"), "second, longer");
             AllDone(await Up(files, root, Choice.Replace, "private"));
             Require((await Item(At("private"))).Mode == 384, "The mode changed.");
@@ -344,6 +416,7 @@ internal static class FileChecks
             var watch = Stopwatch.StartNew();
             Require(await files.Find(At("many/nothing"), None) is null, "Something is there.");
             Console.WriteLine($"  seeing that a name is not among 50,100 takes {watch.ElapsedMilliseconds} ms");
+            Require(watch.Elapsed < TimeSpan.FromSeconds(1), "The folder is looked through.");
             Shell("rm -r many");
         });
 

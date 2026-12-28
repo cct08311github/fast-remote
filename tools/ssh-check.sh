@@ -24,9 +24,9 @@ UsePAM yes
 LogLevel DEBUG1
 PidFile none
 ListenAddress 127.0.0.1"
-printf '%s\nPort 2201\nHostKey %s\nSubsystem sftp internal-sftp\n' "$common" "$folder/host_1" > "$folder/sshd1"
-# The second one also stands for a server that cannot replace a file in one step.
-printf '%s\nPort 2202\nHostKey %s\nSubsystem sftp internal-sftp -P posix-rename\n' "$common" "$folder/host_2" > "$folder/sshd2"
+printf '%s\nPort 2201\nHostKey %s\nSubsystem sftp internal-sftp -u 022\n' "$common" "$folder/host_1" > "$folder/sshd1"
+# The second one also stands for a server that cannot replace a file in one step, and for another rule for new files.
+printf '%s\nPort 2202\nHostKey %s\nSubsystem sftp internal-sftp -P posix-rename -u 077\n' "$common" "$folder/host_2" > "$folder/sshd2"
 printf '%s\nPort 2203\nHostKey %s\nKexAlgorithms diffie-hellman-group14-sha1\nMACs hmac-sha1\n' "$common" "$folder/host_1" > "$folder/sshd3"
 # Newer servers stop answering an address for a while after a failed sign-in, and all checks come from the same one.
 for i in 1 2 3; do
