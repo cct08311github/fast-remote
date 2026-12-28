@@ -170,6 +170,8 @@ public sealed partial class Store(string folder, IProtection protection)
     private (Inventory, Trust)? Read(byte[]? bytes)
     {
         if (bytes is null || Parse(bytes) is not { } inventory) return null;
+        // Names are read and approved by the person, so nothing that cannot be seen stays in them.
+        inventory = WithCleanNames(inventory);
         // The signature is checked on the bytes as they are. The next save writes the merged list.
         return IsOurs(bytes) ? (inventory.WithoutRepeatedServers(), Trust.Intact) : (Doubt(inventory), Trust.Changed);
     }
@@ -208,6 +210,13 @@ public sealed partial class Store(string folder, IProtection protection)
         Groups = [.. inventory.Groups.Select(g => g with { Options = g.Options?.WithoutSharing() })],
         Defaults = (inventory.Defaults?.WithoutSharing() ?? new HostOptions()) with { Clipboard = false }, Doubted = true,
     };
+
+    /// <summary>A name that holds nothing else gives way to the address. The same list when there is nothing to take out.</summary>
+    private static Inventory WithCleanNames(Inventory inventory)
+    {
+        static string Name(Host host) => Core.Clean.Text(host.Name) is { Length: > 0 } name ? name : Core.Clean.Text(host.Address);
+        return inventory.Hosts.All(h => Name(h) == h.Name) ? inventory : inventory with { Hosts = [.. inventory.Hosts.Select(h => h with { Name = Name(h) })] };
+    }
 
     // JSON can put null where the program never does.
     private static bool IsWhole(Inventory i) =>

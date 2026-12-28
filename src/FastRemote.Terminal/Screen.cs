@@ -22,7 +22,8 @@ public sealed class Screen
     private bool _graphicsG0, _graphicsG1, _useG1;
     private int _lastCharacter;
 
-    private record struct Saved(int Row, int Column, Cell Pen, bool Origin, bool G0, bool G1, bool UseG1);
+    // Other: saved while the other screen was shown.
+    private record struct Saved(int Row, int Column, Cell Pen, bool Origin, bool G0, bool G1, bool UseG1, bool Other);
 
     /// <param name="columns">Width in characters.</param>
     /// <param name="rows">Height in lines.</param>
@@ -119,6 +120,9 @@ public sealed class Screen
             // These do not go to the history, whose last line may have gone on in the first of them.
             if (dropped > 0 && _history.Count > 0) Unwrap(_history[^1]);
             _mainRows = Fit(_mainRows, dropped, rows);
+            // What was saved there names the same line still, also for the next change of size.
+            _mainSaved.Row = Math.Max(0, _mainSaved.Row - dropped);
+            if (!_saved.Other) _saved.Row = Math.Max(0, _saved.Row - dropped);
         }
         Rows = rows;
         (_first, _last) = (0, rows - 1);
@@ -311,7 +315,7 @@ public sealed class Screen
         _saved = _mainSaved = Here();
     }
 
-    private Saved Here() => new(CursorRow, CursorColumn, _pen, _origin, _graphicsG0, _graphicsG1, _useG1);
+    private Saved Here() => new(CursorRow, CursorColumn, _pen, _origin, _graphicsG0, _graphicsG1, _useG1, _mainRows is not null);
 
     private void Go(Saved to)
     {

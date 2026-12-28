@@ -51,6 +51,16 @@ public sealed class StoreSafetyTests : IDisposable
         _ => whole[..(how >= 1000 ? whole.Length - (how - 1000) : how)],
     };
 
+    [Fact]
+    public void NamesThatReadOtherThanTheyAreAreCleanedWhenTheListIsLoaded()
+    {
+        var list = List("web\u202e01\a");
+        New().Save(list with { Hosts = [.. list.Hosts, list.Hosts[0] with { Id = Guid.NewGuid(), Name = "\u200b" }] });
+        var (inventory, trust) = New().Load();
+        Assert.Equal(Trust.Intact, trust);
+        Assert.Equal(["web01", "192.0.2.1"], inventory.Hosts.Select(h => h.Name));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

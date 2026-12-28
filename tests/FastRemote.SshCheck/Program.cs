@@ -4,7 +4,8 @@ using System.Text;
 using FastRemote.Ssh;
 
 // Connects to real OpenSSH servers that tools/ssh-check.sh has started. Arguments: the folder with the keys and the
-// port. The next port has the same server with another key, and the one after that a server with only outdated methods.
+// port. The next port has the same server with another key, the one after that a server with only outdated methods, and
+// the last one a server that takes keys only.
 var folder = args[0];
 var port = int.Parse(args[1]);
 var user = Environment.GetEnvironmentVariable("FASTREMOTE_TEST_USER")!;
@@ -92,8 +93,19 @@ await Check("sends a wrong password once", async () =>
     var failure = await Refused(SshTerminal.Open(To(port) with { Password = "wrong"u8.ToArray() }, trusted, _ => false));
     await Task.Delay(3000);
     Require(failure.Problem == SshProblem.WrongSignIn, $"The problem is {failure.Problem}.");
-    Require(failure.SignInBegan, "It says that no password was sent.");
+    Require(failure.SignInBegan && failure.PasswordSent, "It says that no password was sent.");
     Require(Failures() - before == 1, $"The server counted {Failures() - before} failed sign-ins.");
+});
+
+await Check("says that no password was sent to a server that takes keys only", async () =>
+{
+    var before = Failures();
+    var to = To(port + 3) with { KeyFile = $"{folder}/stranger", Password = password };
+    var failure = await Refused(SshTerminal.Open(to, new HostKeys([]), _ => true));
+    await Task.Delay(500);
+    Require(failure.Problem == SshProblem.WrongSignIn, $"The problem is {failure.Problem}.");
+    Require(!failure.PasswordSent, "It says that the password was sent.");
+    Require(Failures() == before, "The server saw a password.");
 });
 
 await Check("sends nothing to a server that was not accepted", async () =>

@@ -22,3 +22,30 @@ public static class QuestionRule
 
     public static bool IsTooSoon(long millisecondsSinceOpened) => millisecondsSinceOpened < SettleMilliseconds;
 }
+
+public enum CloseStep { Close, Ask, Stay }
+
+/// <summary>What a request to close the main window does.</summary>
+public static class CloseRule
+{
+    /// <param name="isEnding">The person said yes, and what was under way is being stopped and tidied up.</param>
+    /// <param name="isEnded">That is over.</param>
+    /// <param name="isShutdown">Windows is shutting down, which waits for nobody.</param>
+    /// <param name="isAnythingOpen">Closing would cut something off.</param>
+    /// <param name="isAsking">The question about that is open already.</param>
+    public static CloseStep On(bool isEnding, bool isEnded, bool isShutdown, bool isAnythingOpen, bool isAsking) =>
+        isShutdown || isEnded ? CloseStep.Close
+        : isEnding || isAsking ? CloseStep.Stay
+        : isAnythingOpen ? CloseStep.Ask : CloseStep.Close;
+}
+
+/// <summary>Which open tab may stand for what was asked for.</summary>
+public static class TabRule
+{
+    /// <summary>
+    /// Whether a tab is signed in the way that was asked for: with the saved account, or with the same typed user name.
+    /// Another user can have other rights, so an unknown name is never the same.
+    /// </summary>
+    public static bool IsSameSignIn(bool hasAnother, string? hasUser, bool wantsAnother, string? wantsUser) =>
+        hasAnother == wantsAnother && (!wantsAnother || wantsUser is not null && string.Equals(hasUser, wantsUser, StringComparison.Ordinal));
+}

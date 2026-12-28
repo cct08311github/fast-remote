@@ -170,7 +170,7 @@ internal static class CommandChecks
                 using var link = await SshOneCommand.Open(to with { Password = "wrong"u8.ToArray() }, keys);
                 throw new InvalidOperationException("It connected.");
             }
-            catch (SshFailure failure) { Require(failure.Problem == SshProblem.WrongSignIn && failure.SignInBegan, $"{failure.Problem}"); }
+            catch (SshFailure failure) { Require(failure.Problem == SshProblem.WrongSignIn && failure.SignInBegan && failure.PasswordSent, $"{failure.Problem}"); }
             await Task.Delay(3000);
             Require(failures() - before == 1, $"The server counted {failures() - before} failed sign-ins.");
         });

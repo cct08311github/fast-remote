@@ -8,7 +8,7 @@ public sealed class CommandRunTests
     private sealed class Link(World world, string name) : ICommandLink
     {
         public TaskCompletionSource<CommandOutput> Ran { get; } = new();
-        public bool Started, Disposed;
+        public bool Started, Disposed, FailsToClose;
         public string? Command;
 
         public Task<CommandOutput> Run(string command, TimeSpan limit, CancellationToken stop)
@@ -19,7 +19,11 @@ public sealed class CommandRunTests
             return Ran.Task;
         }
 
-        public void Dispose() => Disposed = true;
+        public void Dispose()
+        {
+            Disposed = true;
+            if (FailsToClose) throw new IOException("closing");
+        }
     }
 
     private sealed class Attempt
@@ -101,6 +105,49 @@ public sealed class CommandRunTests
         if (!world.Of(host).Link.Started) await SignIn(world, host);
         world.Of(host).Link.Ran.SetResult(new(CommandEnd.Finished, exit, Output: "ok"));
         await Until(() => Host(world.Run!, host).State == CommandState.Done);
+    }
+
+    [Theory]
+    [InlineData(null, "主機不接受這種登入方式，沒有送出密碼")]
+    [InlineData("key.test", "主機不接受這把金鑰，沒有送出密碼")]
+    public async Task ARefusalBeforeAnyPasswordWasSentMarksNothingAndTheOthersGoOn(string? keyFile, string why)
+    {
+        var world = new World();
+        var account = world.Add("a", 2, keyFile: keyFile);
+        var run = world.Start();
+        world.Of("a0").Connected.SetException(new CommandConnectFailure(CommandProblem.WrongSignIn, signInBegan: true) { PasswordSent = false });
+        await Until(() => Host(run, "a0").State == CommandState.Done);
+        world.Later();
+        Assert.Empty(world.RefusedOnes);
+        Assert.False(world.SignIns.IsRefused(account.Id));
+        Assert.Equal(why, Host(run, "a0").Result!.Why);
+        await Finish(world, "a1");
+    }
+
+    [Fact]
+    public async Task ARefusedPasswordThatWasSentStopsTheOthers()
+    {
+        var world = new World();
+        world.Add("a", 2);
+        var run = world.Start();
+        world.Of("a0").Connected.SetException(new CommandConnectFailure(CommandProblem.WrongSignIn, signInBegan: true));
+        await Until(() => run.IsOver);
+        Assert.Single(world.RefusedOnes);
+        Assert.Single(world.Attempts);
+    }
+
+    [Fact]
+    public async Task AConnectionThatFailsToCloseDoesNotHoldUpTheOthers()
+    {
+        var world = new World();
+        world.Add("k", 4, keyFile: "key.test", secret: false);
+        var run = world.Start();
+        Assert.Equal(2, world.Attempts.Count);
+        world.Of("k0").Link.FailsToClose = true;
+        // Time passes without anything looking at the queue: the end of a host has to.
+        world.Time += 10_000;
+        await Finish(world, "k0");
+        await Until(() => world.Attempts.Count > 2);
     }
 
     [Fact]

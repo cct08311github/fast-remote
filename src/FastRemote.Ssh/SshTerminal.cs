@@ -10,6 +10,8 @@ public sealed class SshFailure(SshProblem problem, string message, Exception? in
 
     /// <summary>The server's identity was accepted, so the password may have been sent.</summary>
     public bool SignInBegan { get; init; }
+    /// <summary>False only when it is certain that the password did not go to the server.</summary>
+    public bool PasswordSent { get; init; } = true;
 }
 
 public sealed record SshSettings

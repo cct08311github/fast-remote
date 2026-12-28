@@ -58,6 +58,8 @@ public sealed class CommandConnectFailure(CommandProblem problem, bool signInBeg
     public CommandProblem Problem => problem;
     /// <summary>The server's identity was accepted, so the password may have been sent.</summary>
     public bool SignInBegan => signInBegan;
+    /// <summary>False only when it is certain that the password did not go to the server.</summary>
+    public bool PasswordSent { get; init; } = true;
 }
 
 /// <summary>What a run needs from the program around it. Only used on the thread of the main window.</summary>
@@ -251,11 +253,11 @@ public sealed class CommandRun
         var target = host.Target;
         var stop = host.Cancel = new CancellationTokenSource();
         var isFirst = target.WithPassword && _world.SignIns.IsFirst(target.Account.Id, host);
-        host.State = CommandState.Connecting;
-        Updated?.Invoke();
         ICommandLink? link = null;
         try
         {
+            host.State = CommandState.Connecting;
+            Updated?.Invoke();
             try { link = await _world.Connect(target, stop.Token); }
             catch (Exception problem) when (problem is not OutOfMemoryException) { NotConnected(host, problem, isFirst); return; }
             if (target.WithPassword)
@@ -276,10 +278,14 @@ public sealed class CommandRun
         }
         finally
         {
-            link?.Dispose();
-            stop.Dispose();
-            host.Cancel = null;
-            Pump();
+            // Nothing that fails here may leave the others waiting.
+            try { link?.Dispose(); }
+            finally
+            {
+                stop.Dispose();
+                host.Cancel = null;
+                Pump();
+            }
         }
     }
 
@@ -287,7 +293,8 @@ public sealed class CommandRun
     {
         var target = host.Target;
         var failure = problem as CommandConnectFailure;
-        if (failure?.Problem == CommandProblem.WrongSignIn && target.WithPassword)
+        var passwordSent = failure?.PasswordSent ?? true;
+        if (failure?.Problem == CommandProblem.WrongSignIn && target.WithPassword && passwordSent)
         {
             // Marked first, so that nothing starts with it in between.
             _world.Refused(target.Account);
@@ -297,10 +304,11 @@ public sealed class CommandRun
             return;
         }
         // When nobody knows, for example after a cancel, the password counts as sent.
-        var mayBeSent = target.WithPassword && (failure?.SignInBegan ?? true);
+        var mayBeSent = target.WithPassword && passwordSent && (failure?.SignInBegan ?? true);
         _world.SignIns.Over(host, !mayBeSent);
         var why = host.StopWhy ?? (failure is null && problem is OperationCanceledException ? StoppedByPerson : failure?.Problem switch
         {
+            CommandProblem.WrongSignIn when !passwordSent => target.Host.KeyFile is null ? "主機不接受這種登入方式，沒有送出密碼" : "主機不接受這把金鑰，沒有送出密碼",
             CommandProblem.WrongSignIn => "登入被拒絕，沒有重試",
             CommandProblem.ServerUnknown => "沒有執行：主機身分還沒確認，請先連線一次",
             CommandProblem.ServerChanged => "沒有執行：主機身分和之前不同",

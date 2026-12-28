@@ -25,7 +25,8 @@ internal static class SshConnect
         using var file = ReadKeyFile(settings);
         var problem = SshProblem.Other;
         ConnectionInfo info;
-        try { info = new ConnectionInfo(settings.Host, settings.Port, settings.User, Methods(settings, file)) { Timeout = settings.Patience, RetryAttempts = 1 }; }
+        Func<bool> passwordSent = () => false;
+        try { info = new ConnectionInfo(settings.Host, settings.Port, settings.User, Methods(settings, file, ref passwordSent)) { Timeout = settings.Patience, RetryAttempts = 1 }; }
         catch (ArgumentException inner) { throw new SshFailure(SshProblem.Other, "The address or the user name cannot be used.", inner); }
         foreach (var weak in Weak)
         {
@@ -59,7 +60,7 @@ internal static class SshConnect
         catch (Exception inner) when (inner is not OperationCanceledException)
         {
             client.Dispose();
-            throw Explain(problem, inner, signInBegan);
+            throw Explain(problem, inner, signInBegan, passwordSent());
         }
         catch
         {
@@ -83,7 +84,8 @@ internal static class SshConnect
         }
     }
 
-    private static AuthenticationMethod[] Methods(SshSettings settings, PrivateKeyFile? file)
+    /// <param name="passwordSent">Set to what tells afterwards whether the password went to the server.</param>
+    private static AuthenticationMethod[] Methods(SshSettings settings, PrivateKeyFile? file, ref Func<bool> passwordSent)
     {
         var methods = new List<AuthenticationMethod>();
         if (file is not null) methods.Add(new PrivateKeyAuthenticationMethod(settings.User, file));
@@ -106,11 +108,14 @@ internal static class SshConnect
             };
             methods.Add(plain);
             methods.Add(asked);
+            // A refused sign-in comes after an answer to each method that was tried, and the answer to the password names
+            // what else is allowed. So without that, and without an answered question, the password never left.
+            passwordSent = () => answered || plain.AllowedAuthentications is not null;
         }
-        return methods.Count > 0 ? [.. methods] : throw new SshFailure(SshProblem.WrongSignIn, "There is no password and no key file.");
+        return methods.Count > 0 ? [.. methods] : throw new SshFailure(SshProblem.WrongSignIn, "There is no password and no key file.") { PasswordSent = false };
     }
 
-    private static SshFailure Explain(SshProblem problem, Exception inner, bool signInBegan)
+    private static SshFailure Explain(SshProblem problem, Exception inner, bool signInBegan, bool passwordSent)
     {
         var (what, message) = problem switch
         {
@@ -124,6 +129,7 @@ internal static class SshConnect
                 _ => (SshProblem.Other, inner.Message),
             },
         };
-        return new(what, message, inner) { SignInBegan = signInBegan };
+        // Only a refusal is sure to have had every answer: a lost line can have taken the password with it.
+        return new(what, message, inner) { SignInBegan = signInBegan, PasswordSent = what != SshProblem.WrongSignIn || passwordSent };
     }
 }

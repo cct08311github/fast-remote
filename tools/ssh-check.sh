@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts three OpenSSH servers on this throwaway Linux machine and runs the SSH checks against them.
+# Starts four OpenSSH servers on this throwaway Linux machine and runs the SSH checks against them.
 # Usage, as root: tools/ssh-check.sh <the compiled check>
 set -euo pipefail
 check=$(realpath "$1")
@@ -12,6 +12,8 @@ mkdir -p /run/sshd "/home/$user/.ssh"
 
 for kind in ed25519 rsa ecdsa; do ssh-keygen -q -t "$kind" -N '' -f "$folder/user_$kind"; done
 ssh-keygen -q -t ed25519 -N 'a passphrase' -f "$folder/user_locked"
+# A key that no server knows.
+ssh-keygen -q -t ed25519 -N '' -f "$folder/stranger"
 cat "$folder"/user_*.pub > "/home/$user/.ssh/authorized_keys"
 chown -R "$user" "/home/$user/.ssh" && chmod 700 "/home/$user/.ssh" && chmod 600 "/home/$user/.ssh/authorized_keys"
 ssh-keygen -q -t ed25519 -N '' -f "$folder/host_1"
@@ -28,17 +30,19 @@ printf '%s\nPort 2201\nHostKey %s\nSubsystem sftp internal-sftp\n' "$common" "$f
 # The second one also stands for a server that cannot replace a file in one step.
 printf '%s\nPort 2202\nHostKey %s\nSubsystem sftp internal-sftp -P posix-rename\n' "$common" "$folder/host_2" > "$folder/sshd2"
 printf '%s\nPort 2203\nHostKey %s\nKexAlgorithms diffie-hellman-group14-sha1\nMACs hmac-sha1\n' "$common" "$folder/host_1" > "$folder/sshd3"
+# This one takes keys only, so a password is never sent to it.
+printf '%s\nPort 2204\nHostKey %s\nAuthenticationMethods publickey\n' "$common" "$folder/host_1" > "$folder/sshd4"
 # Newer servers stop answering an address for a while after a failed sign-in, and all checks come from the same one.
-for i in 1 2 3; do
+for i in 1 2 3 4; do
   if /usr/sbin/sshd -t -f "$folder/sshd$i" -o PerSourcePenalties=no 2> /dev/null; then echo 'PerSourcePenalties no' >> "$folder/sshd$i"; fi
 done
 servers=()
 trap 'kill "${servers[@]}" 2> /dev/null; rm -rf "$folder"' EXIT
-for i in 1 2 3; do
+for i in 1 2 3 4; do
   /usr/sbin/sshd -D -f "$folder/sshd$i" -E "$folder/sshd$i.log" &
   servers+=($!)
 done
-for port in 2201 2202 2203; do
+for port in 2201 2202 2203 2204; do
   for _ in $(seq 50); do (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null && break; sleep 0.1; done
 done
 if ! FASTREMOTE_TEST_USER=$user FASTREMOTE_TEST_PASSWORD=$password "$check" "$folder" 2201; then

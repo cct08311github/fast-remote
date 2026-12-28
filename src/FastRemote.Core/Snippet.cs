@@ -43,6 +43,19 @@ public sealed record Snippet
     /// <summary>The text without them, for a box in which the person reads what will run. Line ends and tabs stay.</summary>
     public static string WithoutUnseen(string text) => string.Concat(text.ReplaceLineEndings("\n").EnumerateRunes().Where(rune => !IsUnseen(rune)).Select(rune => rune.ToString()));
 
+    /// <summary>
+    /// Which entry of a new list is chosen after the list has changed by itself. The entry without a command, which opens
+    /// the editor, stays. A command stays only when nothing of it has changed; otherwise nothing is chosen, so that Enter
+    /// never sends another command than the one that the person saw.
+    /// </summary>
+    public static int ChosenAfter(IReadOnlyList<Snippet?> before, int chosen, IReadOnlyList<Snippet?> after)
+    {
+        if (chosen < 0 || chosen >= before.Count) return -1;
+        for (var i = 0; i < after.Count; i++)
+            if (Equals(after[i], before[chosen])) return i;
+        return -1;
+    }
+
     private static bool IsUnseen(Rune rune) => rune.Value is not ('\n' or '\t') && Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format;
 }
 
@@ -58,6 +71,9 @@ public sealed partial record Inventory
         get;
         init => field = value is not { Count: > 0 } ? null : value.Count > Snippet.Most ? [.. value.Take(Snippet.Most)] : value;
     }
+
+    /// <summary>Whether this command is in the list, unchanged. An editor that began with it may then write over it.</summary>
+    public bool IsAsItWas(Snippet then) => Snippets.FirstOrDefault(s => s.Id == then.Id) == then;
 
     /// <summary>The commands that are offered at this host: those for all, and those for a group that it is inside of.</summary>
     public IReadOnlyList<Snippet> SnippetsFor(Host host)

@@ -1,6 +1,13 @@
 namespace FastRemote.Core;
 
-public sealed record WorkCount(int Folders, int Files);
+/// <param name="Folders">How many folders a delete takes away.</param>
+/// <param name="Files">How many files.</param>
+/// <param name="Unread">How many could not be looked at or have a name that cannot be used.</param>
+public sealed record WorkCount(int Folders, int Files, int Unread = 0)
+{
+    public string Amount => $"{(Unread > 0 ? "至少 " : "")}{Folders:N0} 個資料夾、{Files:N0} 個檔案";
+    public string? Warning => Unread > 0 ? $"另有 {Unread:N0} 個項目讀不到，可能無法刪除。" : null;
+}
 
 /// <summary>What was deleted and what was not. <see cref="Stopped"/> says why the rest was not tried.</summary>
 public sealed record DeleteReport(int Folders, int Files, IReadOnlyList<LeftOut> Failed, string? Stopped)
@@ -17,7 +24,7 @@ public static class FileWork
     {
         var walk = new Walk(remote, delete: false, stop);
         foreach (var item in items) await walk.Picked(item).ConfigureAwait(false);
-        return new(walk.Folders, walk.Files);
+        return new(walk.Folders, walk.Files, walk.Failed.Count + walk.Hidden);
     }
 
     public static async Task<DeleteReport> DeleteTree(IRemoteFiles remote, IReadOnlyList<RemoteItem> items, CancellationToken stop)
@@ -36,7 +43,7 @@ public static class FileWork
 
     private sealed class Walk(IRemoteFiles remote, bool delete, CancellationToken stop)
     {
-        public int Folders, Files;
+        public int Folders, Files, Hidden;
         public readonly List<LeftOut> Failed = [];
         private int _entries;
 
@@ -66,6 +73,7 @@ public static class FileWork
                     // Another path means that it has become a link since its folder listed it.
                     if (list.Path != item.Path) { Failed.Add(new(item.Path, "資料夾變成了連結")); return false; }
                     if (list.IsCut && !delete) throw new PlanRefused("資料夾裡的項目太多。");
+                    Hidden += list.Hidden;
                     var emptied = true;
                     foreach (var child in list.Items)
                     {

@@ -78,6 +78,9 @@ public static class FileList
         return parts.Count == 0 ? null : string.Join("；", parts);
     }
 
+    /// <summary>Said after a transfer that could not remove its unfinished files, which are where it was writing to.</summary>
+    public static string LeftUnfinished(Direction direction) => $"。{(direction == Direction.Download ? "這台電腦" : "主機")}上可能留下未完成的暫存檔（.part）";
+
     public static string Size(long bytes)
     {
         if (bytes < 1000) return $"{Math.Max(0, bytes)} B";

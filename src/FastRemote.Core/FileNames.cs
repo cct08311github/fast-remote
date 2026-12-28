@@ -61,6 +61,15 @@ public static class FileNames
     /// <summary>Windows drops dots and spaces at the end of a name, so that its path would be that of another file.</summary>
     public static bool LosesItsEnd(string name) => name is [.., '.' or ' '];
 
+    /// <summary>Whether this is so for any part of a Windows path. "." and ".." are not names.</summary>
+    public static bool AnyLosesItsEnd(string path) => path.Split('\\', '/').Any(part => part is not ("." or "..") && LosesItsEnd(part));
+
+    /// <summary>
+    /// What a box that was filled with <see cref="Shown"/> of <paramref name="real"/> means: the real one while the person
+    /// has not changed it, or what they typed.
+    /// </summary>
+    public static string Meant(string typed, string real) => typed == Shown(real) ? real : typed;
+
     /// <summary>At most so many UTF-16 units and UTF-8 bytes of the start, never with half of a character pair.</summary>
     internal static string Start(string text, int units, int bytes)
     {
