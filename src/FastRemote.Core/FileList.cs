@@ -27,7 +27,7 @@ public static class FileList
     internal const int MostListed = 50_000;
     private static readonly string[] Units = ["KB", "MB", "GB", "TB"];
 
-    /// <summary>Folders first whatever the column and the direction. Equal sizes and times are in the order of the names.</summary>
+    /// <summary>Folders first whatever the column and the direction. Equal sizes and times are in the order of the names, in either direction.</summary>
     public static FileEntry[] Sort(IEnumerable<FileEntry> items, FileColumn column, bool descending)
     {
         var sorted = items.ToArray();
@@ -36,9 +36,10 @@ public static class FileList
         {
             if ((one.Kind == EntryKind.Folder) != (other.Kind == EntryKind.Folder)) return one.Kind == EntryKind.Folder ? -1 : 1;
             var by = column switch { FileColumn.Size => one.Size.CompareTo(other.Size), FileColumn.Time => one.Modified.CompareTo(other.Modified), _ => 0 };
-            if (by == 0) by = StringComparer.OrdinalIgnoreCase.Compare(one.Name, other.Name);
+            if (by != 0) return by * turn;
+            by = StringComparer.OrdinalIgnoreCase.Compare(one.Name, other.Name);
             if (by == 0) by = string.CompareOrdinal(one.Name, other.Name);
-            return by * turn;
+            return column == FileColumn.Name ? by * turn : by;
         });
         return sorted;
     }

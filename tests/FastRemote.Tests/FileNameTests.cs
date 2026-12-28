@@ -109,6 +109,42 @@ public sealed class FileNameTests
     }
 
     [Fact]
+    public void LineAndParagraphSeparatorsAreReplaced()
+    {
+        Assert.Equal("a_b_c", FileNames.Local("a\u2028b\u2029c"));
+        Assert.Equal("a\uFFFDb\uFFFDc", FileNames.Shown("a\u2028b\u2029c"));
+    }
+
+    [Theory]
+    [InlineData("e", 250)]
+    [InlineData("中", 100)]
+    [InlineData("e", 196)] // No room by UTF-16 units alone.
+    public void AFreeNameStaysWithinTheLimitsWhateverTheExtensionIs(string letter, int length)
+    {
+        var name = "a." + string.Concat(Enumerable.Repeat(letter, length));
+        var taken = new HashSet<string> { name };
+        for (var round = 0; round < 12; round++)
+        {
+            var next = FileNames.Free(name, taken.Contains);
+            Assert.True(taken.Add(next));
+            Assert.True(next.Length <= FileNames.MostUnits, $"{next.Length} units");
+            Assert.True(Encoding.UTF8.GetByteCount(next) <= 255, $"{Encoding.UTF8.GetByteCount(next)} bytes");
+            Assert.StartsWith("a.", next);
+            Assert.EndsWith($" ({round + 2})", next);
+        }
+    }
+
+    [Theory]
+    [InlineData("a.", true)]
+    [InlineData("a ", true)]
+    [InlineData("..", true)]
+    [InlineData("a", false)]
+    [InlineData(" a", false)]
+    [InlineData(".a", false)]
+    [InlineData("", false)]
+    public void ANameThatWindowsWouldShortenIsNoticed(string name, bool loses) => Assert.Equal(loses, FileNames.LosesItsEnd(name));
+
+    [Fact]
     public void AFreeNameIsNumbered()
     {
         var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "A.txt", "a (2).txt", ".rc", "x" };

@@ -50,10 +50,16 @@ public static class FileNames
         for (var number = 2; ; number++)
         {
             var tail = $" ({number}){extension}";
-            var next = Cut(stem, Math.Max(1, MostUnits - tail.Length), 255 - Encoding.UTF8.GetByteCount(tail)) + tail;
+            var (units, bytes) = (MostUnits - tail.Length, 255 - Encoding.UTF8.GetByteCount(tail));
+            // An extension that leaves no room for a letter before it is shortened like the rest of the name.
+            var next = Start(stem, units, bytes).Length > 0 ? Cut(stem, units, bytes) + tail
+                : Start(name, MostUnits - $" ({number})".Length, 255 - $" ({number})".Length) + $" ({number})";
             if (!isTaken(next)) return next;
         }
     }
+
+    /// <summary>Windows drops dots and spaces at the end of a name, so that its path would be that of another file.</summary>
+    public static bool LosesItsEnd(string name) => name is [.., '.' or ' '];
 
     /// <summary>At most so many UTF-16 units and UTF-8 bytes of the start, never with half of a character pair.</summary>
     internal static string Start(string text, int units, int bytes)
@@ -95,7 +101,8 @@ public static class FileNames
             // A half of a character pair that stands alone does not decode.
             var whole = Rune.DecodeFromUtf16(name.AsSpan(at), out var rune, out var units) == System.Buffers.OperationStatus.Done;
             if (!whole) units = 1;
-            if (!whole || Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format || (rune.IsBmp && also.Contains((char)rune.Value)))
+            if (!whole || Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format
+                    or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator || (rune.IsBmp && also.Contains((char)rune.Value)))
                 result.Append(by);
             else result.Append(name, at, units);
             at += units;

@@ -29,6 +29,17 @@ public sealed class FileListTests : IDisposable
         Assert.Equal(["m", "z", "b", "A"], Names(FileList.Sort(items, FileColumn.Time, true)));
     }
 
+    [Theory]
+    [InlineData(FileColumn.Size)]
+    [InlineData(FileColumn.Time)]
+    public void EqualSizesAndTimesAreInTheOrderOfTheNamesInBothDirections(FileColumn column)
+    {
+        FileEntry[] items = [Entry("c"), Entry("a"), Entry("B")];
+        Assert.Equal(["a", "B", "c"], Names(FileList.Sort(items, column, false)));
+        Assert.Equal(["a", "B", "c"], Names(FileList.Sort(items, column, true)));
+        Assert.Equal(["c", "B", "a"], Names(FileList.Sort(items, FileColumn.Name, true)));
+    }
+
     [Fact]
     public void NamesThatDifferOnlyInCaseKeepOneOrder()
     {

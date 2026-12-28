@@ -28,8 +28,8 @@ public static class CommandText
     /// <summary>The same, on one line and no longer than <paramref name="most"/> characters.</summary>
     public static string Line(string text, int most)
     {
-        var line = Shown(text.Length > most ? text[..most] : text).Replace('\n', ' ').Replace('\t', ' ');
-        return line.Length > most ? line[..most] : line;
+        var line = Shown(FileNames.Start(text, most, int.MaxValue)).Replace('\n', ' ').Replace('\t', ' ');
+        return FileNames.Start(line, most, int.MaxValue);
     }
 
     // Where a sequence that only sets colors ends: ESC [ numbers m. 0 for anything else.
