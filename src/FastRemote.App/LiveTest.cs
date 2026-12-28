@@ -852,12 +852,21 @@ internal static partial class LiveTest
             // pointer goes, and what it then lies on can be something that does something.
             async Task ClickAt((int X, int Y) wanted)
             {
-                Native.SetCursorPos(wanted.X, wanted.Y);
-                var at = Native.Pointer();
+                // The pointer of the build machine once stayed where it was. Put there again for up to a second, and tell each try.
+                var (at, tries, time) = (default((int X, int Y)), new List<string>(), Stopwatch.StartNew());
+                while (true)
+                {
+                    var returned = Native.SetCursorPos(wanted.X, wanted.Y);
+                    var error = Marshal.GetLastPInvokeError();
+                    at = Native.Pointer();
+                    tries.Add($"{returned}/{error}");
+                    if (at == wanted || time.ElapsedMilliseconds >= 1000) break;
+                    await Task.Delay(50);
+                }
                 var under = Native.WindowAt(at.X, at.Y);
                 var control = window.InputHitTest(window.PointToClient(new PixelPoint(at.X, at.Y)))?.GetType().Name ?? "none";
                 var isMain = Native.Root(under) == frame;
-                Console.WriteLine($"fact click wanted at ({wanted.X}, {wanted.Y}), pointer at ({at.X}, {at.Y}), on {Native.ClassOf(under)} of {(isMain ? "the main window" : "ANOTHER window")}, control there {control}");
+                Console.WriteLine($"fact click wanted at ({wanted.X}, {wanted.Y}), pointer at ({at.X}, {at.Y}), on {Native.ClassOf(under)} of {(isMain ? "the main window" : "ANOTHER window")}, control there {control}, tries {tries.Count} (returned/error: {string.Join(' ', tries)})");
                 Require(at == wanted && isMain, "The place of a click is not on the screen, or not in the main window.");
                 await Stage($"click {wanted.X} {wanted.Y}");
             }
@@ -1765,7 +1774,7 @@ internal static partial class LiveTest
         [LibraryImport("user32")] private static partial int GetClassNameW(nint window, char* name, int size);
         [LibraryImport("user32")] private static partial int GetWindowTextW(nint window, char* text, int size);
         [LibraryImport("user32")] private static partial nint WindowFromPoint(Point point);
-        [LibraryImport("user32")] public static partial int SetCursorPos(int x, int y);
+        [LibraryImport("user32", SetLastError = true)] public static partial int SetCursorPos(int x, int y);
         [LibraryImport("user32")] public static partial int SetForegroundWindow(nint window);
         [LibraryImport("user32")] private static partial int GetCursorPos(Point* point);
         [LibraryImport("user32")] public static partial int PostMessageW(nint window, uint message, nint w, nint l);
