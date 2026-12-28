@@ -73,12 +73,16 @@ internal static class CommandChecks
                         peak = Math.Max(peak, GC.GetTotalMemory(false));
                         Thread.Sleep(2);
                     }
-                });
+                }) { IsBackground = true };
                 watch.Start();
                 var clock = Stopwatch.StartNew();
-                var flood = await link.Run(text, minute, default).WaitAsync(TimeSpan.FromSeconds(60));
-                done.Cancel();
-                watch.Join();
+                CommandOutput flood;
+                try { flood = await link.Run(text, minute, default).WaitAsync(TimeSpan.FromSeconds(60)); }
+                finally
+                {
+                    done.Cancel();
+                    watch.Join();
+                }
                 var kept = Encoding.UTF8.GetByteCount(flood.Output) + Encoding.UTF8.GetByteCount(flood.Error);
                 Console.WriteLine($"  {kept} bytes kept in {clock.Elapsed.TotalMilliseconds:0} ms, managed memory {before / 1024 / 1024} MB before and {peak / 1024 / 1024} MB at most");
                 Require(flood.End == CommandEnd.TooLong && kept == SshOneCommand.MostKept, $"{kept}, {flood.End}");

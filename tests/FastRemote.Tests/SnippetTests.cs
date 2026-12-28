@@ -70,9 +70,22 @@ public sealed class SnippetTests : IDisposable
     [InlineData("[{\"id\":\"00000000-0000-0000-0000-000000000001\",\"name\":\"a\",\"text\":null}]")]
     public void Refuses_a_file_with_one_that_is_not_whole(string snippets)
     {
-        File.WriteAllText(Path.Combine(_folder, "hosts2.json"), "{\"hosts\":[],\"groups\":[],\"accounts\":[],\"servers\":[],\"snippets\":" + snippets + "}");
+        WriteWithSnippets(snippets);
         Assert.Throws<InvalidDataException>(() => Store().Load());
     }
+
+    // The same file around them, so that the refusal above is about the snippet alone.
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("[{\"id\":\"00000000-0000-0000-0000-000000000001\",\"name\":\"a\",\"text\":\"b\"}]")]
+    public void Takes_the_same_file_with_none_or_a_whole_one(string snippets)
+    {
+        WriteWithSnippets(snippets);
+        Store().Load();
+    }
+
+    private void WriteWithSnippets(string snippets) =>
+        File.WriteAllText(Path.Combine(_folder, "hosts2.json"), "{\"hosts\":[],\"groups\":[],\"accounts\":[],\"servers\":[],\"snippets\":" + snippets + "}");
 
     [Fact]
     public void A_file_that_somebody_else_changed_has_none()
