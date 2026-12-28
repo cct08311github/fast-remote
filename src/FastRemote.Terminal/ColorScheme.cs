@@ -11,7 +11,14 @@ public sealed record ColorScheme(string Name, string Label, uint Front, uint Bac
 
     // The sixteen colors of a program, then the usual front and the usual back. A color of the server's own has no slot.
     private const int UsualFront = 16, UsualBack = 17, Slots = 18, Own = -1;
-    private uint[]? _fronts;
+    // With the scheme that they were worked out for, as a copy made with "with" takes this field along.
+    private Tuple<ColorScheme, uint[]>? _fronts;
+
+    // Without the field above, which says nothing about the colors.
+    public bool Equals(ColorScheme? other) => other is not null && (Name, Label, Front, Back, Cursor, Selection, Colors)
+        == (other.Name, other.Label, other.Front, other.Back, other.Cursor, other.Selection, other.Colors);
+
+    public override int GetHashCode() => HashCode.Combine(Name, Label, Front, Back, Cursor, Selection, Colors);
 
     public static readonly ColorScheme Default = new("default", "預設", 0xD7DEE5, 0x12181E, 0xE8EDF2, 0x665E9BE0,
     [
@@ -52,7 +59,12 @@ public sealed record ColorScheme(string Name, string Label, uint Front, uint Bac
         var (front, frontSlot) = Of(cell.Front, UsualFront, Front, (cell.Style & Style.Bold) != 0);
         var (back, backSlot) = Of(cell.Back, UsualBack, Back, false);
         if ((cell.Style & Style.Inverse) != 0) (front, frontSlot, back, backSlot) = (back, backSlot, front, frontSlot);
-        if (frontSlot != Own && backSlot != Own) front = (_fronts ??= ReadableFronts())[frontSlot * Slots + backSlot];
+        if (frontSlot != Own && backSlot != Own)
+        {
+            var fronts = _fronts;
+            if (!ReferenceEquals(fronts?.Item1, this)) _fronts = fronts = Tuple.Create(this, ReadableFronts());
+            front = fronts.Item2[frontSlot * Slots + backSlot];
+        }
         // After the rule, so that faint text stays fainter than the rest.
         if ((cell.Style & Style.Faint) != 0) front = (front & 0xFEFEFE) / 2 + (back & 0xFEFEFE) / 2;
         return (front, back);

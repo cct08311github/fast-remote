@@ -17,7 +17,7 @@ public sealed class Find(string query)
 {
     public const int LongestQuery = 200, MostMatches = 10_000, Piece = 256;
     // Also a limit of one piece, so that lines of the longest kind do not make it take long.
-    private const int MostCells = 64 * 1024;
+    internal const int MostCells = 64 * 1024;
 
     /// <summary>Where one character of <see cref="_text"/> is.</summary>
     private readonly record struct Place(long Row, int Column, int Width);
@@ -29,6 +29,10 @@ public sealed class Find(string query)
     private readonly Queue<FindMatch> _matches = new();
     private char[] _buffer = [];
     private long _next, _end = -1;
+    private bool _other;
+
+    /// <summary>For the tests: what the last <see cref="Read"/> copied and the last <see cref="Look"/> searched.</summary>
+    internal (int Lines, int Cells, int Characters) LastPiece { get; private set; }
 
     /// <summary>The newest of what was found, the oldest first.</summary>
     public IReadOnlyList<FindMatch> Matches => [.. _matches];
@@ -50,14 +54,23 @@ public sealed class Find(string query)
 
     /// <summary>
     /// Copies the next lines. The screen must not change during this. False when these were the last ones. What the screen
-    /// gets after the first piece is left to the next search.
+    /// gets after the first piece is left to the next search. When a program has taken or left the other screen since the
+    /// last piece, what was found is dropped and the search starts again.
     /// </summary>
     public bool Read(Screen screen)
     {
         if (_query.Length == 0) return false;
         var bottom = screen.Gone + screen.HistoryCount + screen.Rows;
         var top = screen.OtherScreen ? bottom - screen.Rows : screen.Gone;
-        if (_end < 0) (_next, _end) = (top, bottom);
+        // The numbers of the lines of one screen say nothing about the other one.
+        if (_end >= 0 && screen.OtherScreen != _other)
+        {
+            _text.Clear();
+            _places.Clear();
+            _matches.Clear();
+            (More, _end) = (false, -1);
+        }
+        if (_end < 0) (_next, _end, _other) = (top, bottom, screen.OtherScreen);
         // Lines that have gone in the meantime do not join what was read before them to what comes now.
         if (_next < top)
         {
@@ -66,7 +79,8 @@ public sealed class Find(string query)
         }
         var until = Math.Min(Math.Min(_end, bottom), _next + Piece);
         Span<char> pair = stackalloc char[2];
-        for (var cells = 0; _next < until && cells < MostCells; _next++)
+        var (from, cells) = (_next, 0);
+        for (; _next < until && cells < MostCells; _next++)
         {
             var at = (int)(_next - screen.Gone - screen.HistoryCount);
             var line = screen.Line(at);
@@ -90,6 +104,7 @@ public sealed class Find(string query)
             }
             if (!goesOn) Break();
         }
+        LastPiece = ((int)(_next - from), cells, 0);
         return _next < Math.Min(_end, bottom);
     }
 
@@ -105,6 +120,7 @@ public sealed class Find(string query)
     public void Look()
     {
         if (_query.Length == 0 || _text.Length == 0) return;
+        LastPiece = LastPiece with { Characters = _text.Length };
         if (_buffer.Length < _text.Length) _buffer = new char[_text.Length * 2];
         _text.CopyTo(0, _buffer, _text.Length);
         var text = _buffer.AsSpan(0, _text.Length);

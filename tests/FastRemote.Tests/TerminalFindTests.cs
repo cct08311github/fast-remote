@@ -187,6 +187,73 @@ public sealed class TerminalFindTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void Starts_again_when_the_screen_changes_between_two_pieces()
+    {
+        var (screen, parser) = New(10, 3);
+        Take(parser, string.Concat(Enumerable.Repeat("ab\r\n", 1000)));
+        // To the other screen, and from there back.
+        foreach (var change in (string[])["\e[?1049h\e[Hab", "\e[?1049l"])
+        {
+            var find = new Find("ab");
+            if (change.EndsWith('l'))
+            {
+                Take(parser, "\e[?1049h\e[Hab");
+                Assert.False(find.Read(screen));
+            }
+            else Assert.True(find.Read(screen));
+            find.Look();
+            Take(parser, change);
+            bool more;
+            do
+            {
+                more = find.Read(screen);
+                find.Look();
+            }
+            while (more);
+            Assert.Equal(Search(screen, "ab").Matches, find.Matches);
+        }
+    }
+
+    [Theory]
+    // The first line has left the screen and goes on at the top of it, and then all of the screen is cleared.
+    [InlineData("\e[H\e[J", false)]
+    [InlineData("\e[1;2H\e[J", true)]
+    [InlineData("\e[2;1H\e[J", true)]
+    // The other screen does not follow on the history.
+    [InlineData("\e[?1049h\e[H\e[J", true)]
+    public void Clearing_all_from_the_top_left_ends_the_line_in_the_history(string sent, bool goesOn)
+    {
+        var (screen, parser) = New(5, 3);
+        Take(parser, "abcdefghijklmnopqrs");
+        Assert.True(screen.IsWrapped(-1));
+        Take(parser, sent);
+        Assert.Equal(goesOn, screen.IsWrapped(-1));
+    }
+
+    [Fact]
+    public void Text_after_clearing_all_is_not_joined_to_the_history()
+    {
+        var screen = Show("abcdefghijklmnopqrs\e[H\e[Jxy", 5, 3);
+        Assert.False(screen.IsWrapped(-1));
+        Assert.Empty(Search(screen, "exy").Matches);
+        Assert.Single(Search(screen, "xy").Matches);
+    }
+
+    [Theory]
+    // The cursor of the first screen is low, so that lines at its top are dropped, or high, so that none is.
+    [InlineData("", false)]
+    [InlineData("\e[H", true)]
+    public void Lines_dropped_under_the_other_screen_end_the_line_in_the_history(string move, bool goesOn)
+    {
+        var (screen, parser) = New(5, 4);
+        Take(parser, "abcdefg\r\n\r\n\r\n" + move + "\e[?1049h");
+        screen.Resize(5, 3);
+        Take(parser, "\e[?1049l");
+        Assert.Equal(1, screen.HistoryCount);
+        Assert.Equal(goesOn, screen.IsWrapped(-1));
+    }
+
+    [Fact]
     public void Keeps_the_newest_ten_thousand()
     {
         var screen = Show(string.Concat(Enumerable.Repeat("a", 25_000)), 100, 10);
@@ -284,12 +351,17 @@ public sealed class TerminalFindTests(ITestOutputHelper output)
                 more = find.Read(screen);
                 find.Look();
                 times.Add(clock.Elapsed.TotalMilliseconds);
+                // What one piece takes, whatever the clock of a busy computer says.
+                var (lines, cells, characters) = find.LastPiece;
+                Assert.InRange(lines, 0, Find.Piece);
+                Assert.InRange(cells, 0, Find.MostCells + screen.Columns - 1);
+                // Two for a character pair, a mark for every line end, and the end of the piece before.
+                Assert.InRange(characters, 0, 2 * (Find.MostCells + screen.Columns) + Find.Piece + Find.LongestQuery);
             }
             while (more);
         }
         times.Sort();
         output.WriteLine($"{query}: {times.Count} pieces, middle {times[times.Count / 2]:0.00} ms, longest {times[^1]:0.00} ms, all {times.Sum():0} ms");
-        Console.WriteLine($"find {query}: {times.Count} pieces, middle {times[times.Count / 2]:0.00} ms, longest {times[^1]:0.00} ms, all {times.Sum():0} ms");
         Assert.True(times[times.Count / 2] < 20, $"{times[times.Count / 2]:0.00} ms");
     }
 
@@ -365,6 +437,22 @@ public sealed class TerminalFindTests(ITestOutputHelper output)
         Assert.Equal((0xFFFFFFu, light.Back), light.ColorsOf(Painted(Cell.Palette + 231, 0)));
         Assert.Equal((light.Front, 0x262626u), light.ColorsOf(Painted(0, Cell.Palette + 235)));
         Assert.Equal((0x080808u, 0x000000u), light.ColorsOf(Painted(Cell.Palette + 232, Cell.Palette + 16)));
+    }
+
+    [Fact]
+    public void A_copy_with_other_colors_works_out_its_own_and_equality_is_of_the_colors()
+    {
+        var usual = ColorScheme.Default;
+        var fresh = new ColorScheme(usual.Name, usual.Label, usual.Front, usual.Back, usual.Cursor, usual.Selection, usual.Colors);
+        var cell = Painted(Cell.Palette + 7, 0);
+        Assert.Equal(usual.Colors[7], usual.ColorsOf(cell).Front);
+        Assert.Equal(usual, fresh);
+        Assert.Equal(usual.GetHashCode(), fresh.GetHashCode());
+        // Light grey text cannot be read on white.
+        var (front, back) = (usual with { Back = 0xFFFFFF }).ColorsOf(cell);
+        Assert.Equal(0xFFFFFFu, back);
+        Assert.True(Contrast(front, back) >= 3, $"{front:X}");
+        Assert.NotEqual(usual, usual with { Back = 0xFFFFFF });
     }
 
     [Fact]

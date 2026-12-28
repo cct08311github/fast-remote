@@ -113,7 +113,13 @@ public sealed class Screen
         if (columns != Columns && _history.Count > 0) Unwrap(_history[^1]);
         Columns = columns;
         _rows = Fit(_rows, gone, rows);
-        if (_mainRows is not null) _mainRows = Fit(_mainRows, Math.Max(0, _mainSaved.Row - (rows - 1)), rows);
+        if (_mainRows is not null)
+        {
+            var dropped = Math.Max(0, _mainSaved.Row - (rows - 1));
+            // These do not go to the history, whose last line may have gone on in the first of them.
+            if (dropped > 0 && _history.Count > 0) Unwrap(_history[^1]);
+            _mainRows = Fit(_mainRows, dropped, rows);
+        }
         Rows = rows;
         (_first, _last) = (0, rows - 1);
         CursorRow = Math.Clamp(CursorRow - gone, 0, rows - 1);
@@ -366,7 +372,13 @@ public sealed class Screen
             case 'Z': TabBack(count); break;
             case 'd': MoveTo(first - 1, CursorColumn); break;
             case 'J':
-                if (first is 0) { Erase(row, CursorColumn, Columns); Clear(CursorRow + 1, Rows); }
+                if (first is 0)
+                {
+                    // From the top left, this is all of the screen.
+                    if (CursorRow == 0 && CursorColumn == 0) Sever(0);
+                    Erase(row, CursorColumn, Columns);
+                    Clear(CursorRow + 1, Rows);
+                }
                 else if (first is 1) { Sever(0); Clear(0, CursorRow); Erase(row, 0, CursorColumn + 1); }
                 else if (first is 2) { Sever(0); Clear(0, Rows); }
                 else if (first is 3)
