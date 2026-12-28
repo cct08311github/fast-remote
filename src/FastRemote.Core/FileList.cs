@@ -81,6 +81,13 @@ public static class FileList
     /// <summary>Said after a transfer that could not remove its unfinished files, which are where it was writing to.</summary>
     public static string LeftUnfinished(Direction direction) => $"。{(direction == Direction.Download ? "這台電腦" : "主機")}上可能留下未完成的暫存檔（.part）";
 
+    /// <summary>
+    /// Whether a server says that less than 1 MB is free for new content. False when it says nothing that can be used:
+    /// some file systems give 0 for the size of their blocks or for their number.
+    /// </summary>
+    public static bool IsFullDisk(ulong blockSize, ulong blocks, ulong available) =>
+        blockSize != 0 && blocks != 0 && (double)available * blockSize < 1024 * 1024;
+
     public static string Size(long bytes)
     {
         if (bytes < 1000) return $"{Math.Max(0, bytes)} B";
@@ -127,7 +134,10 @@ public static class FileList
     /// How many folders and files of this computer a delete takes away, for the question. A link counts as itself and is
     /// not gone into. Null when there are more than <paramref name="most"/>.
     /// </summary>
-    public static WorkCount? CountLocal(IReadOnlyList<string> paths, CancellationToken stop, int most = TransferPlan.MostEntries)
+    public static WorkCount? CountLocal(IReadOnlyList<string> paths, CancellationToken stop, int most = TransferPlan.MostEntries) =>
+        CountLocal(paths, stop, most, folder => folder.EnumerateFileSystemInfos("*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false }));
+
+    internal static WorkCount? CountLocal(IReadOnlyList<string> paths, CancellationToken stop, int most, Func<DirectoryInfo, IEnumerable<FileSystemInfo>> inside)
     {
         var (folders, files) = (0, 0);
         var left = new Stack<FileSystemInfo>(paths.Select(path => Directory.Exists(path) ? (FileSystemInfo)new DirectoryInfo(path) : new FileInfo(path)));
@@ -137,7 +147,13 @@ public static class FileList
             if (entry is DirectoryInfo folder && folder.LinkTarget is null)
             {
                 folders++;
-                foreach (var child in folder.EnumerateFileSystemInfos("*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false })) left.Push(child);
+                // A folder can hold any number, so both are looked at while it is read, not after.
+                foreach (var child in inside(folder))
+                {
+                    stop.ThrowIfCancellationRequested();
+                    left.Push(child);
+                    if (folders + files + left.Count > most) return null;
+                }
             }
             else files++;
             if (folders + files + left.Count > most) return null;

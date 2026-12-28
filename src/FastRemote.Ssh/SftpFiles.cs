@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net.Sockets;
 using FastRemote.Core;
@@ -24,7 +25,12 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
 
     private readonly SftpClient _client;
     private readonly string _home;
-    private int _lost;
+    // How long a cancel waits for a server that says nothing, and at most for one that still answers.
+    private static readonly TimeSpan Silence = TimeSpan.FromSeconds(5), Longest = TimeSpan.FromSeconds(60);
+
+    private int _lost, _disposed;
+    // When the last answer to a write came.
+    private long _answered;
     // Closing the client does not end the waits for answers that are under way, so this does.
     private readonly CancellationTokenSource _closed = new();
 
@@ -44,13 +50,16 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
 
     public bool IsLost => _lost != 0;
 
+    // Closing it oneself is no loss, whatever the library says while it closes.
     private void SetLost()
     {
-        if (Interlocked.Exchange(ref _lost, 1) == 0) Lost?.Invoke();
+        if (_disposed == 0 && Interlocked.Exchange(ref _lost, 1) == 0) Lost?.Invoke();
     }
 
     public void Dispose()
     {
+        // Once: whoever hears of a loss closes it too, at the same time as the one who saw it.
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         try { _client.Dispose(); }
         catch (Exception problem) when (problem is SshException or SocketException or IOException or ObjectDisposedException) { }
         _closed.Cancel();
@@ -181,7 +190,7 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
         try
         {
             var disk = await _client.GetStatusAsync(Checked(folder), stop).ConfigureAwait(false);
-            return (double)disk.AvailableBlocks * disk.BlockSize < 1024 * 1024;
+            return FileList.IsFullDisk(disk.BlockSize, disk.TotalBlocks, disk.AvailableBlocks);
         }
         catch (Exception problem) when (problem is SshException or SocketException or ObjectDisposedException or NotSupportedException or RemoteFault) { return false; }
     }
@@ -265,22 +274,50 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
     /// <summary>A server that stops reading can hold a request for ever. A cancel that is not obeyed ends the connection.</summary>
     private async Task Bounded(Task sending, CancellationToken stop)
     {
-        using (stop.Register(() => _ = Task.Delay(TimeSpan.FromSeconds(5), CancellationToken.None).ContinueWith(_ =>
-        {
-            if (!sending.IsCompleted) Dispose();
-        }, TaskScheduler.Default)))
+        using (stop.Register(() => _ = GiveUp(sending)))
         {
             await sending.WaitAsync(_closed.Token).ConfigureAwait(false);
         }
     }
 
+    /// <summary>
+    /// For after a cancel: ends the connection, as lost, when what is waited for has not come and no write has been
+    /// answered for <see cref="Silence"/>, or at the latest after <see cref="Longest"/>. A slow line still answers.
+    /// </summary>
+    private async Task GiveUp(Task waited)
+    {
+        var from = Stopwatch.GetTimestamp();
+        while (!waited.IsCompleted && !_closed.IsCancellationRequested)
+        {
+            var quiet = Stopwatch.GetElapsedTime(Math.Max(from, Interlocked.Read(ref _answered)));
+            var left = TimeSpan.FromTicks(Math.Min((Silence - quiet).Ticks, (Longest - Stopwatch.GetElapsedTime(from)).Ticks));
+            if (left <= TimeSpan.Zero)
+            {
+                SetLost();
+                Dispose();
+                return;
+            }
+            await Task.WhenAny(waited, Task.Delay(left, _closed.Token)).ConfigureAwait(false);
+        }
+    }
+
     // Closing after an error must not take its place. What is written has been acknowledged, and its size is looked at.
     // A server that has stopped answering must not hold up a cancel for as long as closing waits for it.
-    private static async Task CloseQuietly(SftpFileStream stream)
+    private async Task CloseQuietly(SftpFileStream stream)
     {
         var closing = stream.DisposeAsync().AsTask();
         try { await closing.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
-        catch (TimeoutException) { _ = closing.ContinueWith(late => late.Exception, TaskScheduler.Default); }
+        catch (TimeoutException)
+        {
+            // Reads that are on their way are answered first, which takes a while on a slow line. So the connection is
+            // only given up when the library has waited its whole time for the answer.
+            _ = closing.ContinueWith(late =>
+            {
+                if (late.Exception?.InnerException is not SshOperationTimeoutException) return;
+                SetLost();
+                Dispose();
+            }, TaskScheduler.Default);
+        }
         catch (Exception problem) when (problem is SshException or SocketException or IOException or ObjectDisposedException) { }
     }
 
@@ -367,6 +404,7 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
             {
                 var (answer, length) = underWay.Peek();
                 await answer.ConfigureAwait(false);
+                Answered();
                 underWay.Dequeue();
                 arrived.Report(confirmed += length);
             }
@@ -386,9 +424,14 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
             {
                 // After an error or a cancel: nothing is left on its way, and no more is reported.
                 foreach (var (answer, _) in underWay)
+                {
                     await answer.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    if (!answer.IsCanceled) Answered();
+                }
             }
         }
+
+        private void Answered() => Interlocked.Exchange(ref files._answered, Stopwatch.GetTimestamp());
 
         private Task<SftpFileAttributes> Attributes(CancellationToken stop) => SftpRaw.RequestFStatAsync(SftpRaw.Of(files._client), stream.Handle, stop);
 
@@ -402,7 +445,7 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
             return true;
         }, stop);
 
-        public async ValueTask DisposeAsync() => await CloseQuietly(stream).ConfigureAwait(false);
+        public async ValueTask DisposeAsync() => await files.CloseQuietly(stream).ConfigureAwait(false);
     }
 
     /// <summary>A file of the server that is read, whose errors are said as all others are.</summary>
@@ -422,7 +465,7 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
-        public override async ValueTask DisposeAsync() => await CloseQuietly(inner).ConfigureAwait(false);
+        public override async ValueTask DisposeAsync() => await files.CloseQuietly(inner).ConfigureAwait(false);
 
         protected override void Dispose(bool disposing)
         {

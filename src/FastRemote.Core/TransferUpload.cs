@@ -4,7 +4,7 @@ public sealed partial class Transfer
 {
     private const int Private = 6 * 64; // 0600
     // Less than this is sent again: a match of so little says too little about what was opened.
-    private const int LeastContinued = 64 * 1024, MostNamesTried = 100;
+    private const int LeastContinued = 64 * 1024;
     private const string Appeared = "同名檔案剛剛出現", NotReplaced = "原本的檔案已經改變，沒有覆寫", Owner = "會改變這個檔案的擁有者，所以沒有覆寫";
 
     private async Task<string?> UploadFile(IRemoteFiles remote, TransferFile file, CancellationToken stop)
@@ -99,14 +99,14 @@ public sealed partial class Transfer
 
     /// <summary>
     /// The name to write to, where nothing is: looked at before any content is sent. Where the person wanted to keep both
-    /// and the listing of the folder was cut, a name that is taken gives way to the next one.
+    /// or two sources had one name, and the listing of the folder was cut, a name that is taken gives way to the next one.
     /// </summary>
     private async Task<string> FreeName(IRemoteFiles remote, TransferFile file, CancellationToken stop)
     {
         for (var tried = 0; ; tried++)
         {
             if (await remote.Find(file.Plan.To, stop).ConfigureAwait(false) is null) return file.Plan.To;
-            if (tried >= MostNamesTried || !_plan.TakeAnotherName(file.Plan)) throw new Failed(Appeared);
+            if (tried >= TransferPlan.MostNamesTried || !_plan.TakeAnotherName(file.Plan)) throw new Failed(Appeared);
         }
     }
 

@@ -454,8 +454,80 @@ public sealed class TransferTests : IDisposable
             if (what == "read" && _server.Sent == 0) _server.Nodes["/srv/f"].Data = [.. content, .. Some(5000, 2)];
         };
         var transfer = await Ran(await Download("/srv/f"));
-        Assert.Equal(new FileStatus(FileState.Done, "傳輸期間檔案變大，只有開始時的內容"), transfer.Files[0].Status);
+        Assert.Equal(new FileStatus(FileState.Done, "傳輸期間檔案變大，內容只到開始時的大小"), transfer.Files[0].Status);
         Assert.Equal(content, File.ReadAllBytes(At("f")));
+    }
+
+    [Fact]
+    public async Task ASourceThatGrowsDoesNotTakeThePlaceOfAWholeFile()
+    {
+        var content = Some(100_000);
+        _server.File("/srv/f", content);
+        File.WriteAllText(At("f"), "old");
+        var plan = await Download("/srv/f");
+        All(plan, Choice.Replace);
+        _server.Meanwhile = (what, _) =>
+        {
+            if (what == "read" && _server.Sent == 0) _server.Nodes["/srv/f"].Data = [.. content, .. Some(5000, 2)];
+        };
+        var transfer = await Ran(plan);
+        Assert.Equal(new FileStatus(FileState.Failed, "傳輸期間檔案被改過"), transfer.Files[0].Status);
+        Assert.Equal("old", File.ReadAllText(At("f")));
+        NoPartAnywhere();
+    }
+
+    /// <summary>Two local files of one name, going into a folder whose listing is cut and does not show what is taken.</summary>
+    private async Task<TransferPlan> TwoOfOneNameIntoACutFolder(int taken)
+    {
+        foreach (var folder in (string[])["a", "b"])
+        {
+            Directory.CreateDirectory(At(folder));
+            File.WriteAllText(At($"{folder}/f.txt"), folder);
+        }
+        _server.Folder("/srv");
+        _server.Cut.Add("/srv");
+        // They appear after the listing, so that only asking for a name finds them.
+        _server.Meanwhile = (what, _) =>
+        {
+            if (what != "find") return;
+            for (var number = 2; number < 2 + taken; number++) _server.File($"/srv/f ({number}).txt", Text("theirs"));
+            _server.Meanwhile = null;
+        };
+        return await Upload("a/f.txt", "b/f.txt");
+    }
+
+    [Theory]
+    [InlineData(0, "/srv/f (2).txt")]
+    [InlineData(1, "/srv/f (3).txt")]
+    [InlineData(99, "/srv/f (101).txt")]
+    [InlineData(100, null)]
+    public async Task ASecondNameInACutFolderIsAskedForBeforeItIsPlanned(int taken, string? to)
+    {
+        var plan = await TwoOfOneNameIntoACutFolder(taken);
+        if (to is null)
+        {
+            Assert.Single(plan.Files);
+            Assert.Equal("主機上找不到可用的名稱", Assert.Single(plan.LeftOut).Reason);
+            return;
+        }
+        Assert.Equal(["/srv/f.txt", to], plan.Files.Select(file => file.To));
+        Assert.All(plan.Files, file => Assert.Null(file.Conflict));
+        var transfer = await Ran(plan);
+        Assert.Equal([FileState.Done, FileState.Done], States(transfer));
+        Assert.Equal(Text("b"), _server.Bytes(to));
+        if (taken > 0) Assert.Equal(Text("theirs"), _server.Bytes("/srv/f (2).txt"));
+    }
+
+    [Fact]
+    public async Task ASecondNameThatIsTakenAfterThePlanGivesWayToTheNextOne()
+    {
+        var plan = await TwoOfOneNameIntoACutFolder(0);
+        _server.File("/srv/f (2).txt", Text("theirs"));
+        var transfer = await Ran(plan);
+        Assert.Equal([FileState.Done, FileState.Done], States(transfer));
+        Assert.Equal("/srv/f (3).txt", plan.Files[1].To);
+        Assert.Equal(Text("b"), _server.Bytes("/srv/f (3).txt"));
+        Assert.Equal(Text("theirs"), _server.Bytes("/srv/f (2).txt"));
     }
 
     [Theory]
@@ -1272,6 +1344,7 @@ public sealed class TransferTests : IDisposable
             _server.Received = 0;
             _server.Meanwhile = (what, _) => { if (what == "write" && _server.Received >= 100_000) _server.Gone = true; };
             await transfer.Run(_server, None);
+            TargetIsWhole();
             _server.Reconnect();
             _server.Meanwhile = (what, _) => { if (_server.Steps + 1 == _server.LoseAt) lostAt.Add(what); };
             _server.LoseAt = _server.Steps + at;
@@ -1279,6 +1352,7 @@ public sealed class TransferTests : IDisposable
             var lost = _server.Gone;
             if (lost)
             {
+                TargetIsWhole();
                 _server.Reconnect();
                 await transfer.Run(_server, None);
             }
@@ -1289,6 +1363,13 @@ public sealed class TransferTests : IDisposable
             if (lost) continue;
             Assert.Superset(new HashSet<string> { "reopen", "look", "read", "write", "chmod", replace ? "replace" : "movenew" }, lostAt);
             return;
+        }
+
+        // At the moment of a loss the target is as it was or complete, never in between.
+        void TargetIsWhole()
+        {
+            if (!_server.Nodes.TryGetValue("/srv/f", out var there)) Assert.False(replace);
+            else Assert.True(replace && there.Data.SequenceEqual(Text("old")) || there.Data.SequenceEqual(content));
         }
     }
 

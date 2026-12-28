@@ -389,6 +389,8 @@ internal static class FileChecks
                 var into = Directory.CreateDirectory(Here("stall")).FullName;
                 await using var relay = new Relay(port, TimeSpan.Zero, up ? 5 << 20 : long.MaxValue, up ? long.MaxValue : 5 << 20, stall: true);
                 using var stalled = await Connect(relay.Port);
+                var lost = 0;
+                stalled.Lost += () => Interlocked.Increment(ref lost);
                 var transfer = up
                     ? new Transfer(await TransferPlan.Upload(stalled, [Here(name)], root, None))
                     : new Transfer(await TransferPlan.Download(stalled, [await stalled.Find(At(name), None) ?? throw new InvalidOperationException()], into, None));
@@ -401,11 +403,43 @@ internal static class FileChecks
                 await running.WaitAsync(TimeSpan.FromSeconds(90));
                 Console.WriteLine($"  ended {watch.Elapsed.TotalSeconds:F1} s after the cancel");
                 Require(transfer.Files[0].Status.State == FileState.Interrupted, $"{transfer.Files[0].Status}");
+                // A download notices later, when the library stops waiting for its close: reads on their way cannot be seen.
+                while (Volatile.Read(ref lost) == 0 && watch.Elapsed < TimeSpan.FromSeconds(45)) await Task.Delay(100);
+                Console.WriteLine($"  the connection was given up {watch.Elapsed.TotalSeconds:F1} s after the cancel");
+                await Task.Delay(1000);
+                Require(Volatile.Read(ref lost) == 1 && stalled.IsLost, $"Lost was raised {lost} times.");
                 await transfer.Clean(files);
                 Require((await files.List(root, None)).Items.All(item => !item.Name.EndsWith(".part")), "A part is left.");
                 Require(Directory.GetFiles(into).Length == 0, "Something is left here.");
                 if (await files.Find(At(name), None) is { } there) await files.Delete(there, None);
             });
+
+        await check("files: a cancel of an upload over a slow line keeps the connection", async () =>
+        {
+            Random(Here("slow"), 8 << 20);
+            await using var relay = new Relay(port, TimeSpan.Zero, upPerSecond: 300_000);
+            using var slow = await Connect(relay.Port);
+            var lost = 0;
+            slow.Lost += () => Interlocked.Increment(ref lost);
+            var transfer = new Transfer(await TransferPlan.Upload(slow, [Here("slow")], root, None));
+            using var stop = new CancellationTokenSource();
+            var running = transfer.Run(slow, stop.Token);
+            while (relay.Up < 1 << 20 && !running.IsCompleted) await Task.Delay(100);
+            var watch = Stopwatch.StartNew();
+            stop.Cancel();
+            await running.WaitAsync(TimeSpan.FromSeconds(90));
+            Console.WriteLine($"  ended {watch.Elapsed.TotalSeconds:F1} s after the cancel");
+            // Longer than a server that says nothing is waited for, or this shows nothing.
+            Require(watch.Elapsed > TimeSpan.FromSeconds(5.5), $"Only {watch.Elapsed.TotalSeconds:F1} s: the line is not slow enough.");
+            Require(transfer.Files[0].Status.State == FileState.Interrupted, $"{transfer.Files[0].Status}");
+            await transfer.Clean(slow);
+            Require(!transfer.HasUnfinished && (await slow.List(root, None)).Items.All(item => !item.Name.EndsWith(".part")), "A part is left.");
+            Require(!slow.IsLost && lost == 0, "The connection is said to be lost.");
+            // Closing it oneself is no loss.
+            slow.Dispose();
+            await Task.Delay(500);
+            Require(!slow.IsLost && lost == 0, "Closing is said to be a loss.");
+        });
 
         await check("files: a listing is cut at 50,000 items", async () =>
         {
@@ -481,7 +515,8 @@ internal static class FileChecks
 
     /// <summary>
     /// Passes a connection on, later by so much in each direction, until so many bytes have gone up or down. Then the
-    /// connection is closed, or with <c>stall</c> it stays open and nothing more goes that way.
+    /// connection is closed, or with <c>stall</c> it stays open and nothing more goes that way. With <c>upPerSecond</c> no
+    /// more bytes than that are taken from the client in a second, as on a slow line.
     /// </summary>
     private sealed class Relay : IAsyncDisposable
     {
@@ -490,7 +525,7 @@ internal static class FileChecks
         private readonly Task _passing;
         private long _up, _down;
 
-        public Relay(int to, TimeSpan delay, long mostUp = long.MaxValue, long mostDown = long.MaxValue, bool stall = false)
+        public Relay(int to, TimeSpan delay, long mostUp = long.MaxValue, long mostDown = long.MaxValue, bool stall = false, int upPerSecond = 0)
         {
             _listener.Start();
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
@@ -501,8 +536,8 @@ internal static class FileChecks
                 await far.ConnectAsync(IPAddress.Loopback, to);
                 near.NoDelay = far.NoDelay = true;
                 await Task.WhenAny(
-                    Pass(near.GetStream(), far.GetStream(), delay, stall, count => (_up += count) <= mostUp),
-                    Pass(far.GetStream(), near.GetStream(), delay, stall, count => (_down += count) <= mostDown));
+                    Pass(near.GetStream(), far.GetStream(), delay, stall, count => (_up += count) <= mostUp, upPerSecond),
+                    Pass(far.GetStream(), near.GetStream(), delay, stall, count => (_down += count) <= mostDown, 0));
             });
         }
 
@@ -510,7 +545,7 @@ internal static class FileChecks
         public long Up => Interlocked.Read(ref _up);
         public long Down => Interlocked.Read(ref _down);
 
-        private async Task Pass(Stream from, Stream to, TimeSpan delay, bool stall, Func<int, bool> count)
+        private async Task Pass(Stream from, Stream to, TimeSpan delay, bool stall, Func<int, bool> count, int perSecond)
         {
             var queue = Channel.CreateBounded<(long At, byte[] Bytes)>(4096);
             var writing = Task.Run(async () =>
@@ -524,7 +559,11 @@ internal static class FileChecks
             });
             var buffer = new byte[64 * 1024];
             while (await from.ReadAsync(buffer, _closing.Token) is > 0 and var read && count(read))
+            {
                 await queue.Writer.WriteAsync((Stopwatch.GetTimestamp(), buffer[..read]), _closing.Token);
+                // The wait is before the next read, so that the sender is held back and not only what it sent.
+                if (perSecond > 0) await Task.Delay(TimeSpan.FromSeconds((double)read / perSecond), _closing.Token);
+            }
             if (stall) await Task.Delay(Timeout.Infinite, _closing.Token);
             queue.Writer.Complete();
             await writing;

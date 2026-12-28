@@ -85,6 +85,35 @@ public sealed class FileListTests : IDisposable
     }
 
     [Fact]
+    public void TheLimitAndACancelAreSeenWhileAFolderIsBeingRead()
+    {
+        // A folder that fails the test when it is read further than it has to be.
+        IEnumerable<FileSystemInfo> Inside(int most, Action<int>? at = null)
+        {
+            for (var number = 1; number <= most; number++)
+            {
+                at?.Invoke(number);
+                yield return new FileInfo(At($"{number}"));
+            }
+            Assert.Fail("The folder is read on.");
+        }
+
+        Assert.Null(FileList.CountLocal([_folder], None, 3, _ => Inside(3)));
+        using var stop = new CancellationTokenSource();
+        Assert.Throws<OperationCanceledException>(() => FileList.CountLocal([_folder], stop.Token, 1000,
+            _ => Inside(3, number => { if (number == 3) stop.Cancel(); })));
+    }
+
+    [Theory]
+    [InlineData(4096UL, 1000UL, 0UL, true)]
+    [InlineData(4096UL, 1000UL, 255UL, true)]
+    [InlineData(4096UL, 1000UL, 256UL, false)]
+    [InlineData(0UL, 1000UL, 0UL, false)]
+    [InlineData(4096UL, 0UL, 0UL, false)]
+    public void ADiskIsFullOnlyWhenTheServerSaysSomethingUsable(ulong blockSize, ulong blocks, ulong available, bool full) =>
+        Assert.Equal(full, FileList.IsFullDisk(blockSize, blocks, available));
+
+    [Fact]
     public void ANameOfAServerThatCannotBeSaidBackIsNotUsable()
     {
         RemoteItem Item(string name) => new(name, "/srv/" + name, RemoteKind.File, 5, FakeFiles.Then, 420, 0, 0);
