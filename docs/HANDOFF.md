@@ -1,6 +1,6 @@
 # FastRemote 交接
 
-**接力棒：** 可接手（2026-12-28 09:50 台灣時間起）。分支 `claude/project-thread-6xh6lv`，含 `claude/project-thread-w9s62v` 的全部提交，從工作分支 `claude/project-thread-42tvvt` 的 `453b27e` 開始，還沒合回。使用者要求暫停開發，收到通知後才接。
+**接力棒：** 進行中：Claude（2026-12-28 19:50 台灣時間起），分支 `claude/project-thread-e8apdg`，從 `claude/project-thread-6xh6lv` 的 `d94f266` 開始，含它的全部提交；正在把 `453b27e` 之後整批送 ai-review，通過後合回工作分支 `claude/project-thread-42tvvt`。
 
 步驟見 [relay.md](relay.md)，歷程、決定與各項細節見 [handover/README.md](handover/README.md)，SSH 見 [handover/ssh.md](handover/ssh.md)，分割畫面見 [handover/split-view.md](handover/split-view.md)。
 
