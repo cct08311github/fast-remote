@@ -2,6 +2,8 @@
 
 **接力棒：** 可接手（Claude 主責），依使用者 2026-12-28 的指示暫停，等通知再繼續。上一棒在 `claude/project-thread-e8apdg` 修完 `453b27e` 之後整批審查第一、二輪的發現。**第三輪 ai-review 還沒送，這批程式還沒通過審查。** 使用者 2026-12-28 選擇先合併到 `main`，之後補審；出版前仍要通過全版審查。
 
+**主線這一版尚未完成全版審查（2026-12-28）：** 使用者決定這一次先合併到 `main`、之後補審，不是審查通過。**不可從這一版發佈**；發佈前要用 `ai-review` 補審全部程式碼（含安全），並修正屬實的意見。本檔其他地方寫的合併順序與收據條件，這一次不適用，之後的合併照舊。繼續開發時從 `main` 開新分支；下面提到的舊分支可能已刪除，內容都在 `main`。
+
 步驟見 [relay.md](relay.md)，歷程、決定與各項細節見 [handover/README.md](handover/README.md)，SSH 見 [handover/ssh.md](handover/ssh.md)，分割畫面見 [handover/split-view.md](handover/split-view.md)。
 
 ## 現況
