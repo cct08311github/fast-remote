@@ -9,10 +9,12 @@ password=$(head -c 18 /dev/urandom | base64)
 id "$user" > /dev/null 2>&1 || useradd --create-home --shell /bin/bash "$user"
 echo "$user:$password" | chpasswd
 # A default ACL, which some machines have on /home, sets the mode of new files instead of the umask that is checked.
+# setfacl fails on a file system that has no ACLs, where there is none to remove. What counts is what is left.
 if command -v setfacl > /dev/null; then
-  setfacl -R -b "/home/$user"
-elif [[ $(ls -ld "/home/$user") == ??????????+* ]]; then
-  echo "/home/$user has an ACL, which decides the modes of new files. Install the acl package (setfacl)." >&2
+  setfacl -R -b "/home/$user" 2> /dev/null || true
+fi
+if [[ $(ls -ld "/home/$user") == ??????????+* ]]; then
+  echo "/home/$user still has an ACL, which decides the modes of new files. Remove it with setfacl (package acl)." >&2
   exit 1
 fi
 mkdir -p /run/sshd "/home/$user/.ssh"
