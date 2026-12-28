@@ -91,9 +91,10 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
 
     public Task MakeFolder(string path, CancellationToken stop) => Do(async () =>
     {
-        // The library would make the folder where a link at this name leads to.
         if (await FindItem(Checked(path), stop).ConfigureAwait(false) is not null) throw Exists();
-        await _client.CreateDirectoryAsync(path, stop).ConfigureAwait(false);
+        // The library would resolve a link that appears at this name, and make the folder where it leads to.
+        var folder = await InRealFolder(path, stop).ConfigureAwait(false);
+        await SftpRaw.RequestMkDirAsync(SftpRaw.Of(_client), folder, stop).ConfigureAwait(false);
         return true;
     }, stop);
 
@@ -137,13 +138,22 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
         {
             await part.DisposeAsync().ConfigureAwait(false);
             // After a cancel the caller, who knows the name, removes it when it can: a server may not answer now.
-            if (!stop.IsCancellationRequested)
-                try { await _client.DeleteFileAsync(path, CancellationToken.None).ConfigureAwait(false); }
-                catch (Exception problem) when (problem is SshException or SocketException or ObjectDisposedException or OperationCanceledException) { }
+            if (!stop.IsCancellationRequested) await RemoveMade(path).ConfigureAwait(false);
             throw;
         }
         return part;
     }, stop);
+
+    // The library would resolve a link that has taken the place of the file, and remove what it leads to.
+    private async Task RemoveMade(string path)
+    {
+        try
+        {
+            if (await FindItem(path, CancellationToken.None).ConfigureAwait(false) is { Kind: RemoteKind.File } made)
+                await SftpRaw.RequestRemoveAsync(SftpRaw.Of(_client), made.Path, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception problem) when (problem is SshException or SocketException or ObjectDisposedException or OperationCanceledException or RemoteFault) { }
+    }
 
     public Task<IRemotePart> Reopen(string path, CancellationToken stop) => Do<IRemotePart>(async () =>
     {

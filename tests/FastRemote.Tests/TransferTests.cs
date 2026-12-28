@@ -842,27 +842,44 @@ public sealed class TransferTests : IDisposable
     [Theory]
     [InlineData("before")]
     [InlineData("during")]
+    [InlineData("after")]
     public async Task ALocalFolderThatBecomesALinkIsNotWrittenInto(string when)
     {
         var away = Directory.CreateDirectory(Path.Combine(_outer, "away")).FullName;
         _server.File("/srv/t/sub/f", Some(10_000));
         Directory.CreateDirectory(At("t/sub"));
         var plan = await Download("/srv/t");
-        var swapped = false;
+        var (tried, swapped) = (false, false);
         void Swap()
         {
-            if (swapped) return;
-            Directory.Move(At("t/sub"), Path.Combine(_outer, "kept"));
+            if (tried) return;
+            tried = true;
+            try { Directory.Move(At("t/sub"), Path.Combine(_outer, "kept")); }
+            // Windows does not rename a folder while a file in it is open, which is the case during the download.
+            catch (Exception problem) when (when == "during" && OperatingSystem.IsWindows() && problem is IOException or UnauthorizedAccessException) { return; }
             Symlink(At("t/sub"), away, folder: true);
             swapped = true;
         }
+        var looks = 0;
         if (when == "before") Swap();
-        else _server.Meanwhile = (what, _) => { if (what == "read") Swap(); };
+        else _server.Meanwhile = (what, path) =>
+        {
+            // The second look at the source comes when the file is written and closed.
+            if (when == "during" ? what == "read" : what == "find" && path == "/srv/t/sub/f" && ++looks == 2) Swap();
+        };
         var transfer = await Ran(plan);
-        // Where the system does not let a folder in use be renamed, this must not pass as if it had been tried.
-        Assert.True(swapped);
-        Assert.NotNull(new DirectoryInfo(At("t/sub")).LinkTarget);
-        Assert.Equal(new FileStatus(FileState.Failed, "本機的資料夾是連結"), transfer.Files[0].Status);
+        // It must not pass as if it had been tried when it was not.
+        Assert.True(tried);
+        if (when == "during" && OperatingSystem.IsWindows() && !swapped)
+        {
+            Assert.Equal(new FileStatus(FileState.Done), transfer.Files[0].Status);
+        }
+        else
+        {
+            Assert.True(swapped);
+            Assert.NotNull(new DirectoryInfo(At("t/sub")).LinkTarget);
+            Assert.Equal(new FileStatus(FileState.Failed, "本機的資料夾是連結"), transfer.Files[0].Status);
+        }
         Assert.Empty(Directory.GetFileSystemEntries(away));
     }
 

@@ -16,7 +16,7 @@ public sealed record RemoteList(string Path, IReadOnlyList<RemoteItem> Items, in
 public enum RemoteProblem { Gone, Denied, Exists, Unsupported, Lost, Other }
 
 /// <summary>Which of the refusals of this program a fault is, so that it can be said in the person's language.</summary>
-public enum RemoteReason { None, LinkNotChanged, NotAFile, UnusableName }
+public enum RemoteReason { None, NotAFile, UnusableName }
 
 /// <summary>The server did not do it. The message is for developers; <see cref="ForPerson"/> is what is shown.</summary>
 public sealed class RemoteFault(RemoteProblem problem, string message, Exception? inner = null) : Exception(message, inner)
@@ -29,7 +29,6 @@ public sealed class RemoteFault(RemoteProblem problem, string message, Exception
     /// <summary>Why, in Chinese and without a full stop.</summary>
     public string ForPerson() => Reason switch
     {
-        RemoteReason.LinkNotChanged => "不會變更連結",
         RemoteReason.NotAFile => "這不是一般檔案",
         RemoteReason.UnusableName => "名稱或路徑無法使用",
         _ => Problem switch

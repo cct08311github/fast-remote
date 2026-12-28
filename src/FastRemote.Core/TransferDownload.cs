@@ -54,12 +54,12 @@ public sealed partial class Transfer
             part.Flush(true);
         }
 
-        // Before the unfinished file is looked at: through a link it would only seem to be gone.
-        RequireLocalFolder(folder);
-        var written = new FileInfo(file.Part!);
         var now = await remote.Find(file.Plan.From, stop).ConfigureAwait(false);
         if (now is not null) RequireSamePlace(now, file);
         if (now is not { Kind: RemoteKind.File } || now.Size < size || (now.Size == size && now.Modified != item.Modified)) throw new Failed(Changed);
+        // Before the unfinished file is looked at: through a link it would only seem to be gone.
+        RequireLocalFolder(folder);
+        var written = new FileInfo(file.Part!);
         if (written.LinkTarget is not null || written.Length != have || (size > 0 && have != size)) throw new Failed("收到的內容不完整");
         if (size == 0) Resize(file, have);
 

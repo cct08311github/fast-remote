@@ -41,6 +41,9 @@ internal static class SftpRaw
     public static extern Task RequestRenameAsync([UnsafeAccessorType(Session)] object session, string oldPath, string newPath, CancellationToken stop);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method)]
+    public static extern Task RequestMkDirAsync([UnsafeAccessorType(Session)] object session, string path, CancellationToken stop);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method)]
     public static extern Task RequestRemoveAsync([UnsafeAccessorType(Session)] object session, string path, CancellationToken stop);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method)]
