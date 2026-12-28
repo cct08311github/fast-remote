@@ -9,7 +9,8 @@ namespace FastRemote.App;
 /// <summary>
 /// For the self-test: what Windows does with a file that cannot go into the recycle bin. The settings of the bin of the
 /// drive are changed for one start of this program, which asks to move one made-up file there and says what happened.
-/// Every question of Windows is answered with no, never with yes.
+/// Every question of Windows is answered with no, never with yes. It changes settings of the person, so it runs only on the
+/// build machine, which is thrown away.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static partial class RecycleProbe
@@ -18,7 +19,9 @@ internal static partial class RecycleProbe
     private const uint Close = 0x0010, Command = 0x0111, ClickButton = 0x0400 + 102;
     private const nuint IdCancel = 2, IdNo = 7;
 
-    public static bool IsAsked(string[] arguments) => arguments is [Switch, _];
+    public static bool MayRun => Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true";
+
+    public static bool IsAsked(string[] arguments) => MayRun && arguments is [Switch, _];
 
     /// <summary>
     /// Sets the values of the recycle bin of the drive of <paramref name="path"/>, starts the probe, and puts back what was

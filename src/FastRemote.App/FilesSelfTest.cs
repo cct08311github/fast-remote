@@ -629,21 +629,33 @@ internal static class FilesSelfTest
 
             // What does not fit into the bin: Windows has to ask, or the sink has to stop it. Each in a program of its own,
             // because the settings of the bin can be kept by one that is running.
-            foreach (var (what, bytes, settings) in new (string, int, (string, int)[])[]
+            if (!RecycleProbe.MayRun) Tell("recycle bin, too large or turned off: skipped, only on the build machine");
+            else
             {
-                ("a file of 8 MB and a bin of 1 MB", 8 << 20, [("MaxCapacity", 1), ("NukeOnDelete", 0)]),
-                ("a bin that is turned off", 100, [("NukeOnDelete", 1)]),
-            })
+                foreach (var (what, bytes, settings) in new (string, int, (string, int)[])[]
+                {
+                    ("a file of 8 MB and a bin of 1 MB", 8 << 20, [("MaxCapacity", 1), ("NukeOnDelete", 0)]),
+                    ("a bin that is turned off", 100, [("NukeOnDelete", 1)]),
+                })
+                {
+                    var file = Path.Combine(local, $"fastremote-probe-{bytes}.bin");
+                    File.WriteAllBytes(file, new byte[bytes]);
+                    var had = Records();
+                    var (good, line) = await RecycleProbe.Run(file, settings);
+                    Tell($"{(good ? "PASS" : "FAIL")} recycle bin, {what}: {line}");
+                    // Should it have gone into the bin after all, only that record goes. Before the check, which may end the test.
+                    Emptied([file], had);
+                    File.Delete(file);
+                    require(good, $"Recycle bin, {what}: {line}");
+                }
+            }
+
+            // In the report, and at once on the output as well: a test that stops early writes a report without it.
+            void Tell(string fact)
             {
-                var file = Path.Combine(local, $"fastremote-probe-{bytes}.bin");
-                File.WriteAllBytes(file, new byte[bytes]);
-                var had = Records();
-                var (good, line) = await RecycleProbe.Run(file, settings);
-                measured += $"\n{(good ? "PASS" : "FAIL")} recycle bin, {what}: {line}";
-                // Should it have gone into the bin after all, only that record goes. Before the check, which may end the test.
-                Emptied([file], had);
-                File.Delete(file);
-                require(good, $"Recycle bin, {what}: {line}");
+                measured += "\n" + fact;
+                using var output = new StreamWriter(Console.OpenStandardOutput());
+                output.WriteLine(fact);
             }
 
             // Removes the records of these from the bin, and says how many there were.
