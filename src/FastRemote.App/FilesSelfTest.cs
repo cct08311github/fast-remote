@@ -598,7 +598,7 @@ internal static class FilesSelfTest
         require(await Until(() => tab.IsTransferring), "The last download does not start.");
         window.Close(tab);
         sure = await Comes<Ask>();
-        require(sure is not null && Says(sure, "傳輸還沒完成") && window.Tabs.Contains(tab), "A tab with a transfer closes without a question.");
+        require(sure is not null && Says(sure, "傳輸或刪除還沒完成") && window.Tabs.Contains(tab), "A tab with a transfer closes without a question.");
         if (sure is not null)
         {
             await settle(300);

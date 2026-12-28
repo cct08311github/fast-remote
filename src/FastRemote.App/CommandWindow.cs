@@ -102,6 +102,8 @@ internal sealed class CommandWindow : Window, ICommandWorld
     Inventory ICommandWorld.Now => _main.Book.Now;
     FirstSignIns ICommandWorld.SignIns => _main.SignIns;
     void ICommandWorld.Refused(Account tried) => _main.RefuseEverywhere(tried, null);
+    // To where any unexpected error of the window goes, which says so and lets the program go on.
+    void ICommandWorld.Failed(Exception problem) => Dispatcher.UIThread.Post(() => System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(problem));
     Task<ICommandLink> ICommandWorld.Connect(CommandTarget target, CancellationToken stop) => Connector?.Invoke(target, stop) ?? Connect(target, stop);
 
     /// <summary>The password is read here, at once, which is directly after the last look at the list.</summary>

@@ -70,6 +70,8 @@ public interface ICommandWorld
     FirstSignIns SignIns { get; }
     /// <summary>A server has refused the saved password of this attempt: the account is marked, and all others that use it stop.</summary>
     void Refused(Account tried);
+    /// <summary>Something that nothing expects went wrong with one host. The run goes on; the person is to hear of it.</summary>
+    void Failed(Exception problem);
     /// <summary>
     /// Connects and signs in. It is called on the thread of the main window directly after the last look at the list, and
     /// reads the password there and then. A failure is a <see cref="CommandConnectFailure"/>.
@@ -254,10 +256,13 @@ public sealed class CommandRun
         var stop = host.Cancel = new CancellationTokenSource();
         var isFirst = target.WithPassword && _world.SignIns.IsFirst(target.Account.Id, host);
         ICommandLink? link = null;
+        // Until a connection has been begun, no server can have seen the password.
+        var mayBeSent = false;
         try
         {
             host.State = CommandState.Connecting;
             Updated?.Invoke();
+            mayBeSent = target.WithPassword;
             try { link = await _world.Connect(target, stop.Token); }
             catch (Exception problem) when (problem is not OutOfMemoryException) { NotConnected(host, problem, isFirst); return; }
             if (target.WithPassword)
@@ -276,17 +281,27 @@ public sealed class CommandRun
             catch (Exception problem) when (problem is not OutOfMemoryException) { output = new(CommandEnd.Lost); }
             Finish(host, new CommandResult(output, output.End == CommandEnd.NotRun ? host.StopWhy ?? StoppedByPerson : ""));
         }
+        catch (Exception problem) when (problem is not OutOfMemoryException) { Broke(host, mayBeSent, problem); }
         finally
         {
             // Nothing that fails here may leave the others waiting.
             try { link?.Dispose(); }
-            finally
-            {
-                stop.Dispose();
-                host.Cancel = null;
-                Pump();
-            }
+            catch (Exception problem) when (problem is not OutOfMemoryException) { _world.Failed(problem); }
+            stop.Dispose();
+            host.Cancel = null;
+            Pump();
         }
+    }
+
+    /// <summary>Something unexpected ended the work on a host. Neither it nor those that wait for its sign-in stay as they are.</summary>
+    private void Broke(CommandHost host, bool mayBeSent, Exception problem)
+    {
+        // Nothing to say when the result of the sign-in has been told already.
+        _world.SignIns.Over(host, !mayBeSent);
+        _world.Failed(problem);
+        if (host.State == CommandState.Done) return;
+        try { NotRun(host, "沒有執行：未預期的錯誤"); }
+        catch (Exception again) when (again is not OutOfMemoryException) { /* The result is set; only showing it failed. */ }
     }
 
     private void NotConnected(CommandHost host, Exception problem, bool isFirst)

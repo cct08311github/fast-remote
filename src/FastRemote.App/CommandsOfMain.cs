@@ -61,7 +61,7 @@ internal sealed partial class MainWindow
         if (busy) parts.Add("關閉 FastRemote 會停止檔案傳輸或刪除，未完成的暫存檔會清除。");
         if (open > 0) parts.Add("遠端桌面上開著的程式會留在主機上。SSH 裡正在執行的指令可能會停止。");
         if (unfinished > 0) parts.Add($"還有 {unfinished} 台的指令沒有完成，結果不會保留。已經送出的指令可能還在主機上執行。");
-        var title = busy ? "傳輸還沒完成" : open > 0 ? $"關閉並中斷 {open} 條連線？" : "中斷指令並關閉？";
+        var title = busy ? "傳輸或刪除還沒完成" : open > 0 ? $"關閉並中斷 {open} 條連線？" : "中斷指令並關閉？";
         return (title, string.Join('\n', parts));
     }
 }

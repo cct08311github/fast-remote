@@ -43,6 +43,8 @@ public sealed class CommandRunTests
         public List<Attempt> Attempts { get; } = [];
         public List<Account> RefusedOnes { get; } = [];
         public List<string> Log { get; } = [];
+        public List<Exception> Failures { get; } = [];
+        public bool FailsToMark;
         public CommandRun? Run;
         private readonly Queue<long> _starts = new();
 
@@ -50,10 +52,13 @@ public sealed class CommandRunTests
 
         public void Refused(Account tried)
         {
+            if (FailsToMark) throw new IOException("marking");
             RefusedOnes.Add(tried);
             SignIns.Refused(tried.Id);
             Now = Now with { Accounts = [.. Now.Accounts.Select(a => a.Id == tried.Id ? a with { Refused = true } : a)] };
         }
+
+        public void Failed(Exception problem) => Failures.Add(problem);
 
         public Task<ICommandLink> Connect(CommandTarget target, CancellationToken stop)
         {
@@ -75,9 +80,10 @@ public sealed class CommandRunTests
             return account;
         }
 
-        public CommandRun Start(string command = "uptime")
+        public CommandRun Start(string command = "uptime", Action? updated = null)
         {
             Run = new CommandRun(command, TimeSpan.FromMinutes(2), [.. Now.Hosts.Select(h => CommandRun.TargetOf(Now, h))], this, () => Time, _starts);
+            Run.Updated += updated;
             Run.Pump();
             return Run;
         }
@@ -148,6 +154,43 @@ public sealed class CommandRunTests
         world.Time += 10_000;
         await Finish(world, "k0");
         await Until(() => world.Attempts.Count > 2);
+    }
+
+    [Fact]
+    public async Task AnUnexpectedErrorBeforeTheConnectionEndsThatHostAndTheOthersGoOn()
+    {
+        var world = new World();
+        world.Add("a", 3);
+        var thrown = false;
+        var run = world.Start(updated: () =>
+        {
+            if (thrown) return;
+            thrown = true;
+            throw new InvalidOperationException("showing");
+        });
+        Assert.Equal("沒有執行：未預期的錯誤", Host(run, "a0").Result?.Why);
+        Assert.IsType<InvalidOperationException>(Assert.Single(world.Failures));
+        world.Later();
+        // Nothing was sent, so the next one finds out about the password.
+        await Finish(world, "a1");
+        world.Later();
+        await Finish(world, "a2");
+        Assert.True(run.IsOver);
+    }
+
+    [Fact]
+    public async Task AnUnexpectedErrorAfterTheConnectionBeganCountsThePasswordAsSent()
+    {
+        var world = new World { FailsToMark = true };
+        world.Add("a", 3);
+        var run = world.Start();
+        world.Of("a0").Connected.SetException(new CommandConnectFailure(CommandProblem.WrongSignIn, signInBegan: true));
+        await Until(() => Host(run, "a0").State == CommandState.Done);
+        world.Later();
+        Assert.True(run.IsOver);
+        Assert.Single(world.Attempts);
+        Assert.Single(world.Failures);
+        Assert.Equal("沒有執行：未預期的錯誤", Host(run, "a0").Result!.Why);
     }
 
     [Fact]
