@@ -17,7 +17,7 @@ internal sealed class ConflictWindow : SmallWindow
     private readonly Button _start;
     private bool _yes;
 
-    private ConflictWindow(Conflicts conflicts, string? note)
+    private ConflictWindow(Conflicts conflicts, string? note, bool isUpload)
     {
         _conflicts = conflicts;
         var since = System.Diagnostics.Stopwatch.StartNew();
@@ -48,15 +48,16 @@ internal sealed class ConflictWindow : SmallWindow
         }
         var body = Look.Column(10, Look.Text($"目的地已有 {conflicts.Items.Count} 個同名檔案", size: 16, weight: FontWeight.SemiBold));
         if (note is not null) body.Children.Add(Look.Paragraph(note, Look.Danger));
+        if (isUpload) body.Children.Add(Look.Paragraph("覆寫會沿用原檔的擁有者與基本權限；另外設定的存取清單（ACL）不會保留。", Look.Ink));
         body.Children.Add(all);
         body.Children.Add(_list);
         Fill("傳送檔案", 560, body, cancel, _start);
         Opened += (_, _) => { since.Restart(); cancel.Focus(); };
     }
 
-    public static async Task<bool> Ask(Window owner, Conflicts conflicts, string? note)
+    public static async Task<bool> Ask(Window owner, Conflicts conflicts, string? note, bool isUpload)
     {
-        var window = new ConflictWindow(conflicts, note);
+        var window = new ConflictWindow(conflicts, note, isUpload);
         await window.ShowDialog(owner);
         return window._yes;
     }
@@ -104,7 +105,8 @@ internal sealed class NameWindow : SmallWindow
     /// <param name="title">What is asked.</param>
     /// <param name="now">The name as it is, or nothing.</param>
     /// <param name="problem">Why a name cannot be used, or null.</param>
-    public static async Task<string?> Ask(Window owner, string title, string now, Func<string, string?> problem)
+    /// <param name="warning">What the person is to see before saying yes, or null.</param>
+    public static async Task<string?> Ask(Window owner, string title, string now, Func<string, string?> problem, string? warning = null)
     {
         var window = new NameWindow();
         var shown = FileNames.Shown(now);
@@ -118,7 +120,9 @@ internal sealed class NameWindow : SmallWindow
             window.Close();
         }, "primary");
         good.IsDefault = true;
-        window.Fill("FastRemote", 420, Look.Column(12, Look.Text(title, size: 16, weight: FontWeight.SemiBold), Field("名稱", box)), Look.Button("取消", window.Close), good);
+        var body = Look.Column(12, Look.Text(title, size: 16, weight: FontWeight.SemiBold), Field("名稱", box));
+        if (warning is not null) body.Children.Insert(1, Look.Paragraph(warning, Look.Danger));
+        window.Fill("FastRemote", 420, body, Look.Button("取消", window.Close), good);
         window.Opened += (_, _) =>
         {
             box.Focus();

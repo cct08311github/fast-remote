@@ -189,12 +189,13 @@ public sealed class Screen
     private void Wrap(int width)
     {
         var full = _rows[CursorRow];
+        // Not below the scrolling part at the bottom of the screen, where the text goes on in the same line.
+        var goesOn = width <= Columns && (CursorRow == _last || CursorRow < Rows - 1);
         // A wide character that does not fit leaves a blank behind, which is no space of the text.
-        if (!_wrapNext && width <= Columns && full[^1].Text == ' ') full[^1].Text = Cell.Filler;
+        if (goesOn && !_wrapNext && full[^1].Text == ' ') full[^1].Text = Cell.Filler;
         CursorColumn = 0;
         LineFeed();
-        // Not below the scrolling part at the bottom of the screen, where the text goes on in the same line.
-        if (width <= Columns && full != _rows[CursorRow]) full[^1].Style |= Style.Wrapped;
+        if (goesOn) full[^1].Style |= Style.Wrapped;
     }
 
     /// <summary>Half of a wide character that is about to be overwritten does not stay behind.</summary>

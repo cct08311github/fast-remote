@@ -103,6 +103,56 @@ public sealed class EdgeRuleTests
     }
 
     [Fact]
+    public void AWideCharacterThatCannotWrapBelowTheScrollingPartLeavesNoMark()
+    {
+        static Screen Show(string at)
+        {
+            var screen = new Screen(10, 3, _ => { });
+            new Parser(screen).Take(System.Text.Encoding.UTF8.GetBytes($"\e[1;2r\e[{at};1H123456789中"));
+            return screen;
+        }
+
+        var below = Show("3");
+        Assert.Equal(' ', below.Line(2)[9].Text);
+        Assert.False(below.IsWrapped(2));
+        // Where it does go on, the place that was left is marked as none of the text.
+        var inside = Show("1");
+        Assert.Equal(Cell.Filler, inside.Line(0)[9].Text);
+        Assert.True(inside.IsWrapped(0));
+    }
+
+    [Theory]
+    [InlineData("reboot", false)]
+    [InlineData("reboot\n", true)]
+    [InlineData("reboot\r", true)]
+    [InlineData("reboot\r\n", true)]
+    [InlineData("reboot\u2028", true)]
+    [InlineData("a\nb", true)]
+    public void TextWithAnyLineEndRuns(string text, bool ends) => Assert.Equal(ends, Paste.EndsALine(text));
+
+    [Fact]
+    public void APathThroughALinkedFolderIsFound()
+    {
+        var root = Path.Combine(AppContext.BaseDirectory, "linked-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var real = Directory.CreateDirectory(Path.Combine(root, "real", "sub")).FullName;
+            File.WriteAllText(Path.Combine(real, "file"), "made up");
+            var link = Path.Combine(root, "link");
+            Directory.CreateSymbolicLink(link, Path.Combine(root, "real"));
+            Assert.False(FileWork.IsThroughLink(Path.Combine(real, "file")));
+            Assert.True(FileWork.IsThroughLink(Path.Combine(link, "sub")));
+            Assert.True(FileWork.IsThroughLink(Path.Combine(link, "sub", "file")));
+            // The link itself goes the way it always did.
+            Assert.False(FileWork.IsThroughLink(link));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
     public void ASmallerWindowInTheOtherScreenMovesTheSavedCursorOfTheMainOne()
     {
         static (string, int) After(params int[] rows)

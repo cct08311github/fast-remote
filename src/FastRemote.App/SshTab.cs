@@ -170,6 +170,9 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
             return;
         }
         CloseSnippets();
+        // Looked at once: what was asked about is what is sent, whatever the program there does meanwhile.
+        bool bracketed;
+        using (_view.Enter()) bracketed = _view.Text.BracketedPaste;
         if (snippet.RunNow && IsProduction)
         {
             var whole = new ScrollViewer { MaxHeight = 170, Content = MarkedCopy.Watch(new SelectableTextBlock { Text = snippet.Text, FontFamily = Look.Fixed, TextWrapping = Avalonia.Media.TextWrapping.Wrap }) };
@@ -177,14 +180,10 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
         }
         else if (Paste.Lines(snippet.Text) > 1)
         {
-            bool before;
-            using (_view.Enter()) before = _view.Text.BracketedPaste;
-            if (!await MayPaste(snippet.Text, before, careful: true)) return;
+            if (!await MayPaste(snippet.Text, bracketed, careful: true)) return;
         }
         // After a question this can be another tab, or another connection, or none.
         if (Window.Current != this || State != TabState.Connected || !ReferenceEquals(link, _link)) return;
-        bool bracketed;
-        using (_view.Enter()) bracketed = _view.Text.BracketedPaste;
         _view.ScrollTo(0);
         _view.Send(Paste.Prepare(snippet.Text, bracketed) + (snippet.RunNow ? "\r" : ""));
     }
@@ -298,11 +297,12 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
     /// <param name="careful">After an Enter that chose something: the same Enter held a moment must not say yes.</param>
     private Task<bool> MayPaste(string text, bool bracketed, bool careful)
     {
-        var production = IsProduction;
+        var (production, lines) = (IsProduction, Paste.Lines(text));
+        // One line that ends itself runs at once, which is asked about in production.
+        if (lines == 1 && !production) return Task.FromResult(true);
         // The clipboard is read a moment after the key, and the person can have gone to another tab since.
         if (Window.Current != this) return Task.FromResult(false);
         if (bracketed && !production) return Task.FromResult(true);
-        var lines = Paste.Lines(text);
         var preview = MarkedCopy.Watch(new SelectableTextBlock { Text = string.Join('\n', Paste.Prepare(text, false).Split('\r').Take(8)), FontFamily = Look.Fixed, MaxHeight = 170 });
         return Ask.Show(Window.Front, $"貼上 {lines} 行到「{Host.Name}」？", production ? "這是正式環境。每一行都可能立刻執行。" : "每一行都可能立刻執行。", "貼上", danger: production, careful: careful, more: preview);
     }

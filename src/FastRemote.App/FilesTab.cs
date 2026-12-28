@@ -292,8 +292,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
                     if (Math.Abs(at.X - press.At.X) + Math.Abs(at.Y - press.At.Y) < 8) return;
                     _dragging = true;
                     e.Pointer.Capture(press.From.List);
-                    foreach (var entry in press.Was)
-                        if (!press.From.List.Selection.SelectedItems.Contains(entry)) press.From.List.SelectedItems!.Add(entry);
+                    ChooseAgain(press.From, press.Was);
                     press.From.List.Cursor = new Cursor(StandardCursorType.DragCopy);
                 }
                 var to = Other(press.From);
@@ -324,6 +323,17 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         bool IsOnRemote(object? source) => source is Visual visual && (visual == _remote || visual.GetVisualAncestors().Contains(_remote));
         FilePane Other(FilePane pane) => pane == _local ? _remote : _local;
         static bool IsOver(Control control, PointerEventArgs e) => new Rect(control.Bounds.Size).Contains(e.GetPosition(control));
+    }
+
+    /// <summary>One pass over the list, however many there are: a look through the chosen ones for each would take minutes.</summary>
+    private static void ChooseAgain(FilePane pane, IReadOnlyList<FileEntry> entries)
+    {
+        var wanted = entries.ToHashSet();
+        var selection = pane.List.Selection;
+        selection.BeginBatchUpdate();
+        for (var i = 0; i < pane.Items.Count; i++)
+            if (wanted.Contains(pane.Items[i])) selection.Select(i);
+        selection.EndBatchUpdate();
     }
 
     private void EndDrag()
@@ -602,7 +612,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
             }
             var what = plan.Files.Count > 0 ? $"{plan.Files.Count:N0} 個檔案，共 {FileList.Size(plan.TotalBytes)}" : $"{plan.Folders.Count:N0} 個資料夾";
             var warning = isProduction ? $"這是正式環境。要上傳到「{Listed.Name}」：{what}。\n目的地：{FileNames.Shown(plan.Root)}" : null;
-            var yes = conflicts.Items.Count > 0 ? await ConflictWindow.Ask(Window.Front, conflicts, warning)
+            var yes = conflicts.Items.Count > 0 ? await ConflictWindow.Ask(Window.Front, conflicts, warning, isUpload: job.Direction == Direction.Upload)
                 : await Ask.Show(Window.Front, "上傳到正式環境？", warning!, "開始上傳", careful: true);
             if (_isClosed) return;
             if (!yes) { Over("已取消，沒有傳輸任何東西。"); return; }
@@ -734,7 +744,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         _pace.Add(now, done);
         var current = transfer.Current;
         if (current is not null && !_active.Stop.IsCancellationRequested && _asking == 0)
-            _status.Text = $"{(_active.Job.Direction == Direction.Upload ? "上傳" : "下載")}：{FileNames.Shown(Path.GetFileName(current.Plan.From))}";
+            _status.Text = $"{(_active.Job.Direction == Direction.Upload ? "上傳" : "下載")}：{FileNames.Shown(_active.Job.Direction == Direction.Upload ? Path.GetFileName(current.Plan.From) : RemotePath.Name(current.Plan.From))}";
         _bar.Value = TransferPace.Percent(done, total);
         var finished = transfer.Files.Count(f => f.Status.State is FileState.Done or FileState.Failed or FileState.Skipped);
         var parts = new List<string> { TransferPace.Amount(done, total) };
@@ -800,7 +810,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         var link = _link;
         if (pane.Folder is not { } folder || pane.Chosen is not [var entry] || !isLocal && link is null || !Window.MayAsk(this)) return;
         if (isLocal && FileNames.AnyLosesItsEnd(entry.Path)) { pane.Say("沒有改名：名稱結尾有點或空白，Windows 會當成另一個檔案。"); return; }
-        var name = await NameWindow.Ask(Window.Front, "重新命名", entry.Name, typed => Unusable(isLocal, typed));
+        var name = await NameWindow.Ask(Window.Front, "重新命名", entry.Name, typed => Unusable(isLocal, typed), ProductionNote(isLocal));
         if (name is null || name == entry.Name || _isClosed || pane.Folder != folder || !isLocal && !IsStillThere(link!)) return;
         await Do(pane, "沒有改名", async () =>
         {
@@ -821,7 +831,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         var isLocal = pane == _local;
         var link = _link;
         if (pane.Folder is not { } folder || !isLocal && link is null || !Window.MayAsk(this)) return;
-        var name = await NameWindow.Ask(Window.Front, "新增資料夾", "", typed => Unusable(isLocal, typed));
+        var name = await NameWindow.Ask(Window.Front, "新增資料夾", "", typed => Unusable(isLocal, typed), ProductionNote(isLocal));
         if (name is null || _isClosed || pane.Folder != folder || !isLocal && !IsStillThere(link!)) return;
         await Do(pane, "沒有新增資料夾", async () =>
         {
@@ -834,6 +844,8 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
             }
         });
     }
+
+    private string? ProductionNote(bool isLocal) => !isLocal && IsProduction ? "這是正式環境。" : null;
 
     internal static string? Unusable(bool isLocal, string name) =>
         isLocal ? FileNames.Local(name) == name ? null : "這個名稱不能用在這台電腦。" : RemotePath.IsName(name) ? null : "名稱不能空白，也不能是「.」「..」或含有「/」。";

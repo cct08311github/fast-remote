@@ -272,6 +272,14 @@ internal static class CommandSelfTest
         await settle(900);
         require(!commands.OwnedWindows.OfType<Ask>().Any() && commands.Checked.Count == 1
             && commands.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.StartsWith("有 1 台勾選的主機現在不能執行", StringComparison.Ordinal) == true), "A host with a key file that cannot be used is left out without a word.");
+        // Put right, it can be checked again in the same window.
+        using (var made = System.Security.Cryptography.RSA.Create(2048)) File.WriteAllText(key, made.ExportRSAPrivateKeyPem());
+        await window.RunCommands(null);
+        await settle(1500);
+        var row = commands.GetVisualDescendants().OfType<CheckBox>().FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetName(b) == hosts[0].Name);
+        require(row is { IsEnabled: true }, "A key file that was put right is not looked at again.");
+        if (row is not null) row.IsChecked = true;
+        require(commands.Checked.Count == 2, "A host whose key file was put right cannot be checked.");
         commands.Close();
         await settle(200);
         File.Delete(key);

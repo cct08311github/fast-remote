@@ -145,6 +145,7 @@ internal static partial class RecycleBin
         if (FileNames.AnyLosesItsEnd(path)) return "名稱結尾有點或空白，Windows 會當成另一個檔案，沒有刪除";
         var full = Path.GetFullPath(path);
         if (Path.GetPathRoot(full) is not { Length: > 0 } root || root.StartsWith(@"\\", StringComparison.Ordinal) || new DriveInfo(root).DriveType != DriveType.Fixed) return NoBin;
+        if (FileWork.IsThroughLink(full)) return "路徑經過連結，無法確定會放進資源回收筒，沒有刪除";
         var (kind, wanted) = (new Guid("3ad05575-8857-4850-9277-11b85bdb8e09"), typeof(IFileOperation).GUID);
         Marshal.ThrowExceptionForHR(CoCreateInstance(in kind, 0, 1, in wanted, out var operation));
         var item = nint.Zero;

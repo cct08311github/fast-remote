@@ -55,5 +55,8 @@ public static class Paste
         return bracketed ? $"\e[200~{clean}\e[201~" : clean;
     }
 
+    /// <summary>Whether something in the text acts as Enter, which a single line can do too.</summary>
+    public static bool EndsALine(string text) => text.ReplaceLineEndings("\r").Contains('\r');
+
     public static int Lines(string text) => text.TrimEnd('\r', '\n').ReplaceLineEndings("\n").Count(c => c == '\n') + 1;
 }

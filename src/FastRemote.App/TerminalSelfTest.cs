@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.VisualTree;
 using FastRemote.Core;
 
@@ -140,6 +141,32 @@ internal static class TerminalSelfTest
             await settle(300);
             require(sent == expected, $"After {answer} {sent.Length} characters were sent.");
         }
+        // The program there turns the bracketed paste off while the question is open: what was asked about is sent.
+        window.Select(tab);
+        sent = "";
+        tab.Pretend("\e[?2004h");
+        await Open("暫存");
+        Key(list.Box, Avalonia.Input.Key.Enter);
+        await settle(900);
+        var bracketed = window.OwnedWindows.OfType<Ask>().SingleOrDefault();
+        tab.Pretend("\e[?2004l");
+        bracketed?.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == "貼上").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await settle(300);
+        require(sent.StartsWith("\e[200~", StringComparison.Ordinal), $"What was asked about is not what was sent: {sent.Length} characters.");
+
+        // One line with its line end runs at once, so production asks about that too.
+        var clipboard = TopLevel.GetTopLevel(window)!.Clipboard!;
+        window.Select(tab);
+        sent = "";
+        await clipboard.SetTextAsync("uptime\n");
+        Key(view, Avalonia.Input.Key.V, KeyModifiers.Control | KeyModifiers.Shift);
+        await settle(900);
+        var one = window.OwnedWindows.OfType<Ask>().SingleOrDefault();
+        require(one is not null && sent.Length == 0, "One line with a line end is pasted into production without a question.");
+        one?.Close();
+        await settle(300);
+        await clipboard.ClearAsync();
+
         window.Select(tab);
         sent = "";
         await Open("暫存");

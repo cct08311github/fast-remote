@@ -240,6 +240,13 @@ internal static class FilesSelfTest
         Key(tab.Remote.List, Avalonia.Input.Key.F5);
         require(await Until(() => tab.Remote.Items.Any(e => e.Name == "new.txt")) && tab.Remote.Chosen.Select(e => e.Name).SequenceEqual(["run.sh"]), "F5 does not read again, or loses the choice.");
         server.Nodes.Remove("/data/demo/new.txt");
+        // A path that is being typed is not written over by reading the folder again.
+        tab.Remote.PathBox.Focus();
+        tab.Remote.PathBox.Text = "/data/de";
+        await tab.Remote.Reload();
+        require(tab.Remote.PathBox.Text == "/data/de", $"Reading again writes over what is being typed: {tab.Remote.PathBox.Text}");
+        Key(tab.Remote.PathBox, Avalonia.Input.Key.Escape);
+        require(tab.Remote.PathBox.Text == "/data/demo", "Escape does not give the path back.");
         tab.Remote.PathBox.Text = "~/nothing-here";
         Key(tab.Remote.PathBox, Avalonia.Input.Key.Enter);
         require(await Until(() => tab.Remote.Note.Contains("找不到這個資料夾", StringComparison.Ordinal)) && tab.Remote.Folder == "/data/demo" && tab.Remote.PathBox.Text == "/data/demo", "A folder that is not there moves the pane.");
@@ -311,12 +318,27 @@ internal static class FilesSelfTest
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
         var all = clock.ElapsedMilliseconds;
         require(tab.Remote.Chosen.Count == 50_000, "Not all of 50000 are chosen.");
+        // A drag of all of them: the press chooses one row alone, and the move chooses the others again.
+        tab.Remote.List.ScrollIntoView(0);
+        await settle(200);
+        var grip = tab.Remote.List.ContainerFromIndex(0)!.GetVisualDescendants().OfType<Grid>().First();
+        var down = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, true);
+        var at = grip.TranslatePoint(new Point(40, 10), window)!.Value;
+        var pressed = new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed);
+        grip.RaiseEvent(new PointerPressedEventArgs(grip, down, window, at, 0, pressed, KeyModifiers.None));
+        clock.Restart();
+        grip.RaiseEvent(new PointerEventArgs(InputElement.PointerMovedEvent, grip, down, window, at + new Point(20, 20), 0, pressed, KeyModifiers.None));
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+        var dragging = clock.ElapsedMilliseconds;
+        tab.Remote.List.RaiseEvent(new PointerReleasedEventArgs(tab.Remote.List, down, window, at, 0,
+            new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
+        require(tab.Remote.Chosen.Count == 50_000 && dragging < 1000, $"A drag of 50000 chosen: {tab.Remote.Chosen.Count} stay chosen, after {dragging} ms.");
         clock.Restart();
         tab.Remote.Sort(FileColumn.Name, descending: true);
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
         var sorting = clock.ElapsedMilliseconds;
         require(longest < 250 && all < 1000 && sorting < 2000, $"50000 entries: step {longest:0} ms, choose all {all} ms, sort {sorting} ms.");
-        measured = $"50000 files: shown in {shown} ms, longest scroll step {longest:0} ms, choose all {all} ms, sort all chosen {sorting} ms";
+        measured = $"50000 files: shown in {shown} ms, longest scroll step {longest:0} ms, choose all {all} ms, sort all chosen {sorting} ms, start of a drag of all {dragging} ms";
         tab.Remote.Sort(FileColumn.Name, descending: false);
         await tab.Remote.Go("/data/demo");
 
@@ -330,6 +352,7 @@ internal static class FilesSelfTest
         await settle(400);
         save(conflicts, "files-conflict");
         bool Says(Window from, string text) => from.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains(text, StringComparison.Ordinal) == true);
+        require(Says(conflicts, "（ACL）不會保留"), "An upload over files does not say what is not kept.");
         require(Says(conflicts, "正式環境") && Says(conflicts, "較新") && conflicts.GetVisualDescendants().OfType<ComboBox>().All(c => c.SelectedIndex == 0), "The list of taken names does not start as it should.");
         Press(conflicts, "覆寫");
         await settle(300);
@@ -561,6 +584,7 @@ internal static class FilesSelfTest
         {
             var box = naming.GetVisualDescendants().OfType<TextBox>().First();
             require(box.SelectedText == "notes", "Renaming does not select the name without its ending.");
+            require(Says(naming, "這是正式環境。"), "Renaming on a production host does not say where it is.");
             box.Text = "a/b";
             Press(naming, "確定");
             require(naming.IsVisible, "A name with a slash is taken.");
@@ -574,6 +598,7 @@ internal static class FilesSelfTest
         naming = await Comes<NameWindow>();
         if (naming is not null)
         {
+            require(Says(naming, "這是正式環境。"), "A new folder on a production host does not say where it is.");
             naming.GetVisualDescendants().OfType<TextBox>().First().Text = "logs";
             Press(naming, "確定");
         }
@@ -582,6 +607,7 @@ internal static class FilesSelfTest
         naming = await Comes<NameWindow>();
         if (naming is not null)
         {
+            require(!Says(naming, "這是正式環境。"), "A new folder on this computer is said to be in production.");
             naming.GetVisualDescendants().OfType<TextBox>().First().Text = "新資料夾";
             Press(naming, "確定");
         }

@@ -42,6 +42,8 @@ internal sealed class FilePane : Border
     // The read under way, and what it is of.
     private string? _goingTo;
     private Task _going = Task.CompletedTask;
+    // What was last written into the path box, which tells it from what the person has typed.
+    private string _pathShown = "";
     private string? _problem, _working;
 
     public FilePane(string title, Control? places = null)
@@ -211,14 +213,16 @@ internal sealed class FilePane : Border
         if (list is null)
         {
             _problem = problem;
-            ShowPath();
+            if (!keep || !IsTypingPath) ShowPath();
             ShowNote();
             return;
         }
         var chosen = keep && _shown?.Folder == list.Folder ? _list.Selection.SelectedItems.OfType<FileEntry>().Select(e => e.Name).ToHashSet(StringComparer.Ordinal) : null;
         var at = _list.Scroll?.Offset ?? default;
+        // A folder that was only read again leaves what is being typed.
+        var typing = keep && _shown?.Folder == list.Folder && IsTypingPath;
         _shown = list;
-        ShowPath();
+        if (!typing) ShowPath();
         // The list can have been sorted another way while the folder was read.
         if ((column, descending) != (_column, _descending)) sorted = FileList.Sort(list.Items, _column, _descending);
         Show(sorted, chosen);
@@ -238,11 +242,13 @@ internal sealed class FilePane : Border
         ShowNote();
     }
 
+    private bool IsTypingPath => _path.IsFocused && (_path.Text ?? "") != _pathShown;
+
     /// <summary>The path of what is shown, with characters that change how it reads made visible.</summary>
     private void ShowPath()
     {
         var path = FileNames.Shown(_shown?.Folder ?? "");
-        _path.Text = path;
+        _path.Text = _pathShown = path;
         _path.CaretIndex = path.Length;
         ToolTip.SetTip(_path, _shown is null ? null : path);
     }

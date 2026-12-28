@@ -645,7 +645,7 @@ internal sealed class TerminalView : Control
         if (text is not { Length: > 0 and <= 5_000_000 }) return;
         bool bracketed;
         using (Enter()) bracketed = Text.BracketedPaste;
-        if (Paste.Lines(text) > 1 && MayPaste is { } ask && !await ask(text, bracketed)) return;
+        if (Paste.EndsALine(text) && MayPaste is { } ask && !await ask(text, bracketed)) return;
         Send(Paste.Prepare(text, bracketed));
     }
 

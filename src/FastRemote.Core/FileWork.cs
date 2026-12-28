@@ -19,6 +19,17 @@ public sealed record DeleteReport(int Folders, int Files, IReadOnlyList<LeftOut>
 /// <summary>Deleting on the server. A link is deleted as a link, and what it leads to is never touched.</summary>
 public static class FileWork
 {
+    /// <summary>
+    /// Whether a folder above <paramref name="path"/> is a link or a mount point, so that the path leads elsewhere than it
+    /// says. What the item itself is does not count. Other marks of Windows on a folder, such as of a cloud, are no links.
+    /// </summary>
+    public static bool IsThroughLink(string path)
+    {
+        for (var folder = Path.GetDirectoryName(path); folder is not null; folder = Path.GetDirectoryName(folder))
+            if (new DirectoryInfo(folder).LinkTarget is not null) return true;
+        return false;
+    }
+
     /// <summary>For the question before deleting. Refuses what is more than a delete goes through.</summary>
     public static async Task<WorkCount> Count(IRemoteFiles remote, IReadOnlyList<RemoteItem> items, CancellationToken stop)
     {

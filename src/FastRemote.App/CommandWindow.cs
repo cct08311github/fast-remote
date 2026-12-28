@@ -172,13 +172,24 @@ internal sealed class CommandWindow : Window, ICommandWorld
     public bool TryAdd(IReadOnlyList<Guid>? hosts)
     {
         if (_run is not null) return false;
-        if (hosts is null) return true;
-        var listed = _listed.ToHashSet();
-        _listed = [.. _listed, .. hosts.Where(id => !listed.Contains(id))];
-        _rerun?.UnionWith(hosts);
-        Check(hosts);
+        // The person can have put a key file right meanwhile.
+        ForgetBadKeys();
+        if (hosts is not null)
+        {
+            var listed = _listed.ToHashSet();
+            _listed = [.. _listed, .. hosts.Where(id => !listed.Contains(id))];
+            _rerun?.UnionWith(hosts);
+            Check(hosts);
+        }
         ShowHosts();
         return true;
+    }
+
+    /// <summary>What was wrong with a key file is looked up again the next time the hosts are shown.</summary>
+    private void ForgetBadKeys()
+    {
+        foreach (var (path, state) in _keys.ToArray())
+            if (state is not (KeyFileState.Fine or KeyFileState.Unknown)) _keys.Remove(path);
     }
 
     private void Check(IReadOnlyList<Guid> hosts)
@@ -405,6 +416,7 @@ internal sealed class CommandWindow : Window, ICommandWorld
             if (_problem.Text.Length > 0)
             {
                 ShowHosts();
+                ForgetBadKeys();
                 return;
             }
             targets = [.. chosen.Select(x => CommandRun.TargetOf(x.Own, x.Host))];
