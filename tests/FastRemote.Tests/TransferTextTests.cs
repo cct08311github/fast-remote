@@ -137,8 +137,6 @@ public sealed class TransferTextTests : IDisposable
 
     [Theory]
     [InlineData(RemoteProblem.Other, RemoteReason.NotAFile, null, "這不是一般檔案")]
-    [InlineData(RemoteProblem.Unsupported, RemoteReason.LinkNotChanged, null, "不會變更連結")]
-    [InlineData(RemoteProblem.Other, RemoteReason.TooManyToSearch, null, "資料夾裡的項目太多，找不到要處理的項目")]
     [InlineData(RemoteProblem.Other, RemoteReason.UnusableName, null, "名稱或路徑無法使用")]
     [InlineData(RemoteProblem.Other, RemoteReason.None, "Failure", "主機回報：Failure")]
     [InlineData(RemoteProblem.Other, RemoteReason.None, null, "主機上的操作沒有成功")]

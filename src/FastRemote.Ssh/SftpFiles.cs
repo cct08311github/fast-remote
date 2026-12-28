@@ -8,18 +8,25 @@ using Renci.SshNet.Sftp;
 namespace FastRemote.Ssh;
 
 /// <summary>
-/// The files of a server over SFTP. SSH.NET follows a link at the end of nearly every path that it is given, so what is
-/// there is renamed and deleted through the entry of the listing, whose path is used as it is.
+/// The files of a server over SFTP. SSH.NET follows a link at the end of nearly every path that it is given, so content,
+/// mode and owner go through an open file, and names are looked up, renamed and deleted with requests that follow no
+/// link at the end (<see cref="SftpRaw"/>).
 /// </summary>
 public sealed class SftpFiles : IRemoteFiles, IDisposable
 {
     internal const int MostListed = 50_000;
-    // How far a folder is searched for one name, before nothing can be said.
-    private const int MostSearched = 200_000;
+    // Of one listing, which a server that lies could make endless or huge.
+    private const int LongestName = 4096;
+    private const long MostNameCharacters = 16_000_000;
+    // Blocks of 32 KiB that are on their way at the same time.
+    private const int MostUnderWay = 64;
+    private const int Private = 6 * 64; // 0600
 
     private readonly SftpClient _client;
     private readonly string _home;
     private int _lost;
+    // Closing the client does not end the waits for answers that are under way, so this does.
+    private readonly CancellationTokenSource _closed = new();
 
     private SftpFiles(SftpClient client, string home) => (_client, _home) = (client, home);
 
@@ -46,6 +53,7 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
     {
         try { _client.Dispose(); }
         catch (Exception problem) when (problem is SshException or SocketException or IOException or ObjectDisposedException) { }
+        _closed.Cancel();
     }
 
     public Task<string> Home(CancellationToken stop)
@@ -58,15 +66,17 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
     {
         var folder = (await _client.GetAsync(Checked(path), stop).ConfigureAwait(false)).FullName;
         var items = new List<RemoteItem>();
-        var hidden = 0;
-        var cut = false;
+        var (hidden, seen, characters, cut) = (0, 0, 0L, false);
         await foreach (var file in _client.ListDirectoryAsync(folder, stop).ConfigureAwait(false))
         {
+            // Every entry counts, also "." and "..", which a server can send without end.
+            if (++seen > MostListed + 2) { cut = true; break; }
             var name = file.Name;
+            if ((characters += name.Length) > MostNameCharacters) { cut = true; break; }
             if (name is "." or ".." && file.FullName == RemotePath.Join(folder, name)) continue;
             if (items.Count + hidden >= MostListed) { cut = true; break; }
-            if (!RemotePath.IsEntry(folder, name, file.FullName)) hidden++;
-            else items.Add(Item(file));
+            if (name.Length > LongestName || file.FullName.Length > LongestName || !RemotePath.IsEntry(folder, name, file.FullName)) hidden++;
+            else items.Add(Item(name, file.FullName, file.Attributes));
         }
         return new RemoteList(folder, items, hidden, cut);
     }, stop);
@@ -76,112 +86,93 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
     public Task<RemoteItem?> Follow(string path, CancellationToken stop) => Do(async () =>
     {
         var end = await Try(Checked(path), stop).ConfigureAwait(false);
-        return end is null || end.IsSymbolicLink ? null : Item(end);
+        return end is null || end.IsSymbolicLink ? null : Item(end.Name, end.FullName, end.Attributes);
     }, stop);
 
     public Task MakeFolder(string path, CancellationToken stop) => Do(async () =>
     {
-        // The library would make the folder where a link at this name leads to.
         if (await FindItem(Checked(path), stop).ConfigureAwait(false) is not null) throw Exists();
-        await _client.CreateDirectoryAsync(path, stop).ConfigureAwait(false);
+        // The library would resolve a link that appears at this name, and make the folder where it leads to.
+        var folder = await InRealFolder(path, stop).ConfigureAwait(false);
+        await SftpRaw.RequestMkDirAsync(SftpRaw.Of(_client), folder, stop).ConfigureAwait(false);
         return true;
     }, stop);
 
     public Task Delete(RemoteItem item, CancellationToken stop) => Do(async () =>
     {
-        await Handle(item).DeleteAsync(stop).ConfigureAwait(false);
+        var (session, path) = (SftpRaw.Of(_client), Entry(item));
+        await (item.Kind == RemoteKind.Folder ? SftpRaw.RequestRmDirAsync(session, path, stop) : SftpRaw.RequestRemoveAsync(session, path, stop)).ConfigureAwait(false);
         return true;
     }, stop);
 
     public Task Rename(RemoteItem item, string newName, CancellationToken stop) => Do(async () =>
     {
-        if (!RemotePath.IsName(newName)) throw new RemoteFault(RemoteProblem.Other, "The name cannot be used.") { Reason = RemoteReason.UnusableName };
-        var handle = Handle(item);
-        await Move(handle, RemotePath.Join(RemotePath.Parent(handle.FullName), newName), stop).ConfigureAwait(false);
+        if (!RemotePath.IsName(newName)) throw Unusable();
+        var from = Entry(item);
+        await Move(from, RemotePath.Join(RemotePath.Parent(from), newName), stop).ConfigureAwait(false);
         return true;
     }, stop);
 
     public Task<Stream> OpenRead(string path, CancellationToken stop) => Do<Stream>(async () =>
-        new Wrapped(this, await _client.OpenAsync(Checked(path), FileMode.Open, FileAccess.Read, stop).ConfigureAwait(false)), stop);
+        new Wrapped(this, await Opened(Checked(path), FileMode.Open, FileAccess.Read, stop).ConfigureAwait(false)), stop);
 
-    public Task Create(string path, int mode, CancellationToken stop) => Do(async () =>
+    public Task<IRemotePart> Create(string path, CancellationToken stop) => Do<IRemotePart>(async () =>
     {
         SftpFileStream made;
-        try { made = await _client.OpenAsync(Checked(path), FileMode.CreateNew, FileAccess.Write, stop).ConfigureAwait(false); }
+        try { made = await Opened(Checked(path), FileMode.CreateNew, FileAccess.ReadWrite, stop).ConfigureAwait(false); }
         catch (SftpException problem) when (problem.StatusCode == Renci.SshNet.Sftp.StatusCode.Failure)
         {
             // SFTP has no error of its own for this.
             if (await FindItem(path, stop).ConfigureAwait(false) is not null) throw Exists(problem);
             throw;
         }
-        await made.DisposeAsync().ConfigureAwait(false);
-        try { await Change(path, attributes => attributes.SetPermissions(Octal(mode)), stop).ConfigureAwait(false); }
+        var part = new Part(this, made, path);
+        try
+        {
+            part.UsualMode = (await part.Look(stop).ConfigureAwait(false)).Mode;
+            await part.SetMode(Private, stop).ConfigureAwait(false);
+            // A server that says yes and changes nothing has no modes to speak of, and is not refused for it.
+            await part.Look(stop).ConfigureAwait(false);
+        }
         catch
         {
-            try { await _client.DeleteFileAsync(path, CancellationToken.None).ConfigureAwait(false); }
-            catch (Exception problem) when (problem is SshException or SocketException or ObjectDisposedException or OperationCanceledException) { }
+            await part.DisposeAsync().ConfigureAwait(false);
+            // After a cancel the caller, who knows the name, removes it when it can: a server may not answer now.
+            if (!stop.IsCancellationRequested) await RemoveMade(path).ConfigureAwait(false);
             throw;
         }
-        return true;
+        return part;
     }, stop);
 
-    public Task Upload(Stream source, string path, IProgress<long> arrived, CancellationToken stop) => Do(async () =>
+    // The library would resolve a link that has taken the place of the file, and remove what it leads to.
+    private async Task RemoveMade(string path)
     {
-        await RequireFile(path, stop).ConfigureAwait(false);
-        var sending = Task.Run(() => _client.UploadFileAsync(source, path, canOverride: true, new Report(arrived), stop), CancellationToken.None);
-        // A server that stops reading can hold a write for ever. A cancel that is not obeyed ends the connection.
-        using (stop.Register(() => _ = Task.Delay(TimeSpan.FromSeconds(5), CancellationToken.None).ContinueWith(_ =>
+        try
         {
-            if (!sending.IsCompleted) Dispose();
-        }, TaskScheduler.Default)))
-        {
-            await sending.ConfigureAwait(false);
+            if (await FindItem(path, CancellationToken.None).ConfigureAwait(false) is { Kind: RemoteKind.File } made)
+                await SftpRaw.RequestRemoveAsync(SftpRaw.Of(_client), made.Path, CancellationToken.None).ConfigureAwait(false);
         }
-        return true;
-    }, stop);
+        catch (Exception problem) when (problem is SshException or SocketException or ObjectDisposedException or OperationCanceledException or RemoteFault) { }
+    }
 
-    public Task<Stream> OpenWrite(string path, long offset, CancellationToken stop) => Do<Stream>(async () =>
+    public Task<IRemotePart> Reopen(string path, CancellationToken stop) => Do<IRemotePart>(async () =>
     {
+        // A link that takes its place just after is opened through. The caller compares what it reads before it writes.
         await RequireFile(path, stop).ConfigureAwait(false);
-        var stream = await _client.OpenAsync(path, FileMode.Open, FileAccess.Write, stop).ConfigureAwait(false);
-        try { stream.Position = offset; }
-        catch
-        {
-            await stream.DisposeAsync().ConfigureAwait(false);
-            throw;
-        }
-        return new Wrapped(this, stream);
-    }, stop);
-
-    public Task SetOwner(string path, int owner, int group, CancellationToken stop) => Do(async () =>
-    {
-        await RequireNoLink(path, stop).ConfigureAwait(false);
-        await Change(path, attributes => (attributes.UserId, attributes.GroupId) = (owner, group), stop).ConfigureAwait(false);
-        return true;
-    }, stop);
-
-    public Task SetMode(string path, int mode, CancellationToken stop) => Do(async () =>
-    {
-        await RequireNoLink(path, stop).ConfigureAwait(false);
-        await Change(path, attributes => attributes.SetPermissions(Octal(mode)), stop).ConfigureAwait(false);
-        return true;
+        return new Part(this, await Opened(path, FileMode.Open, FileAccess.ReadWrite, stop).ConfigureAwait(false), path);
     }, stop);
 
     public Task MoveNew(string from, string to, CancellationToken stop) => Do(async () =>
     {
-        var source = await FindItem(Checked(from), stop).ConfigureAwait(false) ?? throw new RemoteFault(RemoteProblem.Gone, "There is nothing to rename.");
-        // The real path of the folder and the name as it is: the server is not left to follow a link at the new name.
-        var folder = (await _client.GetAsync(RemotePath.Parent(Checked(to)), stop).ConfigureAwait(false)).FullName;
-        await Move(Handle(source), RemotePath.Join(folder, RemotePath.Name(to)), stop).ConfigureAwait(false);
+        await Move(Checked(from), await InRealFolder(Checked(to), stop).ConfigureAwait(false), stop).ConfigureAwait(false);
         return true;
     }, stop);
 
     public Task Replace(string from, string to, CancellationToken stop) => Do(async () =>
     {
-        await RequireFile(from, stop).ConfigureAwait(false);
-        // The library follows a link at the new name, so it is looked at just before. SFTP cannot do both in one step.
-        await RequireFile(to, stop).ConfigureAwait(false);
-        await Task.Run(() => _client.RenameFile(from, to, isPosix: true), stop).ConfigureAwait(false);
+        // The server renames over the entry itself: a link at the new name is replaced, not followed.
+        var (source, target, session) = (Checked(from), await InRealFolder(Checked(to), stop).ConfigureAwait(false), SftpRaw.Of(_client));
+        await Bounded(Task.Run(() => SftpRaw.RequestPosixRename(session, source, target), stop), stop).ConfigureAwait(false);
         return true;
     }, stop);
 
@@ -197,10 +188,12 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
 
     private static RemoteFault Exists(Exception? inner = null) => new(RemoteProblem.Exists, "There is something with this name.", inner);
 
-    private static string Checked(string path) => RemotePath.IsSayable(path) ? path : throw new RemoteFault(RemoteProblem.Other, "The path cannot be used.") { Reason = RemoteReason.UnusableName };
+    private static string Checked(string path) => RemotePath.IsSayable(path) ? path : throw Unusable();
 
-    private static SftpFile Handle(RemoteItem item) =>
-        item.IsUsable && item.Handle is SftpFile file ? file : throw new RemoteFault(RemoteProblem.Other, "The item cannot be used.") { Reason = RemoteReason.UnusableName };
+    private static RemoteFault Unusable() => new(RemoteProblem.Other, "The path cannot be used.") { Reason = RemoteReason.UnusableName };
+
+    /// <summary>The path of an item of a listing, which is used as it is.</summary>
+    private static string Entry(RemoteItem item) => item.IsUsable ? Checked(item.Path) : throw Unusable();
 
     private static short Octal(int mode) => short.Parse(Convert.ToString(mode & 511, 8), CultureInfo.InvariantCulture);
 
@@ -211,27 +204,21 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
         catch (SftpPathNotFoundException) { return null; }
     }
 
+    /// <summary>The links on the way are followed, the last part is not.</summary>
     private async Task<RemoteItem?> FindItem(string path, CancellationToken stop)
     {
-        if (path == "/") return await Try(path, stop).ConfigureAwait(false) is { } root ? Item(root) : null;
+        if (path == "/") return await Try(path, stop).ConfigureAwait(false) is { } root ? Item(root.Name, root.FullName, root.Attributes) : null;
         var name = RemotePath.Name(path);
-        if (!RemotePath.IsName(name)) throw new RemoteFault(RemoteProblem.Other, "The path cannot be used.") { Reason = RemoteReason.UnusableName };
+        if (!RemotePath.IsName(name)) throw Unusable();
         if (await Try(RemotePath.Parent(path), stop).ConfigureAwait(false) is not { } parent) return null;
         var wanted = RemotePath.Join(parent.FullName, name);
-        if (await Try(wanted, stop).ConfigureAwait(false) is { } file && file.FullName == wanted) return Item(file);
-        // It led elsewhere, or nowhere: a link, a link to nothing, or nothing. Only the listing of the folder can tell.
-        var seen = 0;
-        try
-        {
-            await foreach (var entry in _client.ListDirectoryAsync(parent.FullName, stop).ConfigureAwait(false))
-            {
-                if (entry.Name == name && entry.FullName == wanted) return Item((SftpFile)entry);
-                if (++seen > MostSearched) throw new RemoteFault(RemoteProblem.Other, "The folder has too many items to look through.") { Reason = RemoteReason.TooManyToSearch };
-            }
-        }
-        catch (SftpPathNotFoundException) { }
-        return null;
+        try { return Item(name, wanted, await SftpRaw.RequestLStatAsync(SftpRaw.Of(_client), wanted, stop).ConfigureAwait(false)); }
+        catch (SftpPathNotFoundException) { return null; }
     }
+
+    /// <summary>The real path of the folder and the name as it is: the server is not left to follow a link at the name.</summary>
+    private async Task<string> InRealFolder(string path, CancellationToken stop) =>
+        RemotePath.Join((await _client.GetAsync(RemotePath.Parent(path), stop).ConfigureAwait(false)).FullName, RemotePath.Name(path));
 
     private async Task RequireFile(string path, CancellationToken stop)
     {
@@ -239,25 +226,13 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
             throw new RemoteFault(RemoteProblem.Other, "This is not a file.") { Reason = RemoteReason.NotAFile };
     }
 
-    private async Task RequireNoLink(string path, CancellationToken stop)
-    {
-        var item = await FindItem(Checked(path), stop).ConfigureAwait(false) ?? throw new RemoteFault(RemoteProblem.Gone, "There is nothing there.");
-        if (item.Kind == RemoteKind.Link) throw new RemoteFault(RemoteProblem.Unsupported, "A link is not changed.") { Reason = RemoteReason.LinkNotChanged };
-    }
-
-    private async Task Change(string path, Action<SftpFileAttributes> change, CancellationToken stop)
-    {
-        var attributes = await _client.GetAttributesAsync(path, stop).ConfigureAwait(false);
-        change(attributes);
-        await Task.Run(() => _client.SetAttributes(path, attributes), stop).ConfigureAwait(false);
-    }
-
     /// <summary>Renames the entry itself to exactly this path. The server refuses when something is there.</summary>
-    private async Task Move(SftpFile file, string to, CancellationToken stop)
+    private async Task Move(string from, string to, CancellationToken stop)
     {
+        if (await FindItem(from, stop).ConfigureAwait(false) is null) throw new RemoteFault(RemoteProblem.Gone, "There is nothing to rename.");
+        // Also for a link that leads nowhere, which some servers would rename over.
         if (await FindItem(to, stop).ConfigureAwait(false) is not null) throw Exists();
-        var from = file.FullName;
-        try { await Task.Run(() => file.MoveTo(to), stop).ConfigureAwait(false); }
+        try { await SftpRaw.RequestRenameAsync(SftpRaw.Of(_client), from, to, stop).ConfigureAwait(false); }
         catch (SftpException problem) when (problem.StatusCode == Renci.SshNet.Sftp.StatusCode.Failure)
         {
             if (await FindItem(from, stop).ConfigureAwait(false) is not null && await FindItem(to, stop).ConfigureAwait(false) is not null) throw Exists(problem);
@@ -265,14 +240,48 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
         }
     }
 
-    private static RemoteItem Item(ISftpFile file)
+    private static RemoteItem Item(string name, string path, SftpFileAttributes attributes)
     {
-        var kind = file.IsSymbolicLink ? RemoteKind.Link : file.IsDirectory ? RemoteKind.Folder : file.IsRegularFile ? RemoteKind.File : RemoteKind.Other;
+        var kind = attributes.IsSymbolicLink ? RemoteKind.Link : attributes.IsDirectory ? RemoteKind.Folder : attributes.IsRegularFile ? RemoteKind.File : RemoteKind.Other;
         var mode = 0;
-        foreach (var bit in (ReadOnlySpan<bool>)[file.OwnerCanRead, file.OwnerCanWrite, file.OwnerCanExecute, file.GroupCanRead,
-            file.GroupCanWrite, file.GroupCanExecute, file.OthersCanRead, file.OthersCanWrite, file.OthersCanExecute])
+        foreach (var bit in (ReadOnlySpan<bool>)[attributes.OwnerCanRead, attributes.OwnerCanWrite, attributes.OwnerCanExecute, attributes.GroupCanRead,
+            attributes.GroupCanWrite, attributes.GroupCanExecute, attributes.OthersCanRead, attributes.OthersCanWrite, attributes.OthersCanExecute])
             mode = mode * 2 + (bit ? 1 : 0);
-        return new(file.Name, file.FullName, kind, Math.Max(0, file.Length), file.LastWriteTimeUtc, mode, file.UserId, file.GroupId) { Handle = file };
+        return new(name, path, kind, Math.Max(0, attributes.Size), attributes.LastWriteTimeUtc, mode, attributes.UserId, attributes.GroupId);
+    }
+
+    /// <summary>A cancel does not leave the file open: what opens after it is closed again.</summary>
+    private async Task<SftpFileStream> Opened(string path, FileMode mode, FileAccess access, CancellationToken stop)
+    {
+        var opening = _client.OpenAsync(path, mode, access, CancellationToken.None);
+        try { return await opening.WaitAsync(stop).ConfigureAwait(false); }
+        catch (OperationCanceledException)
+        {
+            _ = opening.ContinueWith(late => late.IsCompletedSuccessfully ? CloseQuietly(late.Result) : Task.FromResult(late.Exception), TaskScheduler.Default);
+            throw;
+        }
+    }
+
+    /// <summary>A server that stops reading can hold a request for ever. A cancel that is not obeyed ends the connection.</summary>
+    private async Task Bounded(Task sending, CancellationToken stop)
+    {
+        using (stop.Register(() => _ = Task.Delay(TimeSpan.FromSeconds(5), CancellationToken.None).ContinueWith(_ =>
+        {
+            if (!sending.IsCompleted) Dispose();
+        }, TaskScheduler.Default)))
+        {
+            await sending.WaitAsync(_closed.Token).ConfigureAwait(false);
+        }
+    }
+
+    // Closing after an error must not take its place. What is written has been acknowledged, and its size is looked at.
+    // A server that has stopped answering must not hold up a cancel for as long as closing waits for it.
+    private static async Task CloseQuietly(SftpFileStream stream)
+    {
+        var closing = stream.DisposeAsync().AsTask();
+        try { await closing.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+        catch (TimeoutException) { _ = closing.ContinueWith(late => late.Exception, TaskScheduler.Default); }
+        catch (Exception problem) when (problem is SshException or SocketException or IOException or ObjectDisposedException) { }
     }
 
     private async Task<T> Do<T>(Func<Task<T>> work, CancellationToken stop)
@@ -320,50 +329,100 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
         catch (ObjectDisposedException) { return false; }
     }
 
-    private sealed class Report(IProgress<long> to) : IProgress<UploadFileProgressReport>
+    /// <summary>An open file of the server. The handle of the stream is what every request here is about.</summary>
+    private sealed class Part(SftpFiles files, SftpFileStream stream, string path) : IRemotePart
     {
-        void IProgress<UploadFileProgressReport>.Report(UploadFileProgressReport value) => to.Report((long)value.TotalBytesUploaded);
+        public int UsualMode { get; set; }
+
+        public Task<RemoteItem> Look(CancellationToken stop) => files.Do(async () =>
+            Item(RemotePath.Name(path), path, await Attributes(stop).ConfigureAwait(false)), stop);
+
+        public Task SetMode(int mode, CancellationToken stop) => Change(attributes => attributes.SetPermissions(Octal(mode)), stop);
+
+        public Task SetOwner(int owner, int group, CancellationToken stop) => Change(attributes => (attributes.UserId, attributes.GroupId) = (owner, group), stop);
+
+        public Task<int> Read(long offset, Memory<byte> into, CancellationToken stop) => files.Do(async () =>
+        {
+            // Setting the position, even to where it is, drops what was read ahead.
+            if (stream.Position != offset) stream.Position = offset;
+            return await stream.ReadAsync(into, stop).ConfigureAwait(false);
+        }, stop);
+
+        public Task Write(Stream source, long offset, IProgress<long> arrived, CancellationToken stop) => files.Do(async () =>
+        {
+            // In a task of its own: sending blocks when the server takes nothing more.
+            await files.Bounded(Task.Run(() => Send(source, offset, arrived, stop), CancellationToken.None), stop).ConfigureAwait(false);
+            return true;
+        }, stop);
+
+        // Many blocks are on their way at once. A request is not given up: its answer is waited for, unless the connection is closed.
+        private async Task Send(Stream source, long offset, IProgress<long> arrived, CancellationToken stop)
+        {
+            var session = SftpRaw.Of(files._client);
+            var buffer = new byte[(int)SftpRaw.CalculateOptimalWriteLength(session, 32 * 1024, stream.Handle)];
+            var underWay = new Queue<(Task Answer, int Length)>();
+            var (sent, confirmed) = (offset, offset);
+
+            async Task First()
+            {
+                var (answer, length) = underWay.Peek();
+                await answer.ConfigureAwait(false);
+                underWay.Dequeue();
+                arrived.Report(confirmed += length);
+            }
+
+            try
+            {
+                for (int count; (count = await source.ReadAtLeastAsync(buffer, buffer.Length, false, stop).ConfigureAwait(false)) > 0;)
+                {
+                    while (underWay.Count >= MostUnderWay || (underWay.TryPeek(out var first) && first.Answer.IsCompleted)) await First().ConfigureAwait(false);
+                    stop.ThrowIfCancellationRequested();
+                    underWay.Enqueue((SftpRaw.RequestWriteAsync(session, stream.Handle, (ulong)sent, buffer, 0, count, files._closed.Token), count));
+                    sent += count;
+                }
+                while (underWay.Count > 0) await First().ConfigureAwait(false);
+            }
+            finally
+            {
+                // After an error or a cancel: nothing is left on its way, and no more is reported.
+                foreach (var (answer, _) in underWay)
+                    await answer.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+        }
+
+        private Task<SftpFileAttributes> Attributes(CancellationToken stop) => SftpRaw.RequestFStatAsync(SftpRaw.Of(files._client), stream.Handle, stop);
+
+        // Only what differs from what the server has just said is sent.
+        private Task Change(Action<SftpFileAttributes> change, CancellationToken stop) => files.Do(async () =>
+        {
+            var attributes = await Attributes(stop).ConfigureAwait(false);
+            change(attributes);
+            var session = SftpRaw.Of(files._client);
+            await files.Bounded(Task.Run(() => SftpRaw.RequestFSetStat(session, stream.Handle, attributes), stop), stop).ConfigureAwait(false);
+            return true;
+        }, stop);
+
+        public async ValueTask DisposeAsync() => await CloseQuietly(stream).ConfigureAwait(false);
     }
 
-    /// <summary>A file of the server, whose errors are said as all others are.</summary>
+    /// <summary>A file of the server that is read, whose errors are said as all others are.</summary>
     private sealed class Wrapped(SftpFiles files, SftpFileStream inner) : Stream
     {
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken stop = default) =>
             await files.Do(async () => await inner.ReadAsync(buffer, stop).ConfigureAwait(false), stop).ConfigureAwait(false);
 
-        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken stop = default) =>
-            await files.Do(async () =>
-            {
-                await inner.WriteAsync(buffer, stop).ConfigureAwait(false);
-                return true;
-            }, stop).ConfigureAwait(false);
-
-        public override Task FlushAsync(CancellationToken stop) => files.Do(async () =>
-        {
-            await inner.FlushAsync(stop).ConfigureAwait(false);
-            return true;
-        }, stop);
-
         public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
-        public override void Write(byte[] buffer, int offset, int count) => WriteAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
-        public override void Flush() => FlushAsync(CancellationToken.None).GetAwaiter().GetResult();
         public override bool CanRead => inner.CanRead;
-        public override bool CanWrite => inner.CanWrite;
+        public override bool CanWrite => false;
         public override bool CanSeek => inner.CanSeek;
         public override long Length => inner.Length;
         public override long Position { get => inner.Position; set => inner.Position = value; }
         public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void Flush() { }
         public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
-        // Closing after an error must not take its place. What is written has been flushed, and its size is looked at.
-        // A server that has stopped answering must not hold up a cancel for as long as closing waits for it.
-        public override async ValueTask DisposeAsync()
-        {
-            var closing = inner.DisposeAsync().AsTask();
-            try { await closing.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
-            catch (TimeoutException) { _ = closing.ContinueWith(late => late.Exception, TaskScheduler.Default); }
-            catch (Exception problem) when (problem is SshException or SocketException or IOException or ObjectDisposedException) { }
-        }
+        public override async ValueTask DisposeAsync() => await CloseQuietly(inner).ConfigureAwait(false);
 
         protected override void Dispose(bool disposing)
         {

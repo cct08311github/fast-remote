@@ -8,9 +8,6 @@ public sealed record RemoteItem(string Name, string Path, RemoteKind Kind, long 
 {
     /// <summary>A name that was not UTF-8 on the server cannot be said back to it, and would hit something else or nothing.</summary>
     public bool IsUsable => !Name.Contains('\uFFFD');
-
-    /// <summary>For the connection that made the item only: what it needs to act on exactly this, without following a link.</summary>
-    public object? Handle { get; init; }
 }
 
 /// <summary>A folder of the server. <see cref="Hidden"/> counts the names that no folder can really hold.</summary>
@@ -19,7 +16,7 @@ public sealed record RemoteList(string Path, IReadOnlyList<RemoteItem> Items, in
 public enum RemoteProblem { Gone, Denied, Exists, Unsupported, Lost, Other }
 
 /// <summary>Which of the refusals of this program a fault is, so that it can be said in the person's language.</summary>
-public enum RemoteReason { None, TooManyToSearch, LinkNotChanged, NotAFile, UnusableName }
+public enum RemoteReason { None, NotAFile, UnusableName }
 
 /// <summary>The server did not do it. The message is for developers; <see cref="ForPerson"/> is what is shown.</summary>
 public sealed class RemoteFault(RemoteProblem problem, string message, Exception? inner = null) : Exception(message, inner)
@@ -32,8 +29,6 @@ public sealed class RemoteFault(RemoteProblem problem, string message, Exception
     /// <summary>Why, in Chinese and without a full stop.</summary>
     public string ForPerson() => Reason switch
     {
-        RemoteReason.TooManyToSearch => "資料夾裡的項目太多，找不到要處理的項目",
-        RemoteReason.LinkNotChanged => "不會變更連結",
         RemoteReason.NotAFile => "這不是一般檔案",
         RemoteReason.UnusableName => "名稱或路徑無法使用",
         _ => Problem switch
@@ -65,20 +60,36 @@ public interface IRemoteFiles
     /// <summary>In the same folder, and never over something else.</summary>
     Task Rename(RemoteItem item, string newName, CancellationToken stop);
     Task<Stream> OpenRead(string path, CancellationToken stop);
-    /// <summary>Makes an empty file that must not exist yet, and gives it its mode.</summary>
-    Task Create(string path, int mode, CancellationToken stop);
-    /// <summary>All of <paramref name="source"/> into a file that <see cref="Create"/> made. Reports the bytes that have arrived.</summary>
-    Task Upload(Stream source, string path, IProgress<long> arrived, CancellationToken stop);
-    /// <summary>For going on: writes from <paramref name="offset"/> on. Flush before closing, or an error can be missed.</summary>
-    Task<Stream> OpenWrite(string path, long offset, CancellationToken stop);
-    Task SetOwner(string path, int owner, int group, CancellationToken stop);
-    Task SetMode(string path, int mode, CancellationToken stop);
+    /// <summary>Makes an empty file that must not exist yet, and opens it. Its mode is 0600 before this returns.</summary>
+    Task<IRemotePart> Create(string path, CancellationToken stop);
+    /// <summary>Opens an unfinished file again, for reading and writing. Never a link at the time of looking.</summary>
+    Task<IRemotePart> Reopen(string path, CancellationToken stop);
     /// <summary>Renames. Never replaces.</summary>
     Task MoveNew(string from, string to, CancellationToken stop);
     /// <summary>Puts one file in the place of another in one step. Unsupported when the server cannot.</summary>
     Task Replace(string from, string to, CancellationToken stop);
     /// <summary>Whether the disk that holds this folder has no room left. False when the server cannot say.</summary>
     Task<bool> IsFull(string folder, CancellationToken stop);
+}
+
+/// <summary>
+/// An open file of the server. Everything acts on the file that was opened, whatever its path leads to by now.
+/// Disposing closes it.
+/// </summary>
+public interface IRemotePart : IAsyncDisposable
+{
+    /// <summary>The mode that the server gave the new file by its own rules, before it was made private. Only after Create.</summary>
+    int UsualMode { get; }
+    Task<RemoteItem> Look(CancellationToken stop);
+    Task SetMode(int mode, CancellationToken stop);
+    Task SetOwner(int owner, int group, CancellationToken stop);
+    /// <summary>Not for what has been written through this object: it may hold what it read ahead.</summary>
+    Task<int> Read(long offset, Memory<byte> into, CancellationToken stop);
+    /// <summary>
+    /// All of <paramref name="source"/> from <paramref name="offset"/> on. Reports how far the file has arrived without a
+    /// gap, and nothing after it has returned. Nothing is still being sent when it returns.
+    /// </summary>
+    Task Write(Stream source, long offset, IProgress<long> arrived, CancellationToken stop);
 }
 
 /// <summary>Paths of the server, which have '/' between the parts whatever this computer uses.</summary>

@@ -28,8 +28,12 @@ internal sealed class FakeFiles : IRemoteFiles
     public readonly List<string> Changes = [];
     public Action<string, string>? Meanwhile;
     public int Steps, LoseAt = int.MaxValue;
-    public bool Gone, LoseAfterRename, CannotReplace, CannotChown, SaysChownAndDoesNot, Full;
-    public int MadeOwner = 1000;
+    public bool Gone, LoseAfterRename, CannotReplace, CannotChown, SaysChownAndDoesNot, Full, CannotReopen;
+    /// <summary>The mode that a new file gets by the rules of this server, before it is made private.</summary>
+    public int MadeOwner = 1000, UsualMode = 420;
+    /// <summary>Files that are open now, and every file that content was written into.</summary>
+    public int Open;
+    public readonly HashSet<Node> Written = [];
     public long Sent, Received;
 
     public void Reconnect() => (Gone, LoseAt) = (false, int.MaxValue);
@@ -85,7 +89,7 @@ internal sealed class FakeFiles : IRemoteFiles
     private Node Existing(string path) => Real(path) is { } real ? Nodes[real] : throw new RemoteFault(RemoteProblem.Gone, "gone");
 
     private static RemoteItem Item(string path, Node node) => new(RemotePath.Name(path), path, node.Kind,
-        node.Claims ?? node.Data.Length, node.Modified, node.Mode, node.Owner, node.Group) { Handle = node };
+        node.Claims ?? node.Data.Length, node.Modified, node.Mode, node.Owner, node.Group);
 
     public Task<string> Home(CancellationToken stop) => Task.FromResult("/home");
 
@@ -142,57 +146,25 @@ internal sealed class FakeFiles : IRemoteFiles
     public Task<Stream> OpenRead(string path, CancellationToken stop)
     {
         Step("open", path, stop);
-        return Task.FromResult<Stream>(new Content(this, path, Existing(path), 0, stop));
+        return Task.FromResult<Stream>(new Content(this, path, Existing(path)));
     }
 
-    public Task Create(string path, int mode, CancellationToken stop)
+    public Task<IRemotePart> Create(string path, CancellationToken stop)
     {
         Step("create", path, stop);
-        Nodes[Free(path)] = new(RemoteKind.File) { Mode = mode, Owner = MadeOwner };
+        var node = Nodes[Free(path)] = new(RemoteKind.File) { Mode = UsualMode, Owner = MadeOwner };
         Change("create", path);
         Step("created", path, stop);
-        return Task.CompletedTask;
+        node.Mode = 384;
+        return Task.FromResult<IRemotePart>(new Part(this, path, node) { UsualMode = UsualMode });
     }
 
-    public async Task Upload(Stream source, string path, IProgress<long> arrived, CancellationToken stop)
+    /// <summary>Follows links, as a real server does when it opens: looking before is the only guard there, and it can be beaten.</summary>
+    public Task<IRemotePart> Reopen(string path, CancellationToken stop)
     {
-        Step("upload", path, stop);
-        var node = Existing(path);
-        node.Data = [];
-        var buffer = new byte[Block];
-        long at = 0;
-        for (int count; (count = await source.ReadAsync(buffer, stop)) > 0;)
-        {
-            Step("write", path, stop);
-            if (Full) throw new RemoteFault(RemoteProblem.Other, "Failure");
-            node.Data = [.. node.Data, .. buffer.AsSpan(0, count)];
-            Change("write", path);
-            Received += count;
-            arrived.Report(at += count);
-        }
-    }
-
-    public Task<Stream> OpenWrite(string path, long offset, CancellationToken stop)
-    {
-        Step("openwrite", path, stop);
-        return Task.FromResult<Stream>(new Content(this, path, Existing(path), offset, stop));
-    }
-
-    public Task SetOwner(string path, int owner, int group, CancellationToken stop)
-    {
-        Step("chown", path, stop);
-        if (CannotChown) throw new RemoteFault(RemoteProblem.Denied, "denied");
-        if (!SaysChownAndDoesNot) (Existing(path).Owner, Existing(path).Group) = (owner, group);
-        Change("chown", path);
-        return Task.CompletedTask;
-    }
-
-    public Task SetMode(string path, int mode, CancellationToken stop)
-    {
-        Step("chmod", path, stop);
-        Existing(path).Mode = mode;
-        Change("chmod", path);
-        return Task.CompletedTask;
+        Step("reopen", path, stop);
+        if (CannotReopen) throw new RemoteFault(RemoteProblem.Denied, "denied");
+        return Task.FromResult<IRemotePart>(new Part(this, path, Existing(path)));
     }
 
     public Task MoveNew(string from, string to, CancellationToken stop)
@@ -207,7 +179,7 @@ internal sealed class FakeFiles : IRemoteFiles
     {
         Step("replace", to, stop);
         if (CannotReplace) throw new RemoteFault(RemoteProblem.Unsupported, "no");
-        Move(from, Real(to) ?? Place(to)!);
+        Move(from, Place(to)!);
         return Task.CompletedTask;
     }
 
@@ -224,9 +196,79 @@ internal sealed class FakeFiles : IRemoteFiles
 
     public Task<bool> IsFull(string folder, CancellationToken stop) => Task.FromResult(Full);
 
-    private sealed class Content(FakeFiles files, string path, Node node, long position, CancellationToken opened) : Stream
+    /// <summary>An open file: it stays the same one, whatever happens to its path.</summary>
+    private sealed class Part : IRemotePart
     {
-        private long _position = position;
+        private readonly FakeFiles _files;
+        private readonly string _path;
+        private readonly Node _node;
+
+        public Part(FakeFiles files, string path, Node node)
+        {
+            (_files, _path, _node) = (files, path, node);
+            files.Open++;
+        }
+
+        public int UsualMode { get; init; }
+
+        public Task<RemoteItem> Look(CancellationToken stop)
+        {
+            _files.Step("look", _path, stop);
+            return Task.FromResult(Item(_path, _node));
+        }
+
+        public Task SetMode(int mode, CancellationToken stop)
+        {
+            _files.Step("chmod", _path, stop);
+            _node.Mode = mode;
+            _files.Change("chmod", _path);
+            return Task.CompletedTask;
+        }
+
+        public Task SetOwner(int owner, int group, CancellationToken stop)
+        {
+            _files.Step("chown", _path, stop);
+            if (_files.CannotChown) throw new RemoteFault(RemoteProblem.Denied, "denied");
+            if (!_files.SaysChownAndDoesNot) (_node.Owner, _node.Group) = (owner, group);
+            _files.Change("chown", _path);
+            return Task.CompletedTask;
+        }
+
+        public async Task<int> Read(long offset, Memory<byte> into, CancellationToken stop)
+        {
+            await using var content = new Content(_files, _path, _node) { Position = offset };
+            return await content.ReadAsync(into, stop);
+        }
+
+        public async Task Write(Stream source, long offset, IProgress<long> arrived, CancellationToken stop)
+        {
+            var buffer = new byte[Block];
+            var at = offset;
+            for (int count; (count = await source.ReadAsync(buffer, stop)) > 0;)
+            {
+                _files.Step("write", _path, stop);
+                if (_files.Full) throw new RemoteFault(RemoteProblem.Other, "Failure");
+                var data = new byte[Math.Max(_node.Data.Length, at + count)];
+                _node.Data.CopyTo(data, 0);
+                buffer.AsSpan(0, count).CopyTo(data.AsSpan((int)at));
+                _node.Data = data;
+                _files.Written.Add(_node);
+                _files.Change("write", _path);
+                _files.Received += count;
+                arrived.Report(at += count);
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            _files.Open--;
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class Content(FakeFiles files, string path, Node node) : Stream
+    {
+        private long _position;
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken stop = default)
         {
@@ -241,33 +283,10 @@ internal sealed class FakeFiles : IRemoteFiles
             return count;
         }
 
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken stop = default)
-        {
-            for (var at = 0; at < buffer.Length; at += Block)
-            {
-                files.Step("write", path, stop);
-                var part = buffer.Span.Slice(at, Math.Min(Block, buffer.Length - at));
-                var data = new byte[Math.Max(node.Data.Length, _position + part.Length)];
-                node.Data.CopyTo(data, 0);
-                part.CopyTo(data.AsSpan((int)_position));
-                node.Data = data;
-                _position += part.Length;
-                files.Received += part.Length;
-                files.Change("write", path);
-            }
-            return ValueTask.CompletedTask;
-        }
-
-        public override Task FlushAsync(CancellationToken stop)
-        {
-            files.Step("flush", path, opened);
-            return Task.CompletedTask;
-        }
-
         public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
         public override bool CanRead => true;
         public override bool CanSeek => true;
-        public override bool CanWrite => true;
+        public override bool CanWrite => false;
         public override long Length => node.Data.Length;
         public override long Position { get => _position; set => _position = value; }
         public override void Flush() { }

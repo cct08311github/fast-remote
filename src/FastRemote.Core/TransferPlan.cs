@@ -42,12 +42,17 @@ public sealed class PlannedFile
 public sealed class TransferPlan
 {
     internal const int MostDeep = 64, MostEntries = 200_000;
+    // Of all paths of a plan together, which names from a server could make huge.
+    private const long MostPathCharacters = 64_000_000;
 
     private readonly List<PlannedFolder> _folders = [];
     private readonly List<PlannedFile> _files = [];
     private readonly List<LeftOut> _leftOut = [];
     private readonly Dictionary<string, HashSet<string>> _taken = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _cut = new(StringComparer.Ordinal);
+    private Func<string, long?> _freeSpace = FreeSpace;
     private int _entries;
+    private long _pathCharacters;
 
     private TransferPlan(Direction direction, string root) => (Direction, Root) = (direction, root);
 
@@ -62,6 +67,36 @@ public sealed class TransferPlan
 
     // A server can claim any size, which must not wrap around to a small one.
     internal static long Add(long one, long other) => one > long.MaxValue - other ? long.MaxValue : one + other;
+
+    /// <summary>
+    /// For after the choices are made: everything that will be written here, also over a file that is there, needs its room.
+    /// </summary>
+    public void RequireRoom()
+    {
+        if (Direction == Direction.Download) RequireRoom(_files.Where(file => file.WillRun));
+    }
+
+    private void RequireRoom(IEnumerable<PlannedFile> files)
+    {
+        if (_freeSpace(Root) is { } free && files.Aggregate(0L, (sum, file) => Add(sum, file.Size)) > free)
+            throw new PlanRefused("本機磁碟空間不足，沒有傳輸任何東西。");
+    }
+
+    internal long? FreeAt(string folder) => _freeSpace(folder);
+
+    /// <summary>
+    /// For keeping both in a folder whose listing was cut, when the name turns out to be taken: the next one. False when
+    /// this is not such a file.
+    /// </summary>
+    internal bool TakeAnotherName(PlannedFile file)
+    {
+        var folder = RemotePath.Parent(file.OriginalTo);
+        if (file.Choice != Choice.KeepBoth || !_cut.Contains(folder)) return false;
+        var name = FileNames.Free(RemotePath.Name(file.OriginalTo), _taken[folder].Contains);
+        _taken[folder].Add(name);
+        file.To = RemotePath.Join(folder, name);
+        return true;
+    }
 
     public void Decide(PlannedFile file, Choice choice)
     {
@@ -84,7 +119,28 @@ public sealed class TransferPlan
         if (++_entries > MostEntries) throw new PlanRefused($"項目超過 {MostEntries:N0} 個，沒有傳輸任何東西。請分批傳輸。");
     }
 
-    private void Leave(string path, string reason) => _leftOut.Add(new(path, reason));
+    private void Weigh(string from, string to = "")
+    {
+        if ((_pathCharacters += from.Length + to.Length) > MostPathCharacters) throw new PlanRefused("項目的路徑太多太長，沒有傳輸任何東西。請分批傳輸。");
+    }
+
+    private void Leave(string path, string reason)
+    {
+        Weigh(path);
+        _leftOut.Add(new(path, reason));
+    }
+
+    private void Plan(PlannedFolder folder)
+    {
+        Weigh(folder.From, folder.To);
+        _folders.Add(folder);
+    }
+
+    private void Plan(PlannedFile file)
+    {
+        Weigh(file.From, file.To);
+        _files.Add(file);
+    }
 
     public static Task<TransferPlan> Download(IRemoteFiles remote, IReadOnlyList<RemoteItem> items, string localFolder, CancellationToken stop) =>
         Download(remote, items, localFolder, FreeSpace, stop);
@@ -93,9 +149,10 @@ public sealed class TransferPlan
     {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(localFolder));
         if (!Directory.Exists(root)) throw new PlanRefused("找不到本機的目的資料夾。");
-        var plan = new TransferPlan(Direction.Download, root);
+        var plan = new TransferPlan(Direction.Download, root) { _freeSpace = freeSpace };
         await plan.Into(remote, items, plan.Here(root, exists: true), 1, stop).ConfigureAwait(false);
-        if (freeSpace(root) is { } free && plan.TotalBytes > free) throw new PlanRefused("本機磁碟空間不足，沒有傳輸任何東西。");
+        // What is there may be skipped, so only what is certain to be written counts before the person is asked.
+        plan.RequireRoom(plan._files.Where(file => file.Conflict is null));
         return plan;
     }
 
@@ -106,7 +163,7 @@ public sealed class TransferPlan
     }
 
     /// <summary>A local folder that files go to: what it holds now, and the names that the plan has given out.</summary>
-    private sealed record Local(string Path, Dictionary<string, FileSystemInfo> There, HashSet<string> Claimed, HashSet<string> Taken);
+    private sealed record Local(string Path, Dictionary<string, FileSystemInfo> There, HashSet<string> Claimed, HashSet<string> Taken, Dictionary<string, int> Numbers);
 
     private Local Here(string path, bool exists)
     {
@@ -120,7 +177,7 @@ public sealed class TransferPlan
             catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { throw new PlanRefused("無法讀取本機的目的資料夾。"); }
         var taken = new HashSet<string>(there.Keys, StringComparer.OrdinalIgnoreCase);
         _taken[path] = taken;
-        return new(path, there, new(StringComparer.OrdinalIgnoreCase), taken);
+        return new(path, there, new(StringComparer.OrdinalIgnoreCase), taken, new(StringComparer.OrdinalIgnoreCase));
     }
 
     private static bool IsLink(FileSystemInfo entry) => entry.LinkTarget is not null;
@@ -155,7 +212,7 @@ public sealed class TransferPlan
             FileSystemInfo? found = null;
             if (target.Claimed.Contains(name))
             {
-                name = FileNames.Free(name, taken => target.Claimed.Contains(taken) || target.There.ContainsKey(taken));
+                name = FileNames.Free(name, taken => target.Claimed.Contains(taken) || target.There.ContainsKey(taken), target.Numbers);
                 renamed = true;
             }
             else if (!target.There.TryGetValue(name, out found))
@@ -173,7 +230,7 @@ public sealed class TransferPlan
                 var folder = Path.Combine(target.Path, found?.Name ?? name);
                 target.Claimed.Add(found?.Name ?? name);
                 target.Taken.Add(found?.Name ?? name);
-                if (found is null) _folders.Add(new(item.Path, folder));
+                if (found is null) Plan(new PlannedFolder(item.Path, folder));
                 await Into(remote, list, Here(folder, found is not null), deep + 1, stop).ConfigureAwait(false);
                 continue;
             }
@@ -184,7 +241,7 @@ public sealed class TransferPlan
             var final = file?.Name ?? name;
             target.Claimed.Add(final);
             target.Taken.Add(final);
-            _files.Add(new(source.Path, Path.Combine(target.Path, final), Math.Max(0, source.Size), source.Modified,
+            Plan(new PlannedFile(source.Path, Path.Combine(target.Path, final), Math.Max(0, source.Size), source.Modified,
                 file is null ? null : new(file.Length, file.LastWriteTimeUtc), renamed));
         }
     }
@@ -203,7 +260,7 @@ public sealed class TransferPlan
     }
 
     /// <summary>A folder of the server that files go to.</summary>
-    private sealed record Remote(string Path, Dictionary<string, RemoteItem> There, bool IsCut, HashSet<string> Claimed, HashSet<string> Taken);
+    private sealed record Remote(string Path, Dictionary<string, RemoteItem> There, bool IsCut, HashSet<string> Claimed, HashSet<string> Taken, Dictionary<string, int> Numbers);
 
     private Remote There(string path, RemoteList? list)
     {
@@ -211,7 +268,8 @@ public sealed class TransferPlan
         foreach (var item in list?.Items ?? []) there.TryAdd(item.Name, item);
         var taken = new HashSet<string>(there.Keys, StringComparer.Ordinal);
         _taken[path] = taken;
-        return new(path, there, list?.IsCut ?? false, new(StringComparer.Ordinal), taken);
+        if (list?.IsCut == true) _cut.Add(path);
+        return new(path, there, list?.IsCut ?? false, new(StringComparer.Ordinal), taken, new(StringComparer.Ordinal));
     }
 
     public static async Task<TransferPlan> Upload(IRemoteFiles remote, IReadOnlyList<string> localPaths, string remoteFolder, CancellationToken stop)
@@ -225,6 +283,10 @@ public sealed class TransferPlan
         return plan;
     }
 
+    /// <summary>Why a local name is not sent, or null. Windows would open another file under such a name.</summary>
+    internal static string? RefusedName(string name, bool windows) =>
+        windows && FileNames.LosesItsEnd(name) ? "名稱結尾有點或空白，Windows 會當成另一個檔案" : null;
+
     private async Task From(IRemoteFiles remote, IEnumerable<FileSystemInfo> entries, Remote target, int deep, CancellationToken stop)
     {
         foreach (var entry in entries)
@@ -236,12 +298,13 @@ public sealed class TransferPlan
             if (!entry.Exists) { Leave(entry.FullName, "本機找不到"); continue; }
             var name = entry.Name;
             if (!RemotePath.IsName(name)) { Leave(entry.FullName, "名稱無法使用"); continue; }
+            if (RefusedName(name, OperatingSystem.IsWindows()) is { } refused) { Leave(entry.FullName, refused); continue; }
 
             var renamed = false;
             RemoteItem? found = null;
             if (target.Claimed.Contains(name))
             {
-                name = FileNames.Free(name, taken => target.Claimed.Contains(taken) || target.There.ContainsKey(taken));
+                name = FileNames.Free(name, taken => target.Claimed.Contains(taken) || target.There.ContainsKey(taken), target.Numbers);
                 renamed = true;
             }
             else if (!target.There.TryGetValue(name, out found) && target.IsCut)
@@ -263,7 +326,7 @@ public sealed class TransferPlan
                     catch (RemoteFault fault) when (fault.Problem != RemoteProblem.Lost) { Leave(entry.FullName, fault.ForPerson()); continue; }
                     if (list.Path != to) { Leave(entry.FullName, "主機上的同名項目是連結"); continue; }
                 }
-                else _folders.Add(new(entry.FullName, to));
+                else Plan(new PlannedFolder(entry.FullName, to));
                 target.Claimed.Add(name);
                 target.Taken.Add(name);
                 await From(remote, inside, There(to, list), deep + 1, stop).ConfigureAwait(false);
@@ -274,7 +337,7 @@ public sealed class TransferPlan
             var file = (FileInfo)entry;
             target.Claimed.Add(name);
             target.Taken.Add(name);
-            _files.Add(new(file.FullName, to, file.Length, file.LastWriteTimeUtc, found is null ? null : new(found.Size, found.Modified), renamed));
+            Plan(new PlannedFile(file.FullName, to, file.Length, file.LastWriteTimeUtc, found is null ? null : new(found.Size, found.Modified), renamed));
         }
     }
 }

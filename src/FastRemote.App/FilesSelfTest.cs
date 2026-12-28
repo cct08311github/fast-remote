@@ -70,24 +70,44 @@ internal static class FilesSelfTest
         public Task MakeFolder(string path, CancellationToken stop) => Change(() => Add(path, new(RemoteKind.Folder, [], Then)));
         public Task Delete(RemoteItem item, CancellationToken stop) => Breaks ? throw new InvalidOperationException("broken") : Change(() => Nodes.Remove(item.Path));
         public Task Rename(RemoteItem item, string newName, CancellationToken stop) => Change(() => Move(item.Path, RemotePath.Join(RemotePath.Parent(item.Path), newName)));
-        public Task Create(string path, int mode, CancellationToken stop) => Change(() => Add(path, new(RemoteKind.File, [], Then)));
-        public Task SetOwner(string path, int owner, int group, CancellationToken stop) => Task.CompletedTask;
-        public Task SetMode(string path, int mode, CancellationToken stop) => Task.CompletedTask;
+        public async Task<IRemotePart> Create(string path, CancellationToken stop)
+        {
+            await Change(() => Add(path, new(RemoteKind.File, [], Then)));
+            return new Part(this, path);
+        }
+        public Task<IRemotePart> Reopen(string path, CancellationToken stop) => Task.FromResult<IRemotePart>(Do(() => { Existing(path); return new Part(this, path); }));
         public Task MoveNew(string from, string to, CancellationToken stop) => Change(() => Move(from, to));
         public Task Replace(string from, string to, CancellationToken stop) => Change(() => { Nodes.Remove(to); Move(from, to); });
         public Task<bool> IsFull(string folder, CancellationToken stop) => Task.FromResult(false);
-        public Task<Stream> OpenWrite(string path, long offset, CancellationToken stop) => throw new RemoteFault(RemoteProblem.Unsupported, "not here");
-
-        public async Task Upload(Stream source, string path, IProgress<long> arrived, CancellationToken stop)
-        {
-            if (LoseOnUpload) Do(() => _gone = true);
-            var data = new MemoryStream();
-            await source.CopyToAsync(data, stop);
-            Do(() => Nodes[path] = Existing(path) with { Data = data.ToArray() });
-            arrived.Report(data.Length);
-        }
-
         public Task<Stream> OpenRead(string path, CancellationToken stop) => Task.FromResult<Stream>(Do(() => new Content(this, Existing(path).Data)));
+
+        // Nothing moves an unfinished file while it is open here, so its path stands for it.
+        private sealed class Part(PretendFiles files, string path) : IRemotePart
+        {
+            public int UsualMode => 420;
+            public Task<RemoteItem> Look(CancellationToken stop) => Task.FromResult(files.Do(() => Item(path, files.Existing(path))));
+            public Task SetMode(int mode, CancellationToken stop) => Task.CompletedTask;
+            public Task SetOwner(int owner, int group, CancellationToken stop) => Task.CompletedTask;
+
+            public Task<int> Read(long offset, Memory<byte> into, CancellationToken stop) => Task.FromResult(files.Do(() =>
+            {
+                var data = files.Existing(path).Data;
+                var count = (int)Math.Clamp(data.Length - offset, 0, into.Length);
+                data.AsMemory((int)Math.Min(offset, data.Length), count).CopyTo(into);
+                return count;
+            }));
+
+            public async Task Write(Stream source, long offset, IProgress<long> arrived, CancellationToken stop)
+            {
+                if (files.LoseOnUpload) files.Do(() => files._gone = true);
+                var sent = new MemoryStream();
+                await source.CopyToAsync(sent, stop);
+                files.Do(() => files.Nodes[path] = files.Existing(path) with { Data = [.. files.Existing(path).Data.Take((int)offset), .. sent.ToArray()] });
+                arrived.Report(offset + sent.Length);
+            }
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
 
         private sealed class Content(PretendFiles files, byte[] data) : MemoryStream(data, writable: false)
         {
@@ -405,10 +425,17 @@ internal static class FilesSelfTest
             var data = new DataTransfer();
             data.Add(DataTransferItem.CreateFile(dropped));
             pane.List.RaiseEvent(new DragEventArgs(DragDrop.DropEvent, data, pane.List, default, KeyModifiers.None));
-            sure = counts ? await Comes<Ask>() : Dialog<Ask>();
+            if (counts) sure = await Comes<Ask>();
+            else
+            {
+                // A transfer would be under way at once, and its question would come a little later.
+                require(!tab.IsBusy, "A file dropped on the left side starts something.");
+                await settle(300);
+                sure = Dialog<Ask>();
+            }
             require(sure is not null == counts, $"A file dropped on the {(counts ? "right" : "left")} side is taken wrongly.");
             sure?.Close();
-            await Until(() => !tab.IsBusy);
+            require(await Until(() => !tab.IsBusy), "The tab stays busy after a drop.");
         }
 
         // Dragging from one side to the other.

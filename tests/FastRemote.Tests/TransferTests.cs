@@ -166,9 +166,25 @@ public sealed class TransferTests : IDisposable
         Assert.True(plan.LeftOut.Count >= 8);
     }
 
-    /// <summary>Loses the connection at every step in turn, and then goes on with a new one.</summary>
-    private async Task AtEveryStep(Func<Task<TransferPlan>> plan, Func<byte[]> target, byte[] old, byte[] wanted, Action reset)
+    /// <summary>A link that cannot be made must not look like a check that passed.</summary>
+    private static void Symlink(string path, string target, bool folder = false)
     {
+        try
+        {
+            if (folder) Directory.CreateSymbolicLink(path, target);
+            else File.CreateSymbolicLink(path, target);
+        }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)
+        {
+            Assert.Fail($"This check needs symbolic links, which cannot be made here: {problem.Message}");
+        }
+    }
+
+    /// <summary>Loses the connection at every step in turn, and then goes on with a new one.</summary>
+    private async Task AtEveryStep(Func<Task<TransferPlan>> plan, Func<byte[]> target, byte[] old, byte[] wanted, Action reset, params string[] covered)
+    {
+        var lostAt = new HashSet<string>();
+        _server.Meanwhile = (what, _) => { if (_server.Steps + 1 == _server.LoseAt) lostAt.Add(what); };
         for (var at = 1; ; at++)
         {
             Assert.True(at < 500);
@@ -185,6 +201,9 @@ public sealed class TransferTests : IDisposable
             {
                 Assert.Equal([FileState.Done], States(transfer));
                 Assert.Equal(wanted, now);
+                // It got to the end after losses, and these were among the places of the losses.
+                Assert.True(at > 1);
+                Assert.Superset(covered.ToHashSet(), lostAt);
                 return;
             }
             Assert.Equal([FileState.Interrupted], States(transfer));
@@ -202,7 +221,7 @@ public sealed class TransferTests : IDisposable
     {
         byte[] old = Text("what was here"), wanted = Some(150_000);
         _server.File("/srv/f", wanted);
-        await AtEveryStep(() => Download("/srv/f"), () => File.ReadAllBytes(At("f")), old, wanted, () => File.WriteAllBytes(At("f"), old));
+        await AtEveryStep(() => Download("/srv/f"), () => File.ReadAllBytes(At("f")), old, wanted, () => File.WriteAllBytes(At("f"), old), "open", "read");
     }
 
     [Fact]
@@ -210,7 +229,7 @@ public sealed class TransferTests : IDisposable
     {
         byte[] old = Text("what was there"), wanted = Some(150_000);
         File.WriteAllBytes(At("f"), wanted);
-        await AtEveryStep(() => Upload("f"), () => _server.Bytes("/srv/f"), old, wanted, () => _server.File("/srv/f", old));
+        await AtEveryStep(() => Upload("f"), () => _server.Bytes("/srv/f"), old, wanted, () => _server.File("/srv/f", old), "create", "created", "write", "chmod", "replace");
     }
 
     [Fact]
@@ -307,15 +326,18 @@ public sealed class TransferTests : IDisposable
     }
 
     [Fact]
-    public async Task ASourceThatHasOnlyGrownIsGoneOnWith()
+    public async Task ASourceThatHasGrownIsFetchedAgain()
     {
         var transfer = await InterruptedDownload();
         var node = _server.Nodes["/srv/big"];
-        node.Data = [.. node.Data, .. Some(1000, 3)];
+        // Also written anew before the end, which the last bytes cannot tell.
+        node.Data = [.. Some(1000, 4), .. node.Data.AsSpan(1000), .. Some(1000, 3)];
         node.Modified = node.Modified.AddMinutes(1);
         await transfer.Run(_server, None);
+        Assert.Equal([FileState.Done], States(transfer));
         Assert.Equal(node.Data, File.ReadAllBytes(At("big")));
-        Assert.InRange(_server.Sent, 1, 200_000);
+        Assert.True(_server.Sent >= 301_000);
+        NoPartAnywhere();
     }
 
     [Fact]
@@ -380,7 +402,7 @@ public sealed class TransferTests : IDisposable
         File.WriteAllText(Path.Combine(_outer, "private"), "private");
         var plan = await Upload("f");
         File.Delete(At("f"));
-        File.CreateSymbolicLink(At("f"), Path.Combine(_outer, "private"));
+        Symlink(At("f"), Path.Combine(_outer, "private"));
         var transfer = await Ran(plan);
         Assert.Equal([FileState.Failed], States(transfer));
         Assert.Equal(0, _server.Received);
@@ -765,12 +787,32 @@ public sealed class TransferTests : IDisposable
             _server.Nodes.Remove("/srv/d/sub");
             _server.Link("/srv/d", "/elsewhere");
         }
-        await Ran(plan);
-        Assert.Equal(Text("victim"), _server.Bytes("/elsewhere/victim"));
-        Assert.DoesNotContain("/elsewhere/new", _server.Nodes.Keys);
-        Assert.DoesNotContain("/elsewhere/sub/new", _server.Nodes.Keys);
-        Assert.DoesNotContain("/elsewhere/sub/victim", _server.Nodes.Keys);
+        var before = Elsewhere();
+        var transfer = await Ran(plan);
+        Assert.Equal(before, Elsewhere());
+        Assert.DoesNotContain(_server.Nodes, node => node.Key.StartsWith("/elsewhere", StringComparison.Ordinal) && _server.Written.Contains(node.Value));
+        const string Gone = "主機上的目的資料夾不存在或是連結";
+        var done = new FileStatus(FileState.Done);
+        FileStatus[] expected = where switch
+        {
+            "target" => [new(FileState.Failed, "同名檔案剛剛出現"), done],
+            "replaced" => [done, new(FileState.Failed, "原本的檔案已經改變，沒有覆寫")],
+            _ => [new(FileState.Failed, Gone), new(FileState.Failed, Gone)],
+        };
+        Assert.Equal(expected, transfer.Files.Select(file => file.Status));
+        // The link that was in the way is still that link.
+        var link = where switch { "target" => "/srv/d/sub/new", "replaced" => "/srv/d/sub/victim", "folder" => "/srv/d/sub", _ => "/srv/d" };
+        Assert.Equal(RemoteKind.Link, _server.Nodes[link].Kind);
+        Assert.Equal(where is "folder" or "above" ? "/elsewhere" : "/elsewhere/victim", _server.Nodes[link].LinkTo);
+        NoPartAnywhere();
     }
+
+    /// <summary>All there is below /elsewhere, with what it holds.</summary>
+    private string[] Elsewhere() =>
+    [
+        .. _server.Nodes.Where(node => node.Key.StartsWith("/elsewhere", StringComparison.Ordinal)).OrderBy(node => node.Key, StringComparer.Ordinal)
+            .Select(node => $"{node.Key} {node.Value.Kind} {node.Value.LinkTo} {node.Value.Mode} {node.Value.Owner} {node.Value.Group} {Convert.ToHexString(node.Value.Data)}"),
+    ];
 
     [Fact]
     public async Task LocalLinksAreNeitherSentNorWrittenThrough()
@@ -778,10 +820,10 @@ public sealed class TransferTests : IDisposable
         var away = Directory.CreateDirectory(Path.Combine(_outer, "away")).FullName;
         File.WriteAllText(Path.Combine(away, "victim"), "victim");
         Directory.CreateDirectory(At("t"));
-        Directory.CreateSymbolicLink(At("t/folder"), away);
-        File.CreateSymbolicLink(At("t/file"), Path.Combine(away, "victim"));
-        File.CreateSymbolicLink(At("t/dangling"), Path.Combine(away, "no"));
-        File.CreateSymbolicLink(At("picked"), Path.Combine(away, "victim"));
+        Symlink(At("t/folder"), away, folder: true);
+        Symlink(At("t/file"), Path.Combine(away, "victim"));
+        Symlink(At("t/dangling"), Path.Combine(away, "no"));
+        Symlink(At("picked"), Path.Combine(away, "victim"));
         var up = await Upload("t", "picked");
         Assert.Empty(up.Files);
         Assert.Equal(4, up.LeftOut.Count);
@@ -800,22 +842,44 @@ public sealed class TransferTests : IDisposable
     [Theory]
     [InlineData("before")]
     [InlineData("during")]
+    [InlineData("after")]
     public async Task ALocalFolderThatBecomesALinkIsNotWrittenInto(string when)
     {
         var away = Directory.CreateDirectory(Path.Combine(_outer, "away")).FullName;
         _server.File("/srv/t/sub/f", Some(10_000));
         Directory.CreateDirectory(At("t/sub"));
         var plan = await Download("/srv/t");
+        var (tried, swapped) = (false, false);
         void Swap()
         {
-            if (new DirectoryInfo(At("t/sub")).LinkTarget is not null) return;
-            Directory.Move(At("t/sub"), Path.Combine(_outer, "kept"));
-            Directory.CreateSymbolicLink(At("t/sub"), away);
+            if (tried) return;
+            tried = true;
+            try { Directory.Move(At("t/sub"), Path.Combine(_outer, "kept")); }
+            // Windows does not rename a folder while a file in it is open, which is the case during the download.
+            catch (Exception problem) when (when == "during" && OperatingSystem.IsWindows() && problem is IOException or UnauthorizedAccessException) { return; }
+            Symlink(At("t/sub"), away, folder: true);
+            swapped = true;
         }
+        var looks = 0;
         if (when == "before") Swap();
-        else _server.Meanwhile = (what, _) => { if (what == "read") Swap(); };
+        else _server.Meanwhile = (what, path) =>
+        {
+            // The second look at the source comes when the file is written and closed.
+            if (when == "during" ? what == "read" : what == "find" && path == "/srv/t/sub/f" && ++looks == 2) Swap();
+        };
         var transfer = await Ran(plan);
-        Assert.Equal([FileState.Failed], States(transfer));
+        // It must not pass as if it had been tried when it was not.
+        Assert.True(tried);
+        if (when == "during" && OperatingSystem.IsWindows() && !swapped)
+        {
+            Assert.Equal(new FileStatus(FileState.Done), transfer.Files[0].Status);
+        }
+        else
+        {
+            Assert.True(swapped);
+            Assert.NotNull(new DirectoryInfo(At("t/sub")).LinkTarget);
+            Assert.Equal(new FileStatus(FileState.Failed, "本機的資料夾是連結"), transfer.Files[0].Status);
+        }
         Assert.Empty(Directory.GetFileSystemEntries(away));
     }
 
@@ -1053,4 +1117,365 @@ public sealed class TransferTests : IDisposable
         Assert.Single(report.Failed);
         Assert.Empty(_server.Changes);
     }
+
+    [Theory]
+    [InlineData(420)]
+    [InlineData(384)]
+    [InlineData(436)]
+    public async Task ANewFileGetsTheModeOfTheServersRulesOnlyWhenItIsWhole(int usual)
+    {
+        const int Length = 200_000;
+        File.WriteAllBytes(At("f"), Some(Length));
+        _server.UsualMode = usual;
+        var transfer = new Transfer(await Upload("f"));
+        var checkedSteps = 0;
+        _server.Meanwhile = (what, path) =>
+        {
+            if (what == "write" && _server.Received >= 100_000 && _server.LoseAt == int.MaxValue && checkedSteps >= 0) (_server.Gone, checkedSteps) = (true, -1);
+            foreach (var (name, node) in _server.Nodes.Where(node => node.Key.EndsWith(".part", StringComparison.Ordinal)))
+                if (what == "write" || node.Data.Length is > 0 and < Length) Assert.Equal(384, node.Mode);
+        };
+        await transfer.Run(_server, None);
+        Assert.Equal([FileState.Interrupted], States(transfer));
+        _server.Reconnect();
+        await transfer.Run(_server, None);
+        Assert.Equal([FileState.Done], States(transfer));
+        Assert.Equal(usual, _server.Nodes["/srv/f"].Mode);
+        Assert.Equal(0, _server.Open);
+    }
+
+    /// <summary>
+    /// The unfinished file gives way to a link at every step in turn, in a first try and in one that goes on. What the link
+    /// leads to must stay as it was, whatever the run then says.
+    /// </summary>
+    [Theory]
+    [InlineData("empty", false)]
+    [InlineData("one", false)]
+    [InlineData("start", false)]
+    [InlineData("empty", true)]
+    [InlineData("one", true)]
+    [InlineData("start", true)]
+    public async Task AnUnfinishedFileThatBecomesALinkNeverChangesWhatItLeadsTo(string victim, bool goingOn)
+    {
+        var content = Some(200_000);
+        File.WriteAllBytes(At("f"), content);
+        for (var at = 1; ; at++)
+        {
+            Assert.True(at < 500);
+            var server = new FakeFiles();
+            server.Folder("/srv");
+            // Too short to be gone on with, although it is the start of the source.
+            var node = server.File("/elsewhere/victim", victim == "empty" ? [] : content[..(victim == "one" ? 1 : 60_000)]);
+            (node.Mode, node.Owner, node.Group) = (416, 7, 8);
+            var data = node.Data.ToArray();
+            var transfer = new Transfer(await TransferPlan.Upload(server, [At("f")], "/srv", None));
+            if (goingOn)
+            {
+                server.Meanwhile = (what, _) => { if (what == "write" && server.Received >= 100_000) server.Gone = true; };
+                await transfer.Run(server, None);
+                server.Reconnect();
+            }
+            var (step, swapped) = (0, false);
+            server.Meanwhile = (_, _) =>
+            {
+                if (++step < at || swapped) return;
+                if (server.Nodes.Keys.SingleOrDefault(path => path.EndsWith(".part", StringComparison.Ordinal)) is not { } part) return;
+                server.Link(part, "/elsewhere/victim");
+                swapped = true;
+            };
+            await transfer.Run(server, None);
+            Assert.True(data.AsSpan().SequenceEqual(node.Data), $"The content changed, step {at}.");
+            Assert.Equal((416, 7, 8), (node.Mode, node.Owner, node.Group));
+            Assert.DoesNotContain(node, server.Written);
+            Assert.DoesNotContain(server.Nodes.Keys, path => path.EndsWith(".part", StringComparison.Ordinal));
+            Assert.Equal(0, server.Open);
+            if (swapped) continue;
+            Assert.True(at > 5);
+            Assert.Equal([FileState.Done], States(transfer));
+            return;
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATargetThatBecomesALinkAtAnyStepNeverChangesWhatItLeadsTo(bool replace)
+    {
+        File.WriteAllBytes(At("f"), Some(100_000));
+        for (var at = 1; ; at++)
+        {
+            Assert.True(at < 500);
+            var server = new FakeFiles();
+            server.Folder("/srv");
+            if (replace) server.File("/srv/f", Text("old"));
+            var node = server.File("/elsewhere/victim", Text("victim"));
+            var plan = await TransferPlan.Upload(server, [At("f")], "/srv", None);
+            All(plan, Choice.Replace);
+            var (step, swapped) = (0, false);
+            server.Meanwhile = (_, _) =>
+            {
+                if (++step != at) return;
+                server.Link("/srv/f", "/elsewhere/victim");
+                swapped = true;
+            };
+            await Ran(server, plan);
+            Assert.Equal(Text("victim"), node.Data);
+            Assert.Equal(420, node.Mode);
+            Assert.DoesNotContain(node, server.Written);
+            if (swapped) continue;
+            Assert.True(at > 5);
+            return;
+        }
+    }
+
+    private static async Task<Transfer> Ran(FakeFiles server, TransferPlan plan)
+    {
+        var transfer = new Transfer(plan);
+        await transfer.Run(server, None);
+        return transfer;
+    }
+
+    [Fact]
+    public async Task AnUnfinishedFileThatIsNotAFileJustBeforeTheRenameIsNotRenamed()
+    {
+        File.WriteAllBytes(At("f"), Some(10_000));
+        _server.File("/elsewhere/victim", Some(10_000));
+        var plan = await Upload("f");
+        var chmods = 0;
+        _server.Meanwhile = (what, path) =>
+        {
+            // The last thing done on the open file.
+            if (what == "chmod" && ++chmods == 1) _server.Link(path, "/elsewhere/victim");
+        };
+        var transfer = await Ran(plan);
+        Assert.Equal(new FileStatus(FileState.Failed, "傳輸期間檔案被改過"), transfer.Files[0].Status);
+        Assert.False(_server.Nodes.ContainsKey("/srv/f"));
+        NoPartAnywhere();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AResumedUploadSurvivesALossAtEveryStep(bool replace)
+    {
+        var content = Some(150_000);
+        File.WriteAllBytes(At("f"), content);
+        var lostAt = new HashSet<string>();
+        for (var at = 1; ; at++)
+        {
+            Assert.True(at < 500);
+            _server.Nodes.Remove("/srv/f");
+            if (replace) _server.File("/srv/f", Text("old"));
+            var plan = await Upload("f");
+            All(plan, Choice.Replace);
+            var transfer = new Transfer(plan);
+            _server.Received = 0;
+            _server.Meanwhile = (what, _) => { if (what == "write" && _server.Received >= 100_000) _server.Gone = true; };
+            await transfer.Run(_server, None);
+            _server.Reconnect();
+            _server.Meanwhile = (what, _) => { if (_server.Steps + 1 == _server.LoseAt) lostAt.Add(what); };
+            _server.LoseAt = _server.Steps + at;
+            await transfer.Run(_server, None);
+            var lost = _server.Gone;
+            if (lost)
+            {
+                _server.Reconnect();
+                await transfer.Run(_server, None);
+            }
+            Assert.Equal([FileState.Done], States(transfer));
+            Assert.Equal(content, _server.Bytes("/srv/f"));
+            Assert.Equal(0, _server.Open);
+            NoPartAnywhere();
+            if (lost) continue;
+            Assert.Superset(new HashSet<string> { "reopen", "look", "read", "write", "chmod", replace ? "replace" : "movenew" }, lostAt);
+            return;
+        }
+    }
+
+    [Theory]
+    [InlineData(65_535, false)]
+    [InlineData(65_536, true)]
+    public async Task OnlyAnUnfinishedFileThatIsNotTooShortIsGoneOnWith(int had, bool goesOn)
+    {
+        File.WriteAllBytes(At("big"), Some(300_000));
+        var transfer = new Transfer(await Upload("big"));
+        _server.Meanwhile = (what, _) => { if (what == "write" && _server.Received >= 100_000) _server.Gone = true; };
+        await transfer.Run(_server, None);
+        var part = _server.Nodes.Single(node => node.Key.EndsWith(".part", StringComparison.Ordinal)).Value;
+        part.Data = part.Data[..had];
+        _server.Meanwhile = null;
+        _server.Reconnect();
+        _server.Received = 0;
+        await transfer.Run(_server, None);
+        Assert.Equal(Some(300_000), _server.Bytes("/srv/big"));
+        Assert.Equal(goesOn ? 300_000 - had : 300_000, _server.Received);
+    }
+
+    [Fact]
+    public async Task AnUnfinishedFileThatHadItsLastModeIsPrivateAgainWhenGoneOnWith()
+    {
+        File.WriteAllBytes(At("f"), Some(100_000));
+        var transfer = new Transfer(await Upload("f"));
+        _server.Meanwhile = (what, _) => { if (what == "movenew") _server.Gone = true; };
+        await transfer.Run(_server, None);
+        var part = _server.Nodes.Single(node => node.Key.EndsWith(".part", StringComparison.Ordinal)).Value;
+        Assert.Equal(420, part.Mode);
+        _server.Reconnect();
+        var modes = new List<int>();
+        _server.Meanwhile = (what, _) => { if (what == "chmod") modes.Add(part.Mode); };
+        _server.Received = 0;
+        await transfer.Run(_server, None);
+        // Before the first change it has the last mode, and before the second it is private.
+        Assert.Equal([420, 384], modes);
+        Assert.Equal(0, _server.Received);
+        Assert.Equal([FileState.Done], States(transfer));
+    }
+
+    [Fact]
+    public async Task AnUnfinishedFileThatCannotBeOpenedAgainIsSentAnew()
+    {
+        File.WriteAllBytes(At("f"), Some(300_000));
+        var transfer = new Transfer(await Upload("f"));
+        _server.Meanwhile = (what, _) => { if (what == "write" && _server.Received >= 100_000) _server.Gone = true; };
+        await transfer.Run(_server, None);
+        _server.Meanwhile = null;
+        _server.Reconnect();
+        (_server.CannotReopen, _server.Received) = (true, 0);
+        await transfer.Run(_server, None);
+        Assert.Equal([FileState.Done], States(transfer));
+        Assert.Equal(300_000, _server.Received);
+        NoPartAnywhere();
+    }
+
+    [Fact]
+    public async Task AFileThatIsThereAlreadyIsSaidBeforeTheContentIsSent()
+    {
+        File.WriteAllBytes(At("f"), Some(100_000));
+        var plan = await Upload("f");
+        _server.File("/srv/f", Text("theirs"));
+        var transfer = await Ran(plan);
+        Assert.Equal(new FileStatus(FileState.Failed, "同名檔案剛剛出現"), transfer.Files[0].Status);
+        Assert.Equal(0, _server.Received);
+        Assert.Empty(_server.Changes);
+    }
+
+    [Theory]
+    [InlineData(1, "Done")]
+    [InlineData(101, "Failed")]
+    public async Task KeepingBothInACutFolderLooksForANameThatIsFree(int taken, string state)
+    {
+        File.WriteAllText(At("f.txt"), "mine");
+        _server.File("/srv/f.txt", Text("theirs"));
+        _server.Cut.Add("/srv");
+        var plan = await Upload("f.txt");
+        plan.Decide(plan.Files[0], Choice.KeepBoth);
+        // Names that the listing did not reach.
+        for (var number = 2; number < 2 + taken; number++) _server.File($"/srv/f ({number}).txt", Text("theirs"));
+        var transfer = await Ran(plan);
+        Assert.Equal(Enum.Parse<FileState>(state), transfer.Files[0].Status.State);
+        if (state == "Failed")
+        {
+            Assert.Equal("同名檔案剛剛出現", transfer.Files[0].Status.Note);
+            Assert.Equal(0, _server.Received);
+            return;
+        }
+        Assert.Equal("/srv/f (3).txt", plan.Files[0].To);
+        Assert.Equal(Text("mine"), _server.Bytes("/srv/f (3).txt"));
+        Assert.Equal(Text("theirs"), _server.Bytes("/srv/f (2).txt"));
+    }
+
+    [Theory]
+    [InlineData("before")]
+    [InlineData("during")]
+    public async Task AFolderThereThatBecomesALinkIsNotReadFrom(string when)
+    {
+        _server.File("/srv/t/sub/f", Some(10_000));
+        _server.File("/elsewhere/f", Some(10_000));
+        var plan = await Download("/srv/t");
+        void Swap()
+        {
+            _server.Nodes.Remove("/srv/t/sub/f");
+            _server.Link("/srv/t/sub", "/elsewhere");
+        }
+        var swapped = false;
+        if (when == "before") Swap();
+        else _server.Meanwhile = (what, _) =>
+        {
+            if (what != "read" || swapped) return;
+            swapped = true;
+            Swap();
+        };
+        var transfer = await Ran(plan);
+        Assert.Equal(new FileStatus(FileState.Failed, "主機上的資料夾變成了連結"), transfer.Files[0].Status);
+        Assert.False(File.Exists(At("t/sub/f")));
+        NoPartAnywhere();
+    }
+
+    [Fact]
+    public async Task OnlyWhatWillBeWrittenNeedsRoom()
+    {
+        _server.File("/srv/f", Some(100));
+        _server.File("/srv/g", Some(100));
+        File.WriteAllText(At("f"), "old");
+        var items = await Picked("/srv/f", "/srv/g");
+        // One of the two has a file in its way, and may be skipped.
+        var plan = await TransferPlan.Download(_server, items, _local, _ => 150, None);
+        plan.RequireRoom();
+        All(plan, Choice.Skip);
+        plan.RequireRoom();
+        // Replacing needs all of its room too.
+        All(plan, Choice.Replace);
+        Assert.Equal("本機磁碟空間不足，沒有傳輸任何東西。", Assert.Throws<PlanRefused>(plan.RequireRoom).Message);
+        await Assert.ThrowsAsync<PlanRefused>(() => TransferPlan.Download(_server, items, _local, _ => 99, None));
+        var up = await Upload("f");
+        All(up, Choice.Replace);
+        up.RequireRoom();
+    }
+
+    [Fact]
+    public async Task AFileThatIsBiggerThanPlannedNeedsRoomBeforeItIsWritten()
+    {
+        _server.File("/srv/f", Some(100));
+        var plan = await TransferPlan.Download(_server, await Picked("/srv/f"), _local, _ => 1000, None);
+        _server.Nodes["/srv/f"].Data = Some(5000);
+        var transfer = await Ran(plan);
+        Assert.Equal(new FileStatus(FileState.Failed, "磁碟空間不足"), transfer.Files[0].Status);
+        Assert.NotNull(transfer.Stopped);
+        Assert.Equal(0, _server.Sent);
+        NoPartAnywhere();
+    }
+
+    [Fact]
+    public async Task PathsThatAreTooLongTogetherAreRefused()
+    {
+        _server.Folder("/srv/long");
+        // One string for all, so that the test takes little memory.
+        var path = "/srv/long/" + new string('p', 1_000_000);
+        _server.Lies["/srv/long"] = [.. Enumerable.Range(0, 65).Select(number => new RemoteItem($"{number}", path, RemoteKind.File, 1, FakeFiles.Then, 420, 0, 0))];
+        await Assert.ThrowsAsync<PlanRefused>(() => Download("/srv/long"));
+    }
+
+    [Fact]
+    public async Task VeryManyNamesThatFallTogetherArePlannedInAFewSeconds()
+    {
+        _server.Folder("/srv/same");
+        _server.Lies["/srv/same"] = [.. Enumerable.Range(0, 20_000).Select(number =>
+        {
+            var name = string.Concat(Enumerable.Range(0, 15).Select(bit => (number >> bit & 1) == 0 ? '?' : '*'));
+            return new RemoteItem(name, "/srv/same/" + name, RemoteKind.File, 1, FakeFiles.Then, 420, 0, 0);
+        })];
+        var items = await Picked("/srv/same");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var plan = await TransferPlan.Download(_server, items, _local, None);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"{watch.Elapsed}");
+        Assert.Equal(20_000, plan.Files.Select(file => file.To).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+    }
+
+    [Theory]
+    [InlineData("a.", true, true)]
+    [InlineData("a ", true, true)]
+    [InlineData("a.txt", true, false)]
+    [InlineData("a.", false, false)]
+    public void ALocalNameThatWindowsWouldCutShortIsNotSent(string name, bool windows, bool refused) =>
+        Assert.Equal(refused ? "名稱結尾有點或空白，Windows 會當成另一個檔案" : null, TransferPlan.RefusedName(name, windows));
 }
