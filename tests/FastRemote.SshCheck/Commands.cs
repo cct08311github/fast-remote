@@ -19,6 +19,12 @@ internal static class CommandChecks
             return await link.Run(text, limit ?? minute, stop).WaitAsync(TimeSpan.FromSeconds(90));
         }
 
+        // A thread that was never started cannot be joined, which would take the place of why it was not.
+        static void Join(Thread thread)
+        {
+            if ((thread.ThreadState & System.Threading.ThreadState.Unstarted) == 0) thread.Join();
+        }
+
         static void Require(bool good, string otherwise)
         {
             if (!good) throw new InvalidOperationException(otherwise);
@@ -74,14 +80,17 @@ internal static class CommandChecks
                         Thread.Sleep(2);
                     }
                 }) { IsBackground = true };
-                watch.Start();
                 var clock = Stopwatch.StartNew();
                 CommandOutput flood;
-                try { flood = await link.Run(text, minute, default).WaitAsync(TimeSpan.FromSeconds(60)); }
+                try
+                {
+                    watch.Start();
+                    flood = await link.Run(text, minute, default).WaitAsync(TimeSpan.FromSeconds(60));
+                }
                 finally
                 {
                     done.Cancel();
-                    watch.Join();
+                    Join(watch);
                 }
                 var kept = Encoding.UTF8.GetByteCount(flood.Output) + Encoding.UTF8.GetByteCount(flood.Error);
                 Console.WriteLine($"  {kept} bytes kept in {clock.Elapsed.TotalMilliseconds:0} ms, managed memory {before / 1024 / 1024} MB before and {peak / 1024 / 1024} MB at most");
@@ -106,15 +115,18 @@ internal static class CommandChecks
             });
             // Threads that only burn time, so that the readers have to fight for theirs.
             var busy = Enumerable.Range(0, Environment.ProcessorCount * 2).Select(_ => new Thread(() => { while (!done.IsCancellationRequested) { } })).ToArray();
-            watch.Start();
-            foreach (var thread in busy) thread.Start();
             CommandOutput[] floods;
-            try { floods = await Task.WhenAll(links.Select(link => link.Run("yes & yes >&2", minute, default))).WaitAsync(TimeSpan.FromSeconds(80)); }
+            try
+            {
+                watch.Start();
+                foreach (var thread in busy) thread.Start();
+                floods = await Task.WhenAll(links.Select(link => link.Run("yes & yes >&2", minute, default))).WaitAsync(TimeSpan.FromSeconds(80));
+            }
             finally
             {
                 done.Cancel();
-                watch.Join();
-                foreach (var thread in busy) thread.Join();
+                Join(watch);
+                foreach (var thread in busy) Join(thread);
                 foreach (var link in links) link.Dispose();
             }
             Console.WriteLine($"  managed memory {before / 1024 / 1024} MB before and {peak / 1024 / 1024} MB at most");

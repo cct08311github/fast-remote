@@ -9,10 +9,12 @@ password=$(head -c 18 /dev/urandom | base64)
 id "$user" > /dev/null 2>&1 || useradd --create-home --shell /bin/bash "$user"
 echo "$user:$password" | chpasswd
 # A default ACL, which some machines have on /home, sets the mode of new files instead of the umask that is checked.
+# setfacl fails on a file system that has no ACLs, where there is none to remove. What counts is what is left.
 if command -v setfacl > /dev/null; then
-  setfacl -R -b "/home/$user"
-elif [[ $(ls -ld "/home/$user") == ??????????+* ]]; then
-  echo "/home/$user has an ACL, which decides the modes of new files. Install the acl package (setfacl)." >&2
+  setfacl -R -b "/home/$user" 2> /dev/null || true
+fi
+if [[ $(ls -ld "/home/$user") == ??????????+* ]]; then
+  echo "/home/$user still has an ACL, which decides the modes of new files. Remove it with setfacl (package acl)." >&2
   exit 1
 fi
 mkdir -p /run/sshd "/home/$user/.ssh"
@@ -38,7 +40,7 @@ printf '%s\nPort 2201\nHostKey %s\nSubsystem sftp internal-sftp -u 022\n' "$comm
 printf '%s\nPort 2202\nHostKey %s\nSubsystem sftp internal-sftp -P posix-rename -u 077\n' "$common" "$folder/host_2" > "$folder/sshd2"
 printf '%s\nPort 2203\nHostKey %s\nKexAlgorithms diffie-hellman-group14-sha1\nMACs hmac-sha1\n' "$common" "$folder/host_1" > "$folder/sshd3"
 # This one takes keys only, so a password is never sent to it.
-printf '%s\nPort 2204\nHostKey %s\nAuthenticationMethods publickey\n' "$common" "$folder/host_1" > "$folder/sshd4"
+printf '%s\nPort 2204\nHostKey %s\nAuthenticationMethods publickey\nSubsystem sftp internal-sftp -u 002\n' "$common" "$folder/host_1" > "$folder/sshd4"
 # Newer servers stop answering an address for a while after a failed sign-in, and all checks come from the same one.
 for i in 1 2 3 4; do
   if /usr/sbin/sshd -t -f "$folder/sshd$i" -o PerSourcePenalties=no 2> /dev/null; then echo 'PerSourcePenalties no' >> "$folder/sshd$i"; fi

@@ -168,14 +168,17 @@ public sealed class TerminalFindTests(ITestOutputHelper output)
         var (screen, parser) = New(10, 3);
         Take(parser, string.Concat(Enumerable.Repeat("ab\r\n", 10_000)));
         var find = new Find("ab");
+        var (top, end) = (screen.Gone, screen.Gone + screen.HistoryCount + screen.Rows);
         Assert.True(find.Read(screen));
         find.Look();
         Take(parser, string.Concat(Enumerable.Repeat("ab\r\n", 3000)));
+        Assert.True(screen.Gone > top + Find.Piece);
         while (find.Read(screen)) find.Look();
         find.Look();
-        var rows = find.Matches.Select(m => m.Row).ToArray();
-        Assert.Equal(rows.Order().Distinct(), rows);
-        Assert.Equal(rows.Length, find.Matches.Count);
+        // The first piece, then what is still there of the lines that there were at the start.
+        var expected = Enumerable.Range(0, Find.Piece).Select(i => top + i)
+            .Concat(Enumerable.Range(0, (int)(end - screen.Gone)).Select(i => screen.Gone + i));
+        Assert.Equal(expected, find.Matches.Select(m => m.Row));
     }
 
     [Fact]

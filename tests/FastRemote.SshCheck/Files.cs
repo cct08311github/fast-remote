@@ -191,6 +191,86 @@ internal static class FileChecks
             Require((await Item(At("held/moved"))) is { Size: 7, Mode: 511 }, "Not on the open file.");
         });
 
+        // The files that a process of this machine, which the server is, holds open below a folder.
+        string[] HeldOpen(string below) => [.. Directory.GetDirectories("/proc").SelectMany(process =>
+        {
+            try { return Directory.GetFiles(Path.Combine(process, "fd")).Select(link => new FileInfo(link).LinkTarget ?? "").ToArray(); }
+            catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { return []; }
+        }).Where(target => target.StartsWith(below + "/", StringComparison.Ordinal))];
+
+        await check("files: a new file is private from the open on, and an empty one beside it shows the usual mode", async () =>
+        {
+            await files.MakeFolder(At("modes"), None);
+            await files.MakeFolder(At("modes/setgid"), None);
+            Shell("chmod g+s modes/setgid");
+            // So far away that nothing more can reach the server for a second after it has made the file.
+            await using var relay = new Relay(port, TimeSpan.FromMilliseconds(500));
+            using var far = await Connect(relay.Port);
+            foreach (var (place, usual) in new[] { ("modes", 420), ("modes/setgid", 420) })
+            {
+                var made = new List<string>();
+                using var watcher = new FileSystemWatcher(At(place));
+                watcher.Created += (_, what) => { lock (made) made.Add(what.Name!); };
+                watcher.EnableRaisingEvents = true;
+                var creating = far.Create(At($"{place}/first"), None);
+                var watch = Stopwatch.StartNew();
+                while (!File.Exists(At($"{place}/first")) && watch.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(1);
+                var mode = OperatingSystem.IsWindows() ? 0 : (int)File.GetUnixFileMode(At($"{place}/first"));
+                Require(mode == 384, $"It was made with {Convert.ToString(mode, 8)}.");
+                await using (var part = await creating)
+                    Require(part.UsualMode == usual && (await part.Look(None)).Mode == 384, $"Usual {part.UsualMode} in {place}.");
+                await using (var part = await far.Create(At($"{place}/second"), None))
+                    Require(part.UsualMode == usual && (await part.Look(None)).Mode == 384, $"Usual {part.UsualMode} of the second in {place}.");
+                await Task.Delay(500);
+                lock (made) Require(made.Count(name => name.StartsWith(".fastremote-")) == 1 && made.Count == 3, string.Join(", ", made));
+                Require((await files.List(At(place), None)).Items.All(item => !item.Name.StartsWith(".fastremote-")), "A probe is left.");
+                Require(HeldOpen(At(place)).Length == 0, "A file was left open.");
+            }
+            using var strict = await SftpFiles.Open(To(port + 1), new HostKeys([]), _ => true);
+            // The one that takes keys only also has another rule for new files.
+            using var shared = await SftpFiles.Open(To(port + 3) with { Password = null, KeyFile = Path.Combine(folder, "user_ed25519") }, new HostKeys([]), _ => true);
+            foreach (var (server, name, usual) in new[] { (strict, "strict", 384), (shared, "shared", 436) })
+                await using (var part = await server.Create(At($"modes/{name}"), None))
+                    Require(part.UsualMode == usual && (await part.Look(None)).Mode == 384, $"Usual {part.UsualMode} of the {name} server.");
+        });
+
+        await check("files: a cancel at any moment of making a file leaves nothing else there and no file open", async () =>
+        {
+            await using var relay = new Relay(port, TimeSpan.FromMilliseconds(100));
+            using var slow = await Connect(relay.Port);
+            var cancelled = 0;
+            // The open, the mode through the handle, and the empty file beside it each take 200 ms there and back.
+            for (var after = 50; after <= 1450; after += 100)
+            {
+                var place = At($"cancel-{after}");
+                await files.MakeFolder(place, None);
+                using var stop = new CancellationTokenSource(after);
+                try { await (await slow.Create(RemotePath.Join(place, "new"), stop.Token)).DisposeAsync(); }
+                catch (OperationCanceledException) { cancelled++; }
+                // What the caller does, who knows this one name.
+                if (await slow.Find(RemotePath.Join(place, "new"), None) is { } made) await slow.Delete(made, None);
+                Require((await slow.List(place, None)).Items.Count == 0, $"Something is left after {after} ms.");
+                await Task.Delay(300);
+                Require(HeldOpen(place).Length == 0, $"A file is open after {after} ms.");
+            }
+            Require(cancelled >= 8 && !slow.IsLost, $"{cancelled} were cancelled.");
+        });
+
+        await check("files: many small files go up", async () =>
+        {
+            var names = Enumerable.Range(0, 200).Select(number => $"small-{number}").ToArray();
+            foreach (var name in names) File.WriteAllText(Here(name), name);
+            foreach (var delay in new[] { 0, 5 })
+            {
+                await files.MakeFolder(At($"small{delay}"), None);
+                await using var relay = new Relay(port, TimeSpan.FromMilliseconds(delay));
+                using var there = await Connect(relay.Port);
+                var watch = Stopwatch.StartNew();
+                AllDone(await Up(there, At($"small{delay}"), Choice.Skip, names));
+                Console.WriteLine($"  200 small files up, {delay} ms each way: {200 / watch.Elapsed.TotalSeconds:F0} files/s ({watch.Elapsed.TotalSeconds:F2} s)");
+            }
+        });
+
         await check("files: a new file gets the mode of the server's own rules, 022 or 077", async () =>
         {
             File.WriteAllText(Here("ruled-022"), "x");
@@ -389,6 +469,8 @@ internal static class FileChecks
                 var into = Directory.CreateDirectory(Here("stall")).FullName;
                 await using var relay = new Relay(port, TimeSpan.Zero, up ? 5 << 20 : long.MaxValue, up ? long.MaxValue : 5 << 20, stall: true);
                 using var stalled = await Connect(relay.Port);
+                var lost = 0;
+                stalled.Lost += () => Interlocked.Increment(ref lost);
                 var transfer = up
                     ? new Transfer(await TransferPlan.Upload(stalled, [Here(name)], root, None))
                     : new Transfer(await TransferPlan.Download(stalled, [await stalled.Find(At(name), None) ?? throw new InvalidOperationException()], into, None));
@@ -401,11 +483,43 @@ internal static class FileChecks
                 await running.WaitAsync(TimeSpan.FromSeconds(90));
                 Console.WriteLine($"  ended {watch.Elapsed.TotalSeconds:F1} s after the cancel");
                 Require(transfer.Files[0].Status.State == FileState.Interrupted, $"{transfer.Files[0].Status}");
+                // A download notices later, when the library stops waiting for its close: reads on their way cannot be seen.
+                while (Volatile.Read(ref lost) == 0 && watch.Elapsed < TimeSpan.FromSeconds(45)) await Task.Delay(100);
+                Console.WriteLine($"  the connection was given up {watch.Elapsed.TotalSeconds:F1} s after the cancel");
+                await Task.Delay(1000);
+                Require(Volatile.Read(ref lost) == 1 && stalled.IsLost, $"Lost was raised {lost} times.");
                 await transfer.Clean(files);
                 Require((await files.List(root, None)).Items.All(item => !item.Name.EndsWith(".part")), "A part is left.");
                 Require(Directory.GetFiles(into).Length == 0, "Something is left here.");
                 if (await files.Find(At(name), None) is { } there) await files.Delete(there, None);
             });
+
+        await check("files: a cancel of an upload over a slow line keeps the connection", async () =>
+        {
+            Random(Here("slow"), 8 << 20);
+            await using var relay = new Relay(port, TimeSpan.Zero, upPerSecond: 300_000);
+            using var slow = await Connect(relay.Port);
+            var lost = 0;
+            slow.Lost += () => Interlocked.Increment(ref lost);
+            var transfer = new Transfer(await TransferPlan.Upload(slow, [Here("slow")], root, None));
+            using var stop = new CancellationTokenSource();
+            var running = transfer.Run(slow, stop.Token);
+            while (relay.Up < 1 << 20 && !running.IsCompleted) await Task.Delay(100);
+            var watch = Stopwatch.StartNew();
+            stop.Cancel();
+            await running.WaitAsync(TimeSpan.FromSeconds(90));
+            Console.WriteLine($"  ended {watch.Elapsed.TotalSeconds:F1} s after the cancel");
+            // Longer than a server that says nothing is waited for, or this shows nothing.
+            Require(watch.Elapsed > TimeSpan.FromSeconds(5.5), $"Only {watch.Elapsed.TotalSeconds:F1} s: the line is not slow enough.");
+            Require(transfer.Files[0].Status.State == FileState.Interrupted, $"{transfer.Files[0].Status}");
+            await transfer.Clean(slow);
+            Require(!transfer.HasUnfinished && (await slow.List(root, None)).Items.All(item => !item.Name.EndsWith(".part")), "A part is left.");
+            Require(!slow.IsLost && lost == 0, "The connection is said to be lost.");
+            // Closing it oneself is no loss.
+            slow.Dispose();
+            await Task.Delay(500);
+            Require(!slow.IsLost && lost == 0, "Closing is said to be a loss.");
+        });
 
         await check("files: a listing is cut at 50,000 items", async () =>
         {
@@ -481,7 +595,8 @@ internal static class FileChecks
 
     /// <summary>
     /// Passes a connection on, later by so much in each direction, until so many bytes have gone up or down. Then the
-    /// connection is closed, or with <c>stall</c> it stays open and nothing more goes that way.
+    /// connection is closed, or with <c>stall</c> it stays open and nothing more goes that way. With <c>upPerSecond</c> no
+    /// more bytes than that are taken from the client in a second, as on a slow line.
     /// </summary>
     private sealed class Relay : IAsyncDisposable
     {
@@ -490,7 +605,7 @@ internal static class FileChecks
         private readonly Task _passing;
         private long _up, _down;
 
-        public Relay(int to, TimeSpan delay, long mostUp = long.MaxValue, long mostDown = long.MaxValue, bool stall = false)
+        public Relay(int to, TimeSpan delay, long mostUp = long.MaxValue, long mostDown = long.MaxValue, bool stall = false, int upPerSecond = 0)
         {
             _listener.Start();
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
@@ -501,8 +616,8 @@ internal static class FileChecks
                 await far.ConnectAsync(IPAddress.Loopback, to);
                 near.NoDelay = far.NoDelay = true;
                 await Task.WhenAny(
-                    Pass(near.GetStream(), far.GetStream(), delay, stall, count => (_up += count) <= mostUp),
-                    Pass(far.GetStream(), near.GetStream(), delay, stall, count => (_down += count) <= mostDown));
+                    Pass(near.GetStream(), far.GetStream(), delay, stall, count => (_up += count) <= mostUp, upPerSecond),
+                    Pass(far.GetStream(), near.GetStream(), delay, stall, count => (_down += count) <= mostDown, 0));
             });
         }
 
@@ -510,7 +625,7 @@ internal static class FileChecks
         public long Up => Interlocked.Read(ref _up);
         public long Down => Interlocked.Read(ref _down);
 
-        private async Task Pass(Stream from, Stream to, TimeSpan delay, bool stall, Func<int, bool> count)
+        private async Task Pass(Stream from, Stream to, TimeSpan delay, bool stall, Func<int, bool> count, int perSecond)
         {
             var queue = Channel.CreateBounded<(long At, byte[] Bytes)>(4096);
             var writing = Task.Run(async () =>
@@ -524,7 +639,11 @@ internal static class FileChecks
             });
             var buffer = new byte[64 * 1024];
             while (await from.ReadAsync(buffer, _closing.Token) is > 0 and var read && count(read))
+            {
                 await queue.Writer.WriteAsync((Stopwatch.GetTimestamp(), buffer[..read]), _closing.Token);
+                // The wait is before the next read, so that the sender is held back and not only what it sent.
+                if (perSecond > 0) await Task.Delay(TimeSpan.FromSeconds((double)read / perSecond), _closing.Token);
+            }
             if (stall) await Task.Delay(Timeout.Infinite, _closing.Token);
             queue.Writer.Complete();
             await writing;

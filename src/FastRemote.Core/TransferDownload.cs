@@ -57,6 +57,8 @@ public sealed partial class Transfer
         var now = await remote.Find(file.Plan.From, stop).ConfigureAwait(false);
         if (now is not null) RequireSamePlace(now, file);
         if (now is not { Kind: RemoteKind.File } || now.Size < size || (now.Size == size && now.Modified != item.Modified)) throw new Failed(Changed);
+        // Only the start of it has come, which must not take the place of a whole file.
+        if (file.Plan.Replaces && now.Size > size) throw new Failed(Changed);
         // Before the unfinished file is looked at: through a link it would only seem to be gone.
         RequireLocalFolder(folder);
         var written = new FileInfo(file.Part!);
@@ -84,7 +86,8 @@ public sealed partial class Transfer
             try { File.Move(file.Part!, to, overwrite: false); }
             catch (IOException) when (File.Exists(to) || Directory.Exists(to) || new FileInfo(to).LinkTarget is not null) { throw new Failed("同名檔案剛剛出現"); }
         }
-        return now.Size > size ? "傳輸期間檔案變大，只有開始時的內容" : null;
+        // A file of size 0 was read to its end, not cut at the size that it had.
+        return size > 0 && now.Size > size ? "傳輸期間檔案變大，內容只到開始時的大小" : null;
     }
 
     // Another path than planned means that a folder on the way has become a link.

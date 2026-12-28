@@ -41,7 +41,7 @@ public sealed class PlannedFile
 /// </summary>
 public sealed class TransferPlan
 {
-    internal const int MostDeep = 64, MostEntries = 200_000;
+    internal const int MostDeep = 64, MostEntries = 200_000, MostNamesTried = 100;
     // Of all paths of a plan together, which names from a server could make huge.
     private const long MostPathCharacters = 64_000_000;
 
@@ -85,14 +85,16 @@ public sealed class TransferPlan
     internal long? FreeAt(string folder) => _freeSpace(folder);
 
     /// <summary>
-    /// For keeping both in a folder whose listing was cut, when the name turns out to be taken: the next one. False when
-    /// this is not such a file.
+    /// For an upload that keeps both, or that was renamed because another file of it has the name, into a folder whose
+    /// listing was cut, when the name turns out to be taken: the next one. False when this is not such a file.
     /// </summary>
     internal bool TakeAnotherName(PlannedFile file)
     {
         var folder = RemotePath.Parent(file.OriginalTo);
-        if (file.Choice != Choice.KeepBoth || !_cut.Contains(folder)) return false;
-        var name = FileNames.Free(RemotePath.Name(file.OriginalTo), _taken[folder].Contains);
+        var keepsBoth = file.Choice == Choice.KeepBoth;
+        if (!(keepsBoth || file.WasRenamed && file.Conflict is null) || !_cut.Contains(folder)) return false;
+        // Numbered from the name that was asked for, so that a number does not get a second one.
+        var name = FileNames.Free(keepsBoth ? RemotePath.Name(file.OriginalTo) : Path.GetFileName(file.From), _taken[folder].Contains);
         _taken[folder].Add(name);
         file.To = RemotePath.Join(folder, name);
         return true;
@@ -283,6 +285,22 @@ public sealed class TransferPlan
         return plan;
     }
 
+    /// <summary>
+    /// A name for the second of two sources with the same one, under which nothing is. What a cut listing did not reach is
+    /// asked for. Null when every name that was tried is taken.
+    /// </summary>
+    private static async Task<string?> NewName(IRemoteFiles remote, string name, Remote target, CancellationToken stop)
+    {
+        for (var tried = 0; tried < MostNamesTried; tried++)
+        {
+            var free = FileNames.Free(name, taken => target.Claimed.Contains(taken) || target.There.ContainsKey(taken), target.Numbers);
+            if (!target.IsCut || await remote.Find(RemotePath.Join(target.Path, free), stop).ConfigureAwait(false) is not { } found) return free;
+            target.There.TryAdd(free, found);
+            target.Taken.Add(free);
+        }
+        return null;
+    }
+
     /// <summary>Why a local name is not sent, or null. Windows would open another file under such a name.</summary>
     internal static string? RefusedName(string name, bool windows) =>
         windows && FileNames.LosesItsEnd(name) ? "名稱結尾有點或空白，Windows 會當成另一個檔案" : null;
@@ -304,7 +322,8 @@ public sealed class TransferPlan
             RemoteItem? found = null;
             if (target.Claimed.Contains(name))
             {
-                name = FileNames.Free(name, taken => target.Claimed.Contains(taken) || target.There.ContainsKey(taken), target.Numbers);
+                if (await NewName(remote, name, target, stop).ConfigureAwait(false) is not { } other) { Leave(entry.FullName, "主機上找不到可用的名稱"); continue; }
+                name = other;
                 renamed = true;
             }
             else if (!target.There.TryGetValue(name, out found) && target.IsCut)
