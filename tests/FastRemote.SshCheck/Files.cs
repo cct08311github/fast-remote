@@ -191,6 +191,86 @@ internal static class FileChecks
             Require((await Item(At("held/moved"))) is { Size: 7, Mode: 511 }, "Not on the open file.");
         });
 
+        // The files that a process of this machine, which the server is, holds open below a folder.
+        string[] HeldOpen(string below) => [.. Directory.GetDirectories("/proc").SelectMany(process =>
+        {
+            try { return Directory.GetFiles(Path.Combine(process, "fd")).Select(link => new FileInfo(link).LinkTarget ?? "").ToArray(); }
+            catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { return []; }
+        }).Where(target => target.StartsWith(below + "/", StringComparison.Ordinal))];
+
+        await check("files: a new file is private from the open on, and an empty one beside it shows the usual mode", async () =>
+        {
+            await files.MakeFolder(At("modes"), None);
+            await files.MakeFolder(At("modes/setgid"), None);
+            Shell("chmod g+s modes/setgid");
+            // So far away that nothing more can reach the server for a second after it has made the file.
+            await using var relay = new Relay(port, TimeSpan.FromMilliseconds(500));
+            using var far = await Connect(relay.Port);
+            foreach (var (place, usual) in new[] { ("modes", 420), ("modes/setgid", 420) })
+            {
+                var made = new List<string>();
+                using var watcher = new FileSystemWatcher(At(place));
+                watcher.Created += (_, what) => { lock (made) made.Add(what.Name!); };
+                watcher.EnableRaisingEvents = true;
+                var creating = far.Create(At($"{place}/first"), None);
+                var watch = Stopwatch.StartNew();
+                while (!File.Exists(At($"{place}/first")) && watch.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(1);
+                var mode = OperatingSystem.IsWindows() ? 0 : (int)File.GetUnixFileMode(At($"{place}/first"));
+                Require(mode == 384, $"It was made with {Convert.ToString(mode, 8)}.");
+                await using (var part = await creating)
+                    Require(part.UsualMode == usual && (await part.Look(None)).Mode == 384, $"Usual {part.UsualMode} in {place}.");
+                await using (var part = await far.Create(At($"{place}/second"), None))
+                    Require(part.UsualMode == usual && (await part.Look(None)).Mode == 384, $"Usual {part.UsualMode} of the second in {place}.");
+                await Task.Delay(500);
+                lock (made) Require(made.Count(name => name.StartsWith(".fastremote-")) == 1 && made.Count == 3, string.Join(", ", made));
+                Require((await files.List(At(place), None)).Items.All(item => !item.Name.StartsWith(".fastremote-")), "A probe is left.");
+                Require(HeldOpen(At(place)).Length == 0, "A file was left open.");
+            }
+            using var strict = await SftpFiles.Open(To(port + 1), new HostKeys([]), _ => true);
+            // The one that takes keys only also has another rule for new files.
+            using var shared = await SftpFiles.Open(To(port + 3) with { Password = null, KeyFile = Path.Combine(folder, "user_ed25519") }, new HostKeys([]), _ => true);
+            foreach (var (server, name, usual) in new[] { (strict, "strict", 384), (shared, "shared", 436) })
+                await using (var part = await server.Create(At($"modes/{name}"), None))
+                    Require(part.UsualMode == usual && (await part.Look(None)).Mode == 384, $"Usual {part.UsualMode} of the {name} server.");
+        });
+
+        await check("files: a cancel at any moment of making a file leaves nothing else there and no file open", async () =>
+        {
+            await using var relay = new Relay(port, TimeSpan.FromMilliseconds(100));
+            using var slow = await Connect(relay.Port);
+            var cancelled = 0;
+            // The open, the mode through the handle, and the empty file beside it each take 200 ms there and back.
+            for (var after = 50; after <= 1450; after += 100)
+            {
+                var place = At($"cancel-{after}");
+                await files.MakeFolder(place, None);
+                using var stop = new CancellationTokenSource(after);
+                try { await (await slow.Create(RemotePath.Join(place, "new"), stop.Token)).DisposeAsync(); }
+                catch (OperationCanceledException) { cancelled++; }
+                // What the caller does, who knows this one name.
+                if (await slow.Find(RemotePath.Join(place, "new"), None) is { } made) await slow.Delete(made, None);
+                Require((await slow.List(place, None)).Items.Count == 0, $"Something is left after {after} ms.");
+                await Task.Delay(300);
+                Require(HeldOpen(place).Length == 0, $"A file is open after {after} ms.");
+            }
+            Require(cancelled >= 8 && !slow.IsLost, $"{cancelled} were cancelled.");
+        });
+
+        await check("files: many small files go up", async () =>
+        {
+            var names = Enumerable.Range(0, 200).Select(number => $"small-{number}").ToArray();
+            foreach (var name in names) File.WriteAllText(Here(name), name);
+            foreach (var delay in new[] { 0, 5 })
+            {
+                await files.MakeFolder(At($"small{delay}"), None);
+                await using var relay = new Relay(port, TimeSpan.FromMilliseconds(delay));
+                using var there = await Connect(relay.Port);
+                var watch = Stopwatch.StartNew();
+                AllDone(await Up(there, At($"small{delay}"), Choice.Skip, names));
+                Console.WriteLine($"  200 small files up, {delay} ms each way: {200 / watch.Elapsed.TotalSeconds:F0} files/s ({watch.Elapsed.TotalSeconds:F2} s)");
+            }
+        });
+
         await check("files: a new file gets the mode of the server's own rules, 022 or 077", async () =>
         {
             File.WriteAllText(Here("ruled-022"), "x");

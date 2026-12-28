@@ -459,6 +459,16 @@ public sealed class TransferTests : IDisposable
     }
 
     [Fact]
+    public async Task AnEmptyFileThatGetsContentBeforeItIsReadComesWholeAndNothingIsSaid()
+    {
+        var node = _server.File("/srv/f", []);
+        _server.Meanwhile = (what, _) => { if (what == "open") node.Data = Some(5000); };
+        var transfer = await Ran(await Download("/srv/f"));
+        Assert.Equal(new FileStatus(FileState.Done), transfer.Files[0].Status);
+        Assert.Equal(Some(5000), File.ReadAllBytes(At("f")));
+    }
+
+    [Fact]
     public async Task ASourceThatGrowsDoesNotTakeThePlaceOfAWholeFile()
     {
         var content = Some(100_000);

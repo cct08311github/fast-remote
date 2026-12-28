@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using FastRemote.Core;
 using Renci.SshNet;
 using Renci.SshNet.Common;
@@ -31,6 +32,8 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
     private int _lost, _disposed;
     // When the last answer to a write came.
     private long _answered;
+    // The mode of new files of the server, in the folder that it was last looked up for.
+    private (string Folder, int Mode)? _usual;
     // Closing the client does not end the waits for answers that are under way, so this does.
     private readonly CancellationTokenSource _closed = new();
 
@@ -128,7 +131,13 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
     public Task<IRemotePart> Create(string path, CancellationToken stop) => Do<IRemotePart>(async () =>
     {
         SftpFileStream made;
-        try { made = await Opened(Checked(path), FileMode.CreateNew, FileAccess.ReadWrite, stop).ConfigureAwait(false); }
+        try
+        {
+            var session = SftpRaw.Of(_client);
+            var handle = await SftpRaw.RequestCreateAsync(session, _client.ConnectionInfo.Encoding, Checked(path), Private, stop).ConfigureAwait(false);
+            made = SftpRaw.Stream(session, path, FileAccess.ReadWrite, canSeek: true, (int)SftpRaw.CalculateOptimalReadLength(session, _client.BufferSize),
+                (int)SftpRaw.CalculateOptimalWriteLength(session, _client.BufferSize, handle), handle, position: 0, reader: null);
+        }
         catch (SftpException problem) when (problem.StatusCode == Renci.SshNet.Sftp.StatusCode.Failure)
         {
             // SFTP has no error of its own for this.
@@ -138,10 +147,9 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
         var part = new Part(this, made, path);
         try
         {
-            part.UsualMode = (await part.Look(stop).ConfigureAwait(false)).Mode;
+            // It was made with this mode. A server can pay no attention to that, and a rule of its own can take some away.
             await part.SetMode(Private, stop).ConfigureAwait(false);
-            // A server that says yes and changes nothing has no modes to speak of, and is not refused for it.
-            await part.Look(stop).ConfigureAwait(false);
+            part.UsualMode = await UsualMode(RemotePath.Parent(path), stop).ConfigureAwait(false);
         }
         catch
         {
@@ -152,6 +160,51 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
         }
         return part;
     }, stop);
+
+    private async Task<int> UsualMode(string folder, CancellationToken stop)
+    {
+        if (_usual is { } known && known.Folder == folder) return known.Mode;
+        var mode = (await Probe(folder, stop).ConfigureAwait(false)).Mode;
+        _usual = (folder, mode);
+        return mode;
+    }
+
+    /// <summary>
+    /// What a file is like that the server makes in a folder by its own rules: an empty one, under a name that nothing
+    /// has, is made, looked at and removed. Nothing is ever written into it.
+    /// </summary>
+    private async Task<RemoteItem> Probe(string folder, CancellationToken stop)
+    {
+        var path = RemotePath.Join(folder, $".fastremote-{Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8))}.tmp");
+        var session = SftpRaw.Of(_client);
+        stop.ThrowIfCancellationRequested();
+        var mayBeThere = true;
+        byte[]? handle = null;
+        try
+        {
+            try { handle = await SftpRaw.RequestCreateAsync(session, _client.ConnectionInfo.Encoding, path, mode: null, stop).ConfigureAwait(false); }
+            catch (SftpException)
+            {
+                mayBeThere = false;
+                throw;
+            }
+            return Item(RemotePath.Name(path), path, await SftpRaw.RequestFStatAsync(session, handle, stop).ConfigureAwait(false));
+        }
+        finally
+        {
+            // Also after a cancel: nobody else knows the name. A server that says nothing ends the connection, as anywhere.
+            if (mayBeThere)
+            {
+                try
+                {
+                    if (handle is not null) await Bounded(SftpRaw.RequestCloseAsync(session, handle, CancellationToken.None), stop).ConfigureAwait(false);
+                }
+                catch (Exception problem) when (problem is SshException or SocketException or ObjectDisposedException or OperationCanceledException) { }
+                try { await Bounded(SftpRaw.RequestRemoveAsync(session, path, CancellationToken.None), stop).ConfigureAwait(false); }
+                catch (Exception problem) when (problem is SshException or SocketException or ObjectDisposedException or OperationCanceledException) { }
+            }
+        }
+    }
 
     // The library would resolve a link that has taken the place of the file, and remove what it leads to.
     private async Task RemoveMade(string path)

@@ -40,7 +40,7 @@ printf '%s\nPort 2201\nHostKey %s\nSubsystem sftp internal-sftp -u 022\n' "$comm
 printf '%s\nPort 2202\nHostKey %s\nSubsystem sftp internal-sftp -P posix-rename -u 077\n' "$common" "$folder/host_2" > "$folder/sshd2"
 printf '%s\nPort 2203\nHostKey %s\nKexAlgorithms diffie-hellman-group14-sha1\nMACs hmac-sha1\n' "$common" "$folder/host_1" > "$folder/sshd3"
 # This one takes keys only, so a password is never sent to it.
-printf '%s\nPort 2204\nHostKey %s\nAuthenticationMethods publickey\n' "$common" "$folder/host_1" > "$folder/sshd4"
+printf '%s\nPort 2204\nHostKey %s\nAuthenticationMethods publickey\nSubsystem sftp internal-sftp -u 002\n' "$common" "$folder/host_1" > "$folder/sshd4"
 # Newer servers stop answering an address for a while after a failed sign-in, and all checks come from the same one.
 for i in 1 2 3 4; do
   if /usr/sbin/sshd -t -f "$folder/sshd$i" -o PerSourcePenalties=no 2> /dev/null; then echo 'PerSourcePenalties no' >> "$folder/sshd$i"; fi
