@@ -67,9 +67,14 @@ internal sealed partial class OnlyRecycle : IFileOperationProgressSink
     public bool Refused { get; private set; }
     /// <summary>Something was deleted and is not in the bin.</summary>
     public bool Destroyed { get; private set; }
+    // What Windows said, for the self-test.
+    public uint? LastFlags { get; private set; }
+    public int? ItemResult { get; private set; }
+    public int? Performed { get; set; }
 
     public int PreDeleteItem(uint flags, nint item)
     {
+        LastFlags = flags;
         if ((flags & RecycleIfPossible) != 0) return 0;
         Refused = true;
         return Abort;
@@ -85,6 +90,7 @@ internal sealed partial class OnlyRecycle : IFileOperationProgressSink
     public int PostCopyItem(uint flags, nint item, nint folder, nint name, int result, nint made) => 0;
     public int PostDeleteItem(uint flags, nint item, int result, nint made)
     {
+        ItemResult = result;
         // What went into the bin is named as made there; nothing is named for what is gone for good.
         if (result >= 0 && result is not (Ignored or NotHandled) && made == 0) Destroyed = true;
         return 0;
@@ -106,6 +112,9 @@ internal static partial class RecycleBin
     // destroys, whatever NOCONFIRMATION says); FOFX_RECYCLEONDELETE, EARLYFAILURE, NOCOPYHOOKS, ADDUNDORECORD.
     private const uint Flags = 0x0004 | 0x0010 | 0x0040 | 0x0200 | 0x0400 | 0x4000 | 0x00080000 | 0x00100000 | 0x00800000 | 0x20000000;
     private const string NoBin = "這個位置沒有資源回收筒（例如網路磁碟或隨身碟），沒有刪除";
+
+    /// <summary>For the self-test: what was seen of the last item that reached Windows.</summary>
+    public static OnlyRecycle? Last { get; private set; }
 
     /// <summary>One after the other on a thread of its own, which this part of Windows needs.</summary>
     /// <param name="paths">What to move.</param>
@@ -158,6 +167,7 @@ internal static partial class RecycleBin
             if (owner != 0) Marshal.ThrowExceptionForHR(operation.SetOwnerWindow(owner));
             Marshal.ThrowExceptionForHR(operation.DeleteItem(item, sink));
             var result = operation.PerformOperations();
+            (sink.Performed, Last) = (result, sink);
             var aborted = operation.GetAnyOperationsAborted(out var any) >= 0 && any != 0;
             var isThere = File.Exists(full) || Directory.Exists(full);
             if (sink.Destroyed)

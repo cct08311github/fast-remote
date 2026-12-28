@@ -28,6 +28,8 @@ internal static partial class Program
         if (isConnection)
             return SessionHost.Run(Console.OpenStandardInput(), Console.OpenStandardOutput(), arguments.Contains("--for-tests"));
         Trial.RefusedProtections = refused;
+        // Started by the self-test of the file tab, for one made-up file. No window of the program and no list.
+        if (OperatingSystem.IsWindows() && RecycleProbe.IsAsked(arguments)) return RecycleProbe.Probe(arguments);
         var (kind, folder) = SelfTestArguments.Read(arguments);
         // Before the list, the single instance and any window.
         if (kind == SelfTestKind.Incomplete) return 2;

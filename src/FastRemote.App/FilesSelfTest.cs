@@ -624,23 +624,49 @@ internal static class FilesSelfTest
             var earlier = Records();
             var report = await RecycleBin.Move(gone, window.TryGetPlatformHandle()?.Handle ?? 0, CancellationToken.None);
             require(report is { Files: 1, Folders: 1, Failed.Count: 0, Destroyed.Count: 0 } && !File.Exists(doomed), $"The recycle bin did not take them: {string.Join(' ', report.Failed.Select(f => f.Reason))}");
-            // Gone from the folder is not enough. A $I file of the bin names where its $R file came from; only ours are removed.
-            var found = 0;
-            foreach (var record in Records().Except(earlier))
-            {
-                var bytes = File.ReadAllBytes(record);
-                if (bytes.Length < 28) continue;
-                var start = BitConverter.ToInt64(bytes, 0) == 2 ? 28 : 24;
-                var origin = System.Text.Encoding.Unicode.GetString(bytes, start, (bytes.Length - start) & ~1).Split('\0')[0];
-                if (!gone.Any(path => origin.EndsWith(Path.Combine("files-local", Path.GetFileName(path)), StringComparison.OrdinalIgnoreCase))) continue;
-                var kept = Path.Combine(bin, "$R" + Path.GetFileName(record)[2..]);
-                if (Directory.Exists(kept)) Directory.Delete(kept, true);
-                else if (File.Exists(kept)) File.Delete(kept);
-                else continue;
-                File.Delete(record);
-                found++;
-            }
+            var found = Emptied(gone, earlier);
             require(found == 2, $"{found} of 2 are in the recycle bin.");
+
+            // What does not fit into the bin: Windows has to ask, or the sink has to stop it. Each in a program of its own,
+            // because the settings of the bin can be kept by one that is running.
+            foreach (var (what, bytes, settings) in new (string, int, (string, int)[])[]
+            {
+                ("a file of 8 MB and a bin of 1 MB", 8 << 20, [("MaxCapacity", 1), ("NukeOnDelete", 0)]),
+                ("a bin that is turned off", 100, [("NukeOnDelete", 1)]),
+            })
+            {
+                var file = Path.Combine(local, $"fastremote-probe-{bytes}.bin");
+                File.WriteAllBytes(file, new byte[bytes]);
+                var had = Records();
+                var (good, line) = await RecycleProbe.Run(file, settings);
+                measured += $"\n{(good ? "PASS" : "FAIL")} recycle bin, {what}: {line}";
+                // Should it have gone into the bin after all, only that record goes. Before the check, which may end the test.
+                Emptied([file], had);
+                File.Delete(file);
+                require(good, $"Recycle bin, {what}: {line}");
+            }
+
+            // Removes the records of these from the bin, and says how many there were.
+            int Emptied(string[] paths, HashSet<string> had)
+            {
+                // Gone from the folder is not enough. A $I file of the bin names where its $R file came from; only ours are removed.
+                var found = 0;
+                foreach (var record in Records().Except(had))
+                {
+                    var bytes = File.ReadAllBytes(record);
+                    if (bytes.Length < 28) continue;
+                    var start = BitConverter.ToInt64(bytes, 0) == 2 ? 28 : 24;
+                    var origin = System.Text.Encoding.Unicode.GetString(bytes, start, (bytes.Length - start) & ~1).Split('\0')[0];
+                    if (!paths.Any(path => origin.EndsWith(Path.Combine("files-local", Path.GetFileName(path)), StringComparison.OrdinalIgnoreCase))) continue;
+                    var kept = Path.Combine(bin, "$R" + Path.GetFileName(record)[2..]);
+                    if (Directory.Exists(kept)) Directory.Delete(kept, true);
+                    else if (File.Exists(kept)) File.Delete(kept);
+                    else continue;
+                    File.Delete(record);
+                    found++;
+                }
+                return found;
+            }
         }
         else require(tab.Menu(tab.Local).Items.OfType<MenuItem>().All(i => i.Header as string is { } header && !header.Contains("刪除", StringComparison.Ordinal)), "Deleting here is offered without a recycle bin.");
 
