@@ -63,8 +63,6 @@ public sealed class SshOneCommand : ICommandLink
         using var enough = CancellationTokenSource.CreateLinkedTokenSource(stop, timeUp.Token, full.Token);
         var kept = new Kept(full);
         SshCommand? command = null;
-        Stream? output = null, error = null;
-        Task? readers = null;
         Task<Task>? opening = null;
         var ended = false;
         int? exit = null;
@@ -72,9 +70,11 @@ public sealed class SshOneCommand : ICommandLink
         try
         {
             command = _client.CreateCommand(text, Encoding.UTF8);
-            // Before the command starts: SSH.NET keeps all that arrives until it is read.
-            (output, error) = (command.OutputStream, command.ExtendedOutputStream);
-            readers = Task.WhenAll(kept.Drain(output, kept.Output, other: error), kept.Drain(error, kept.Error, other: output));
+            // Before the command starts: what the library would put into a stream of its own, without end, comes here.
+            command.OutputStream.Dispose();
+            command.ExtendedOutputStream.Dispose();
+            SetOutput(command, kept.Output);
+            SetError(command, kept.Error);
             // Opening the channel waits for the server, and a cancel must not wait for that.
             var running = command;
             opening = Task.Factory.StartNew(() => running.ExecuteAsync(CancellationToken.None), CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
@@ -93,22 +93,18 @@ public sealed class SshOneCommand : ICommandLink
                 _client.Dispose();
                 await Quietly(opening).ConfigureAwait(false);
             }
-            // Takes the handlers off the channel, closes it, and ends the two streams, which ends the readers.
+            // Takes the handlers off the channel and closes it.
             try { command?.Dispose(); }
             catch (Exception problem) when (problem is not OutOfMemoryException) { /* The connection has gone. */ }
             Dispose();
-            // Also when closing the channel failed, or the readers would wait for ever.
-            output?.Dispose();
-            error?.Dispose();
         }
-        if (readers is not null) await Quietly(readers).ConfigureAwait(false);
 
         var end = kept.IsOver ? CommandEnd.TooLong
             : ended ? CommandEnd.Finished
             : stop.IsCancellationRequested ? CommandEnd.Stopped
             : timeUp.IsCancellationRequested ? CommandEnd.TimedOut
             : CommandEnd.Lost;
-        return new(end, exit, signal, kept.Text(kept.Output), kept.Text(kept.Error), clock.Elapsed);
+        return new(end, exit, signal, kept.Output.Text(), kept.Error.Text(), clock.Elapsed);
     }
 
     private static async Task Quietly(Task task)
@@ -132,61 +128,69 @@ public sealed class SshOneCommand : ICommandLink
         catch (Exception problem) when (problem is InvalidOperationException or SshException or ObjectDisposedException) { }
     }
 
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_OutputStream")]
+    private static extern void SetOutput(SshCommand command, Stream stream);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_ExtendedOutputStream")]
+    private static extern void SetError(SshCommand command, Stream stream);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_totalPosition")]
     private static extern ref long Written([UnsafeAccessorType("Renci.SshNet.Common.ChannelInputStream, Renci.SshNet")] object input);
 
     public void Dispose() => _client.Dispose();
 
     /// <summary>
-    /// What is kept of the two streams, at most <see cref="MostKept"/> together. SSH.NET takes output from the network as
-    /// fast as it comes and holds what is not read, so both streams are read all the time, each on a thread of its own. When
-    /// the limit is reached the streams are closed, so that nothing more is held.
+    /// What is kept of the two streams, at most <see cref="MostKept"/> together. SSH.NET writes into them as it receives,
+    /// on the thread that receives, so what does not fit is dropped there and nothing of it is held.
     /// </summary>
-    private sealed class Kept(CancellationTokenSource full)
+    private sealed class Kept
     {
+        private readonly CancellationTokenSource _full;
         private int _count;
         private volatile bool _over;
 
-        public MemoryStream Output { get; } = new();
-        public MemoryStream Error { get; } = new();
+        public Kept(CancellationTokenSource full) => (_full, Output, Error) = (full, new(this), new(this));
+
+        public Sink Output { get; }
+        public Sink Error { get; }
         public bool IsOver => _over;
 
-        public Task Drain(Stream from, MemoryStream into, Stream other) => Task.Factory.StartNew(() =>
+        /// <summary>Takes what is written and never refuses it: an error here would be one of the connection.</summary>
+        public sealed class Sink(Kept kept) : Stream
         {
-            void Full()
+            private readonly MemoryStream _bytes = new();
+
+            public override void Write(ReadOnlySpan<byte> buffer)
             {
-                _over = true;
-                from.Dispose();
-                other.Dispose();
-                full.Cancel();
+                lock (kept)
+                {
+                    var fits = Math.Min(buffer.Length, MostKept - kept._count);
+                    _bytes.Write(buffer[..fits]);
+                    kept._count += fits;
+                    if (fits == buffer.Length || kept._over) return;
+                    kept._over = true;
+                }
+                // What is waiting for this must not go on here, on the thread that receives.
+                _ = kept._full.CancelAsync();
             }
 
-            var buffer = new byte[64 * 1024];
-            while (from.Read(buffer, 0, buffer.Length) is > 0 and var count)
-            {
-                if (!Take(into, buffer.AsSpan(0, count))) { Full(); return; }
-                // What has arrived and is not read yet counts too, so that no more is taken in as soon as it is enough. What
-                // is there can still be read from a closed stream. The count is looked at first, so that nothing counts twice.
-                var have = Volatile.Read(ref _count);
-                if (have + from.Length + other.Length > MostKept) Full();
-            }
-        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
 
-        // False when it did not all fit.
-        private bool Take(MemoryStream into, ReadOnlySpan<byte> bytes)
-        {
-            lock (this)
+            public string Text()
             {
-                var fits = Math.Min(bytes.Length, MostKept - _count);
-                into.Write(bytes[..fits]);
-                _count += fits;
-                return fits == bytes.Length;
+                lock (kept) return Encoding.UTF8.GetString(_bytes.GetBuffer(), 0, (int)_bytes.Length);
             }
-        }
 
-        public string Text(MemoryStream stream)
-        {
-            lock (this) return Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
+            // The library closes its streams when the command ends. What was kept is read after that.
+            public override bool CanRead => false;
+            public override bool CanWrite => true;
+            public override bool CanSeek => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Flush() { }
         }
     }
 }

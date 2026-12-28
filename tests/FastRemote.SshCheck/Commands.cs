@@ -134,6 +134,41 @@ internal static class CommandChecks
             Require(peak - before < 256 * 1024 * 1024, $"{(peak - before) / 1024 / 1024} MB were taken.");
         });
 
+        await check("command: what eight floods hold at once is little more than what is kept of them", async () =>
+        {
+            var links = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => SshOneCommand.Open(to, keys)));
+            var before = GC.GetTotalMemory(forceFullCollection: true);
+            var (peak, live) = (before, before);
+            using var done = new CancellationTokenSource();
+            var watch = new Thread(() =>
+            {
+                while (!done.IsCancellationRequested)
+                {
+                    peak = Math.Max(peak, GC.GetTotalMemory(false));
+                    // Without what is only waiting to be collected.
+                    live = Math.Max(live, GC.GetTotalMemory(forceFullCollection: true));
+                    Thread.Sleep(2);
+                }
+            });
+            CommandOutput[] floods;
+            try
+            {
+                watch.Start();
+                floods = await Task.WhenAll(links.Select(link => link.Run("yes & yes >&2", minute, default))).WaitAsync(TimeSpan.FromSeconds(80));
+            }
+            finally
+            {
+                done.Cancel();
+                Join(watch);
+                foreach (var link in links) link.Dispose();
+            }
+            Console.WriteLine($"  held at most {(live - before) / 1024.0 / 1024:F1} MB more, {(peak - before) / 1024.0 / 1024:F1} MB with what was not yet collected");
+            Require(floods.All(f => f.End == CommandEnd.TooLong && Encoding.UTF8.GetByteCount(f.Output) + Encoding.UTF8.GetByteCount(f.Error) == SshOneCommand.MostKept),
+                string.Join(", ", floods.Select(f => f.End)));
+            // Up to 8 MB is kept; 16 MB were measured with the buffers of the library.
+            Require(live - before < 32 * 1024 * 1024, $"{(live - before) / 1024 / 1024} MB were held.");
+        });
+
         await check("command: exactly 1 MB is not cut", async () =>
         {
             var exact = await Command($"head -c {SshOneCommand.MostKept} /dev/zero | tr '\\0' a");
