@@ -1,0 +1,189 @@
+name: low-sign-in
+
+# Before every release, started by hand: the published program with its whole main window signs in at low integrity
+# against a server in WSL that does not share the accounts of the computer. The first step reaches it through a relay on
+# the computer, so there the containers have test names and a loopback exemption, unlike a person's. The step of an
+# ordinary user goes straight to the server with the product's own containers, when it runs the changed build. The
+# program is the one that windows.yml built and checked for the same head commit and uploaded as FastRemote-trial; it is
+# not built again. So all jobs of windows.yml (label check-release) have to be green first. See
+# tests/FastRemote.WindowsCheck/LowSignIn.cs. It can be started by hand on a branch (workflow_dispatch with a ref), or
+# with the label on a pull request. Take the label off and put it on again for another run. GitHub starts nothing while
+# the head commit's message has [skip ci].
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+  # To find the run of windows.yml and to download what it uploaded.
+  actions: read
+
+concurrency:
+  # With the label in it, so that putting another label on does not cancel a run that is going.
+  group: low-sign-in-${{ github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  AVALONIA_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  check:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'run-low-sign-in'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      # The head commit itself, not its merge with main, which can differ from one run to the next.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Take the program that the Windows build uploaded
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          function Stop-Here($sentence) {
+            "LOW_SIGN_IN_RESULT=NOT PASSED: $sentence" >> $env:GITHUB_ENV
+            $sentence
+            exit 1
+          }
+          $repository = "repos/$env:GITHUB_REPOSITORY/actions"
+          $runs = @(gh api "$repository/workflows/windows.yml/runs?head_sha=$env:HEAD_SHA&status=success&per_page=100" --jq '.workflow_runs[].id')
+          if ($LASTEXITCODE) { Stop-Here 'the runs of the Windows build could not be read.' }
+          # A run with the label check is green too, but it has only the job build. The newest run with all three counts.
+          $run = $null
+          foreach ($id in $runs) {
+            $passed = @(gh api "$repository/runs/$id/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success") | .name')
+            if ($LASTEXITCODE) { Stop-Here "the jobs of run $id could not be read." }
+            if (-not ('build', 'ime', 'ssh' | Where-Object { $passed -notcontains $_ })) { $run = $id; break }
+          }
+          if (-not $run) { Stop-Here "check-release has to be green first: there is no successful Windows build with build, ime and ssh for commit $env:HEAD_SHA." }
+          gh run download $run -R $env:GITHUB_REPOSITORY -n FastRemote-trial -D artifacts/trial
+          if ($LASTEXITCODE) { Stop-Here "the program of run $run could not be downloaded." }
+          $found = @(Get-ChildItem artifacts/trial -Recurse -File -Filter FastRemote.exe)
+          if ($found.Count -ne 1) { Stop-Here "run $run uploaded $($found.Count) files FastRemote.exe instead of one." }
+          New-Item artifacts/FastRemote -ItemType Directory | Out-Null
+          Copy-Item "$($found[0].DirectoryName)/*" artifacts/FastRemote -Recurse
+          "from run $run of the Windows build for commit $env:HEAD_SHA"
+          "FastRemote.exe sha256 $((Get-FileHash artifacts/FastRemote/FastRemote.exe -Algorithm SHA256).Hash)"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore FastRemote.slnx --locked-mode
+      - name: Build the check
+        id: build
+        run: dotnet build tests/FastRemote.WindowsCheck -c Release -o artifacts/check
+      - name: Set up the server
+        id: server
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./tools/prepare-nla-server.ps1
+      - name: Sign in at low integrity
+        shell: pwsh
+        timeout-minutes: 18
+        run: |
+          # The sentence of the last step says which program passed.
+          function Say($sentence) { "LOW_SIGN_IN_RESULT=$sentence" >> $env:GITHUB_ENV }
+          artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote/FastRemote.exe artifacts/results/unchanged --low-sign-in
+          if ($LASTEXITCODE -eq 0) { Say 'PASSED: the unchanged product (behind a relay: test container names, loopback exemption).'; exit 0 }
+          $unchanged = $LASTEXITCODE
+          # 3: this server's known refusal of a client that did not negotiate; the product that differs in one value then
+          # stands in. 4: did not sign in, reason not known; that product is run for information, and the job stays red.
+          if ($unchanged -ne 3 -and $unchanged -ne 4) { Say 'NOT PASSED: the unchanged product failed, see the table and the lines of this step.'; exit 1 }
+          if ($unchanged -eq 4) {
+            '==== the server''s lines of the attempt of the unchanged product'
+            Get-Content artifacts/results/unchanged/server-attempt.txt
+            '==== the product with one value changed, for information'
+          }
+          dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote-changed --artifacts-path artifacts/build-changed `
+            "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/FastRemote.WindowsCheck/LowSignIn.targets" -p:LowSignInChanged=true
+          $changed = $LASTEXITCODE
+          if (-not $changed) {
+            artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote-changed/FastRemote.exe artifacts/results/changed --low-sign-in --changed
+            $changed = $LASTEXITCODE
+          }
+          # The step for an ordinary user starts the same program as this one.
+          if ($unchanged -eq 3 -and -not (Test-Path artifacts/FastRemote-changed/FastRemote.exe)) { Say 'NOT PASSED: the product with one value changed did not build.'; exit 1 }
+          if ($unchanged -eq 3) { "LOW_SIGN_IN_BINARY=changed" >> $env:GITHUB_ENV }
+          if ($unchanged -eq 4) {
+            Say "NOT PASSED: the unchanged product did not sign in, reason not known; the changed one $($changed ? 'failed' : 'passed')."
+            exit 1
+          }
+          $why = 'because this server cannot go on with a client that did not negotiate the protocol, so the unchanged product cannot get a session from it'
+          if ($changed) { Say "NOT PASSED: the product with one value changed (PutNegotiateSecurity true) failed; it was built and run $why."; exit 1 }
+          Say "PASSED: not the unchanged product, but the product with one value changed (PutNegotiateSecurity true; behind a relay: test container names, loopback exemption), $why."
+      # The product as an ordinary user gets it: started by a user who is made here and removed again, with the token that
+      # Windows makes for such a user. Runs also when the step above failed.
+      - name: An ordinary user starts the product
+        if: always() && steps.build.outcome == 'success' && steps.server.outcome == 'success'
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Say($sentence) { "STANDARD_USER_RESULT=$sentence" >> $env:GITHUB_ENV }
+          Say 'NOT PASSED: started by an ordinary user, the check did not get as far as a result.'
+          $changed = $env:LOW_SIGN_IN_BINARY -eq 'changed'
+          $which = $changed ? 'the product with one value changed' : 'the unchanged product'
+          $how = $changed ? 'straight to the server with its own containers' : 'through a relay, with test container names and a loopback exemption'
+          $folder = (Resolve-Path ($changed ? 'artifacts/FastRemote-changed' : 'artifacts/FastRemote')).Path
+          "the program for the ordinary user: $which"
+          $results = (New-Item artifacts/results/standard-user/app -ItemType Directory -Force).Parent.FullName
+          $name = 'frstandard'
+          $bytes = [byte[]]::new(16)
+          [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+          $password = 'Aa1!' + [Convert]::ToHexString($bytes)
+          "::add-mask::$password"
+          Start-Service seclogon
+          New-LocalUser -Name $name -Password (ConvertTo-SecureString $password -AsPlainText -Force) -AccountNeverExpires | Out-Null
+          try {
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $name
+            # Reading the program, and writing its own folder of results, and nothing else that is given here.
+            icacls $folder /grant "${name}:(OI)(CI)RX" /Q
+            if ($LASTEXITCODE) { throw "icacls on the program: $LASTEXITCODE" }
+            icacls "$results\app" /grant "${name}:(OI)(CI)M" /Q
+            if ($LASTEXITCODE) { throw "icacls on the results: $LASTEXITCODE" }
+            $env:FASTREMOTE_STD_USER = $name
+            $env:FASTREMOTE_STD_PASSWORD = $password
+            $arguments = @("$folder\FastRemote.exe", $results, '--standard-user')
+            if ($changed) { $arguments += '--changed' }
+            & artifacts/check/FastRemote.WindowsCheck.exe @arguments
+            $code = $LASTEXITCODE
+          }
+          finally {
+            Get-Process -IncludeUserName | Where-Object { $_.UserName -like "*\$name" } | Stop-Process -Force -ErrorAction Ignore
+            Remove-LocalUser -Name $name
+          }
+          if ($code) { Say "NOT PASSED: started by an ordinary user, $which failed."; exit 1 }
+          $told = (Test-Path "$results/first-click-not-answered.txt") ? ' The first click on its question was NOT answered; a second one was.' : ''
+          Say "PASSED: started by an ordinary user, $which, $how.$told"
+      - name: Remove the ordinary user
+        if: always()
+        shell: pwsh
+        run: |
+          # Again, for a step that was ended by its time limit.
+          Get-LocalUser -Name frstandard -ErrorAction Ignore | Remove-LocalUser
+          exit 0
+      - name: The end of the server's log
+        if: failure()
+        shell: pwsh
+        run: Get-Content C:\target\server.log -ErrorAction Ignore | Where-Object { $_ -notmatch '^\s+[/+-]|\[TRACE\]|core\.(nla|auth|credssp)|winpr\.(sspi|utils\.sam)|password|credential|hash|secret|[0-9a-f]{32}|([0-9a-f]{2}[ :]){8}' } | Select-Object -Last 60
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: low-sign-in-results
+          path: artifacts/results
+          retention-days: 14
+      - name: Which program passed
+        if: always()
+        shell: pwsh
+        run: |
+          $sentence = $env:LOW_SIGN_IN_RESULT ? $env:LOW_SIGN_IN_RESULT : 'NOT PASSED: the check did not get as far as a result.'
+          $user = $env:STANDARD_USER_RESULT ? $env:STANDARD_USER_RESULT : 'NOT PASSED: started by an ordinary user, not run.'
+          $sentence, $user >> $env:GITHUB_STEP_SUMMARY
+          $sentence
+          $user

@@ -1,0 +1,85 @@
+name: experiments
+
+# Experiments for the plan of 1.0, started by the label run-experiments, never by itself. Take the label off and put it on
+# again for another run. GitHub starts nothing while the head commit's message has [skip ci]. The experiments that are done
+# are not run again; their folders stay.
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: experiments-${{ github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  AVALONIA_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  experiments:
+    if: github.event.label.name == 'run-experiments'
+    runs-on: windows-latest
+    # The steps with a limit of their own come to 34 minutes; checking out, restore and the upload come on top. The job
+    # has room for those, so that a slow step does not take the upload of what was measured with it.
+    timeout-minutes: 50
+    steps:
+      # The head commit itself, not its merge with main, which can differ from one run to the next.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore FastRemote.slnx --locked-mode
+
+      # ==== Experiment 3, experiments/container: read entries for an AppContainer on the program's files and on one key.
+      - name: "3: publish the program"
+        id: program
+        timeout-minutes: 10
+        run: dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote
+      - name: "3: publish the experiment"
+        id: experiment
+        timeout-minutes: 10
+        run: dotnet publish experiments/container -c Release -r win-x64 -o artifacts/container
+      # Fails when something was not measured, or a result is one that the design does not allow.
+      - name: "3: measure"
+        if: ${{ !cancelled() && steps.program.outcome == 'success' && steps.experiment.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          # The measurements run as a normal user, who has to be able to read both.
+          # One path for each call: icacls reads a second one as a parameter.
+          icacls artifacts\FastRemote /grant '*S-1-5-32-545:(OI)(CI)RX' /Q
+          if ($LASTEXITCODE) { throw "icacls artifacts\FastRemote: $LASTEXITCODE" }
+          icacls artifacts\container /grant '*S-1-5-32-545:(OI)(CI)RX' /Q
+          if ($LASTEXITCODE) { throw "icacls artifacts\container: $LASTEXITCODE" }
+          artifacts/container/ContainerTry.exe artifacts/FastRemote artifacts/results/container
+          $code = $LASTEXITCODE
+          if (Test-Path artifacts/results/container/summary.md) { Get-Content artifacts/results/container/summary.md >> $env:GITHUB_STEP_SUMMARY }
+          exit $code
+
+      # Whatever stopped the run before its first result, a failed publish as well: the summary must not be empty.
+      - name: "3: say when nothing was measured"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $summary = 'artifacts/results/container/summary.md'
+          if ((Test-Path $summary) -and (Select-String -Path $summary -Pattern '^(NOT )?MEASURED:' -Quiet)) { exit 0 }
+          $line = 'NOT MEASURED: the run stopped before the first result; see the log of the steps.'
+          New-Item artifacts/results/container -ItemType Directory -Force | Out-Null
+          Add-Content $summary $line
+          Add-Content $env:GITHUB_STEP_SUMMARY $line
+          exit 1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: experiment-results
+          path: artifacts/results
+          retention-days: 14

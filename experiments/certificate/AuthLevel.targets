@@ -1,0 +1,24 @@
+<Project>
+  <!-- Only for this experiment, never for a release: a copy of RdpControl.cs with AuthenticationLevel 1, which is
+       stricter than the product's 2, is compiled in the place of the product's file, as LowSignIn.targets does.
+         dotnet build src/FastRemote.App ... -p:CustomAfterMicrosoftCommonTargets=(full path of this file)
+             -p:LevelOne=true (and folders of its own)
+       The build stops if the line is not found. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'FastRemote.Rdp' And '$(LevelOne)' == 'true'">
+    <Compile Remove="RdpControl.cs" />
+  </ItemGroup>
+  <Target Name="LevelOneControl" BeforeTargets="CoreCompile" Condition="'$(MSBuildProjectName)' == 'FastRemote.Rdp' And '$(LevelOne)' == 'true'">
+    <PropertyGroup>
+      <LevelFrom>advanced.Set("AuthenticationLevel", 2)</LevelFrom>
+      <LevelTo>advanced.Set("AuthenticationLevel", 1)</LevelTo>
+      <Original>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/RdpControl.cs'))</Original>
+      <Changed>$([MSBuild]::Escape($(Original.Replace($(LevelFrom), $(LevelTo)))))</Changed>
+    </PropertyGroup>
+    <Error Condition="!$(Original.Contains($(LevelFrom)))" Text="The line to change is not in RdpControl.cs" />
+    <Message Importance="high" Text="NOT THE PRODUCT: built with AuthenticationLevel 1, for the experiment only" />
+    <WriteLinesToFile File="$(IntermediateOutputPath)RdpControl.levelone.cs" Lines="$(Changed)" Overwrite="true" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)RdpControl.levelone.cs" />
+    </ItemGroup>
+  </Target>
+</Project>
