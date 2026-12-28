@@ -49,7 +49,7 @@ internal static class SplitSelfTest
         (window.Width, window.Height) = (1280, 800);
         window.Select(tab);
         await settle(600);
-        var panel = (Panel)tab.Content.GetVisualParent()!;
+        var panel = tab.Content.GetVisualParent() as Panel ?? throw new InvalidOperationException("The content of the terminal is in no panel.");
 
         // What each terminal would have sent.
         var sent = new Dictionary<SshTab, string>();
@@ -74,7 +74,9 @@ internal static class SplitSelfTest
             target.RaiseEvent(new TextInputEventArgs { RoutedEvent = InputElement.TextInputEvent, Text = text, Source = target });
         }
 
-        Point InWindow(Visual target, Point? at = null) => target.TranslatePoint(at ?? new Point(target.Bounds.Width / 2, target.Bounds.Height / 2), window)!.Value;
+        static string What(Visual target) => $"{target.GetType().Name} {(target is StyledElement { DataContext: FileEntry entry } ? entry.Name : target is Control control ? Avalonia.Automation.AutomationProperties.GetName(control) : null)}".TrimEnd();
+        Point InWindow(Visual target, Point? at = null) => target.TranslatePoint(at ?? new Point(target.Bounds.Width / 2, target.Bounds.Height / 2), window)
+            ?? throw new InvalidOperationException($"{What(target)} is not in the window (size {target.Bounds.Size}, in a tree: {TopLevel.GetTopLevel(target) is not null}), at {window.Bounds.Size}.");
         static (RawInputModifiers Held, PointerUpdateKind Down, PointerUpdateKind Up) Of(MouseButton button) => button switch
         {
             MouseButton.Middle => (RawInputModifiers.MiddleMouseButton, PointerUpdateKind.MiddleButtonPressed, PointerUpdateKind.MiddleButtonReleased),
@@ -112,7 +114,10 @@ internal static class SplitSelfTest
         }
         bool Fills(Tab one) => one.Content.IsVisible && Math.Abs(one.Content.Bounds.Width - panel.Bounds.Width) < 1.5 && Math.Abs(one.Content.Bounds.Height - panel.Bounds.Height) < 1.5;
         bool IsOnePlace() => window.Current is { } one && Fills(one) && window.Tabs.Count(t => t.Content.IsVisible) == 1 && Texts(Tag).Count == 0 && Texts(Empty).Count == 0;
-        Button CloseOfPlace(Tab one) => panel.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && Avalonia.Automation.AutomationProperties.GetName(b) == $"關閉 {one.Host.Name}");
+        static T OneOf<T>(IEnumerable<T> found, string what) => found.ToArray() is [var one] ? one : throw new InvalidOperationException($"There is not exactly one {what}, but {found.Count()}.");
+        Button CloseOfPlace(Tab one) => OneOf(panel.GetVisualDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible && Avalonia.Automation.AutomationProperties.GetName(b) == $"關閉 {one.Host.Name}"),
+            $"× of the place of {one.Host.Name}");
+        Tab Hidden() => OneOf(window.Tabs.Where(t => !t.Content.IsVisible), "tab that is not shown");
         async Task Choose(Tab one)
         {
             window.Select(one);
@@ -124,11 +129,27 @@ internal static class SplitSelfTest
             while (!what() && clock.ElapsedMilliseconds < milliseconds) await settle(40);
             return what();
         }
+        async Task Expect(Func<bool> what, string otherwise) => require(await Until(what, 5000), otherwise);
+        // The row of an entry as it is now, with its middle, where it is pressed, in view. A list makes and drops its rows as it scrolls and changes size.
+        async Task<Control> Row(FilePane pane, string name)
+        {
+            var list = pane.List;
+            var index = pane.Items.TakeWhile(e => e.Name != name).Count();
+            if (index == pane.Items.Count) throw new InvalidOperationException($"The list has no entry {name}.");
+            Control? row = null;
+            bool IsSeen() => (row = list.ContainerFromIndex(index)) is { } r && TopLevel.GetTopLevel(r) is not null && FilePane.EntryOf(r)?.Name == name
+                && r.TranslatePoint(new Point(0, r.Bounds.Height / 2), list) is { } middle && middle.Y >= 0 && middle.Y <= list.Bounds.Height;
+            list.ScrollIntoView(index);
+            await Until(IsSeen, 4000);
+            await settle(100);
+            return IsSeen() ? row! : throw new InvalidOperationException($"The row {name} does not come into view in a list {list.Bounds.Height} high.");
+        }
 
         // Left and right.
         var contents = (tab.Content, other.Content);
         window.Arrange(PaneLayout.Columns);
-        await settle(600);
+        await Until(() => PlaceOf(tab, PaneLayout.Columns) == 0 && PlaceOf(other, PaneLayout.Columns) == 1);
+        await settle(200);
         require(PlaceOf(tab, PaneLayout.Columns) == 0 && PlaceOf(other, PaneLayout.Columns) == 1, "Two terminals are not left and right with the size of their places.");
         require(ReferenceEquals(tab.Content, contents.Item1) && ReferenceEquals(other.Content, contents.Item2) && tab.Content.GetVisualParent() == panel && other.Content.GetVisualParent() == panel,
             "A content was made anew or moved by the split.");
@@ -149,7 +170,19 @@ internal static class SplitSelfTest
 
         // A press in the other one chooses it and does nothing else.
         var clipboard = TopLevel.GetTopLevel(window)!.Clipboard!;
-        await clipboard.SetTextAsync("pasted");
+        // The clipboard of the system can be held by another program for a moment.
+        var isCopied = false;
+        for (var i = 0; i < 20 && !isCopied; i++)
+        {
+            try
+            {
+                await clipboard.SetTextAsync("pasted");
+                isCopied = await clipboard.TryGetTextAsync() == "pasted";
+            }
+            catch (Exception problem) when (problem is System.Runtime.InteropServices.COMException or TimeoutException) { }
+            if (!isCopied) await settle(100);
+        }
+        require(isCopied, "NOT MEASURED: the clipboard does not take the text for the paste.");
         foreach (var isReporting in new[] { false, true })
         {
             other.Pretend(isReporting ? "\e[?1000h\e[?1006h" : "\e[?1000l\e[?1006l");
@@ -195,7 +228,7 @@ internal static class SplitSelfTest
         // A composition is not taken along.
         var input = new TextInputMethodClientRequestedEventArgs { RoutedEvent = InputElement.TextInputMethodClientRequestedEvent };
         tab.View.RaiseEvent(input);
-        input.Client!.SetPreeditText("ㄓㄨㄥ");
+        (input.Client ?? throw new InvalidOperationException("The terminal gives no client to an input method.")).SetPreeditText("ㄓㄨㄥ");
         require(tab.View.Composing == "ㄓㄨㄥ", "The terminal does not take what an input method composes.");
         Forget();
         Press(other.View);
@@ -208,7 +241,10 @@ internal static class SplitSelfTest
             await Choose(tab);
             window.Arrange(PaneLayout.One);
             await settle(300);
-            var head = window.HeadOf(other)!;
+            // The strip can be narrower than its heads.
+            window.HeadOf(other)?.BringIntoView();
+            await settle(100);
+            var head = window.HeadOf(other) ?? throw new InvalidOperationException("The second terminal has no head in the strip.");
             var menu = (MenuFlyout)head.ContextFlyout!;
             menu.ShowAt(head);
             await settle(300);
@@ -216,7 +252,8 @@ internal static class SplitSelfTest
             require(item.IsEnabled, $"The entry {header} is disabled in a large window.");
             item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             menu.Hide();
-            await settle(500);
+            await Until(() => window.Current == other && PlaceOf(tab, layout) == 0 && PlaceOf(other, layout) == 1);
+            await settle(200);
             require(window.Current == other && PlaceOf(tab, layout) == 0 && PlaceOf(other, layout) == 1 && IsTagged(other), $"The entry {header} does not put the tab there.");
         }
 
@@ -244,30 +281,32 @@ internal static class SplitSelfTest
         require(await Until(() => files.Local.Folder == local && !files.Local.IsReading && files.Remote.Folder == "/data/demo" && !files.Remote.IsReading), "The file tab of the split does not read its folders.");
         await Choose(tab);
         window.Arrange(PaneLayout.Four);
-        await settle(600);
         Tab[] four = [tab, other, third, files];
         Tab At(int place) => four.Single(t => PlaceOf(t, PaneLayout.Four) == place);
+        await Until(() => four.Select(t => PlaceOf(t, PaneLayout.Four)).Order().SequenceEqual([0, 1, 2, 3]));
+        await settle(200);
         require(four.Select(t => PlaceOf(t, PaneLayout.Four)).Order().SequenceEqual([0, 1, 2, 3]) && Texts(Tag).Count == 1 && IsTagged(tab) && window.Current == tab, "Four tabs are not in four places.");
 
         // The file tab beside the one in front.
         had = Focused();
         require(!files.Local.PathBox.Focus() && !files.Remote.List.Focus() && !files.UploadButton.Focus() && ReferenceEquals(Focused(), had), "Focus() reaches a control of a file tab that is not in front.");
-        var row = files.Remote.List.GetRealizedContainers().First(c => FilePane.EntryOf(c) is { IsUsable: true, Name: "notes.txt" });
+        const string chosen = "notes.txt";
         var menus = 0;
         void Asked(object? sender, ContextRequestedEventArgs e) => menus++;
         files.Remote.List.AddHandler(Control.ContextRequestedEvent, Asked, handledEventsToo: true);
         foreach (var button in new[] { MouseButton.Left, MouseButton.Right })
         {
             await Choose(tab);
-            Press(row, button);
+            Press(await Row(files.Remote, chosen), button);
             await settle(250);
             require(window.Current == files && IsTagged(files), $"A press with the {button} button in a file tab beside does not choose it.");
             require(files.Remote.List.Selection.SelectedItems.Count == 0 && menus == 0, $"The press with the {button} button that chooses a file tab also chooses a row or opens a menu.");
         }
-        Press(row);
-        await settle(200);
+        Press(await Row(files.Remote, chosen));
+        await Until(() => files.Remote.List.Selection.SelectedItems.Count == 1);
         require(files.Remote.List.Selection.SelectedItems.Count == 1, "A press in the file tab in front chooses no row, so the check of the choosing press says nothing.");
-        Press(row, MouseButton.Right);
+        Press(await Row(files.Remote, chosen), MouseButton.Right);
+        await Until(() => menus > 0);
         await settle(200);
         require(menus == 1, "A right press in the file tab in front asks for no menu, so the check of the choosing press says nothing.");
         KeyHere(Avalonia.Input.Key.Escape);
@@ -276,7 +315,7 @@ internal static class SplitSelfTest
 
         await Choose(tab);
         var data = new DataTransfer();
-        data.Add(DataTransferItem.CreateFile(await window.StorageProvider.TryGetFileFromPathAsync(dropped)));
+        data.Add(DataTransferItem.CreateFile(await window.StorageProvider.TryGetFileFromPathAsync(dropped) ?? throw new InvalidOperationException("The file to drop is not found.")));
         void Drop() => files.Remote.List.RaiseEvent(new DragEventArgs(DragDrop.DropEvent, data, files.Remote.List, default, KeyModifiers.None));
         Drop();
         await settle(500);
@@ -305,7 +344,7 @@ internal static class SplitSelfTest
         foreach (var (key, place) in new[] { (Avalonia.Input.Key.Right, 1), (Avalonia.Input.Key.Down, 3), (Avalonia.Input.Key.Left, 2), (Avalonia.Input.Key.Up, 0) })
         {
             // Out of the text boxes of the file tab, which keep these keys.
-            if (window.Current == files) require(files.Remote.List.GetRealizedContainers().First().Focus(), "A row of the file tab does not take the focus.");
+            if (window.Current == files) require((await Row(files.Remote, files.Remote.Items[0].Name)).Focus(), "A row of the file tab does not take the focus.");
             KeyHere(key, across);
             await settle(150);
             // A file tab with no chosen row leaves the focus on the window, as without a split.
@@ -314,7 +353,7 @@ internal static class SplitSelfTest
         foreach (var (key, place) in new[] { (Avalonia.Input.Key.Left, 0), (Avalonia.Input.Key.Up, 0), (Avalonia.Input.Key.Right, 3), (Avalonia.Input.Key.Down, 3) })
         {
             await Choose(At(place));
-            if (window.Current == files) require(files.Remote.List.GetRealizedContainers().First().Focus(), "A row of the file tab does not take the focus.");
+            if (window.Current == files) require((await Row(files.Remote, files.Remote.Items[0].Name)).Focus(), "A row of the file tab does not take the focus.");
             Forget();
             KeyHere(key, across);
             await settle(150);
@@ -332,10 +371,12 @@ internal static class SplitSelfTest
         // A tab of the split in a window of its own, and back.
         await Choose(third);
         window.Detach(third);
-        await settle(600);
+        await Until(() => window.Front != window && Texts(Tag).Count == 0);
+        await settle(300);
         require(window.Current == third && window.Front != window && Texts(Tag).Count == 0, "A place has the tag while the tab in front is in a window of its own.");
         window.Return(third);
-        await settle(600);
+        await Until(() => window.Front == window && IsTagged(third) && PlaceOf(third, PaneLayout.Four) >= 0);
+        await settle(300);
         require(window.Front == window && window.Current == third && IsTagged(third) && PlaceOf(third, PaneLayout.Four) >= 0, "The tab does not come back into the split.");
 
         // Full screen out of the split and back.
@@ -343,25 +384,33 @@ internal static class SplitSelfTest
         await Choose(tab);
         var placed = Where();
         window.ToggleFullScreen();
-        await settle(1500);
+        await Until(() => window.FullScreen != FullScreenMode.Off && Fills(tab));
+        await settle(1000);
         require(window.FullScreen != FullScreenMode.Off && Fills(tab) && four.Count(t => t.Content.IsVisible) == 1 && Texts(Tag).Count == 0, "Full screen out of the split does not show the tab in front alone.");
         KeyHere(Avalonia.Input.Key.Tab, KeyModifiers.Control);
-        await settle(400);
+        await Until(() => window.Current is { } next && next != tab && Fills(next));
+        await settle(200);
         require(window.Current is { } after && after != tab && Fills(after) && four.Count(t => t.Content.IsVisible) == 1, "Ctrl+Tab in full screen does not show the next tab.");
         window.ToggleFullScreen();
-        await settle(1500);
+        await Until(() => window.FullScreen == FullScreenMode.Off && Where().SequenceEqual(placed) && Texts(Tag).Count == 1);
+        await settle(1000);
         require(window.FullScreen == FullScreenMode.Off && Where().SequenceEqual(placed) && Texts(Tag).Count == 1, "The split does not have its places again after full screen.");
 
         // The lines between the places.
         var counter = new Counter(window, window.Book.Now.Hosts.Single(h => h.Id == hosts[92].Id));
         window.Add(counter);
-        await settle(400);
-        Border Line(bool isUpright) => panel.Children.OfType<Border>().Single(b => b.IsVisible && (isUpright ? Math.Abs(b.Bounds.Width - PaneAreas.Gap) < 0.5 : Math.Abs(b.Bounds.Height - PaneAreas.Gap) < 0.5));
+        await Until(() => counter.Content.IsVisible && counter.Content.Bounds.Width > 0);
+        await settle(200);
+        Border Line(bool isUpright) => OneOf(panel.Children.OfType<Border>().Where(b => b.IsVisible && (isUpright ? Math.Abs(b.Bounds.Width - PaneAreas.Gap) < 0.5 : Math.Abs(b.Bounds.Height - PaneAreas.Gap) < 0.5)),
+            isUpright ? "upright line between the places" : "level line between the places");
         Tab TopLeft() => window.Tabs.Where(t => t.Content.IsVisible).OrderBy(t => t.Content.Bounds.Y).ThenBy(t => t.Content.Bounds.X).First();
         var corner = TopLeft();
         var equal = corner.Content.Bounds.Size;
         foreach (var isUpright in new[] { true, false })
         {
+            // The line is moved to 0.6 of the room, which the least size of the other place must leave free.
+            var (length, smallest) = isUpright ? (panel.Bounds.Width, PaneAreas.LeastWidth) : (panel.Bounds.Height, PaneAreas.LeastHeight);
+            require(length - PaneAreas.Gap >= 2.5 * smallest, $"NOT MEASURED: the window is too small to drag a line, {panel.Bounds.Size} for the places.");
             var line = Line(isUpright);
             var (held, letGo) = (counter.Held, counter.LetGo);
             var pointer = Down(line);
@@ -398,37 +447,41 @@ internal static class SplitSelfTest
 
         // A window too small for the split.
         await Choose(third);
+        var wide = panel.Bounds.Size;
         (window.MinWidth, window.MinHeight) = (300, 300);
         window.Width = 480;
         require(await Until(() => Fills(third), 4000) && window.Current == third && IsOnePlace(), "A window too small for the split does not go back to one place with the same tab.");
-        var split = window.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "分割");
+        var split = OneOf(window.GetVisualDescendants().OfType<Button>().Where(b => b.Content as string == "分割"), "button of the split");
         var flyout = (MenuFlyout)split.Flyout!;
         flyout.ShowAt(split);
-        await settle(300);
+        await Until(() => flyout.IsOpen);
+        await settle(200);
         var entries = flyout.Items.OfType<MenuItem>().ToArray();
         require(entries.Where(m => m.Header is string h && (h.StartsWith("左右", StringComparison.Ordinal) || h.StartsWith("四格", StringComparison.Ordinal))).ToArray() is { Length: 2 } tooWide
             && tooWide.All(m => !m.IsEnabled), "A layout that does not fit is offered.");
         flyout.Hide();
         (window.MinWidth, window.MinHeight) = least;
         (window.Width, window.Height) = (1280, 800);
-        await settle(600);
+        await Expect(() => Math.Abs(panel.Bounds.Width - wide.Width) < 1.5 && Math.Abs(panel.Bounds.Height - wide.Height) < 1.5, $"The window does not get its size again after being small: {panel.Bounds.Size}, not {wide}.");
+        await settle(200);
 
         // Pictures of four places, the second with the production host in front in the smallest window.
         await Choose(tab);
         window.Arrange(PaneLayout.Four);
-        await settle(600);
-        require(four.All(t => PlaceOf(t, PaneLayout.Four) >= 0), "Four places are not there again.");
+        await Expect(() => four.All(t => PlaceOf(t, PaneLayout.Four) >= 0), "Four places are not there again.");
         // The drags cut the lines of the terminals short.
         tab.Pretend("\ec\e[1;32mops@web01\e[0m:\e[1;34m~\e[0m$ systemctl status nginx\r\n● nginx.service\r\n   Active: \e[1;32mactive (running)\e[0m\r\nops@web01:~$ ");
         await settle(300);
         save(window, "split-four");
         (window.Width, window.Height) = least;
-        await settle(800);
+        await Until(() => panel.Bounds.Width < wide.Width - 1);
+        await settle(500);
         await Choose(tab);
         require(four.All(t => PlaceOf(t, PaneLayout.Four) >= 0) && IsTagged(tab), "Four places do not fit the smallest window.");
         save(window, "split-production");
         (window.Width, window.Height) = (1280, 800);
-        await settle(600);
+        await Until(() => Math.Abs(panel.Bounds.Width - wide.Width) < 1.5);
+        await settle(200);
 
         // The × of a place. A tab that is not shown takes the place in front when it is chosen, also between press and click.
         await Choose(third);
@@ -437,14 +490,15 @@ internal static class SplitSelfTest
         Listen(fifth);
         fifth.Pretend("$ ");
         await settle(400);
-        var hidden = window.Tabs.Single(t => !t.Content.IsVisible);
+        var hidden = Hidden();
         {
             // Chosen between the press and the release: the tab of the press is meant.
             var close = CloseOfPlace(fifth);
             var pointer = Down(close);
             await Choose(hidden);
             Up(close, pointer);
-            await settle(300);
+            await Until(() => !window.Tabs.Contains(fifth));
+            await settle(200);
             require(!window.Tabs.Contains(fifth) && window.Tabs.Contains(hidden), "The × of a place does not close the tab that was there at the press.");
         }
         foreach (var (isLost, shown) in new (bool, Func<Tab>)[] { (false, () => third), (true, () => files) })
@@ -454,7 +508,7 @@ internal static class SplitSelfTest
             var one = new SshTab(window, window.Book.Now.Hosts.Single(h => h.Id == hosts[92].Id));
             window.Add(one);
             await settle(300);
-            var next = window.Tabs.Single(t => !t.Content.IsVisible);
+            var next = Hidden();
             var close = CloseOfPlace(one);
             var pointer = Down(close);
             // A press that ends without a click: the capture is lost, or the release is outside of the button.
@@ -468,7 +522,8 @@ internal static class SplitSelfTest
             await Choose(next);
             // As an accessibility tool clicks, without a pointer.
             CloseOfPlace(next).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            await settle(300);
+            await Until(() => !window.Tabs.Contains(next));
+            await settle(200);
             require(!window.Tabs.Contains(next) && window.Tabs.Contains(one), $"A click without a pointer closes the tab of an earlier press{(isLost ? " whose capture was lost" : " released outside")}.");
             window.Close(one);
             await settle(300);
@@ -489,8 +544,9 @@ internal static class SplitSelfTest
         last.Pretend("ops@dev01:~$ ");
         await Choose(tab);
         window.Arrange(PaneLayout.Four);
-        await settle(600);
         Tab[] three = [tab, other, last];
+        await Until(() => three.All(t => PlaceOf(t, PaneLayout.Four) >= 0) && Texts(Empty).Count == 1);
+        await settle(300);
         var free = Enumerable.Range(0, 4).Except(three.Select(t => PlaceOf(t, PaneLayout.Four))).ToArray();
         require(window.Tabs.Count == 3 && free.Length == 1 && three.All(t => PlaceOf(t, PaneLayout.Four) >= 0) && Texts(Empty).Count == 1, "Three tabs in four places do not leave one empty with its text.");
         save(window, "split-empty");
@@ -504,7 +560,8 @@ internal static class SplitSelfTest
         await Choose(tab);
         had = Focused();
         Press(CloseOfPlace(last));
-        await settle(400);
+        await Until(() => !window.Tabs.Contains(last));
+        await settle(200);
         require(!window.Tabs.Contains(last) && window.Current == tab && ReferenceEquals(Focused(), had) && IsTagged(tab), "Closing another place moves the tab in front or the focus.");
         // Now the one in front.
         await Choose(newest);
