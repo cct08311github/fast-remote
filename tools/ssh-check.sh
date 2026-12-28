@@ -8,6 +8,13 @@ user=fastremote
 password=$(head -c 18 /dev/urandom | base64)
 id "$user" > /dev/null 2>&1 || useradd --create-home --shell /bin/bash "$user"
 echo "$user:$password" | chpasswd
+# A default ACL, which some machines have on /home, sets the mode of new files instead of the umask that is checked.
+if command -v setfacl > /dev/null; then
+  setfacl -R -b "/home/$user"
+elif [[ $(ls -ld "/home/$user") == ??????????+* ]]; then
+  echo "/home/$user has an ACL, which decides the modes of new files. Install the acl package (setfacl)." >&2
+  exit 1
+fi
 mkdir -p /run/sshd "/home/$user/.ssh"
 
 for kind in ed25519 rsa ecdsa; do ssh-keygen -q -t "$kind" -N '' -f "$folder/user_$kind"; done
