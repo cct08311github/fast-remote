@@ -1,8 +1,10 @@
 # FastRemote 交接
 
-**接力棒：** 進行中，Claude，2026-12-30（送審凍結）。只做 fast-common 換到定案版，分支 `claude/project-thread-lycjwt`。併回工作分支 `codex/35-log-candidate` 之後，這一項就算完成，視為可接手（Codex 主責），#35。Windows 檢查與審查的結果寫在併回的 PR。
+**接力棒：** 可接手（2026-12-30，交給 Codex 主責）。使用者的決定：不限一項任務，目標是發佈正式版。全部剩餘工作與順序在 [release-1.0.md](release-1.0.md)。
 
-**審查規則已更新（使用者 2026-12-29）：** 最多三輪，只剩低風險時列清單一次決定，合併和發佈前先問。見 [AGENTS.md](../AGENTS.md) 的「審查與交付」。
+**從哪裡接：** 工作分支是 `codex/35-log-candidate`（#35）。fast-common 換版已由 [PR #37](https://github.com/cct08311github/fast-remote/pull/37) 併入（`94edcf6`）。這份交接在 `claude/project-thread-lycjwt`，只比工作分支多文件，先快轉過去再接手。PR #31 仍是草稿，未併入 `main`，內容已包含在工作分支裡。
+
+**審查規則（使用者 2026-12-29）：** 最多三輪，只剩低風險時列清單一次決定，合併和發佈前先問。見 [AGENTS.md](../AGENTS.md) 的「審查與交付」。
 
 **fast-common 已換到定案版** `f60e38acaaefc259b5db16d2c0125065ba5cc706`（取代候選版 `f4ea945`）。複製後執行 `git submodule update --init`。兩邊都用 .NET SDK 10.0.116。這個工具只用到它的 `log/csharp`，兩版之間沒有差異，所以程式不用改。
 
@@ -12,15 +14,15 @@
 
 ## 現況
 
-- #35 錯誤日誌（[說明](handover/README.md)）：本機鎖定還原、Release 建置通過。FastRemote 1,584 項通過，日誌 35 項通過、2 項限 Windows。已做 Code Review 並複驗。
-- 換版前的 `522c5f3`：[Windows 檢查 52530500253](https://github.com/cct08311github/fast-remote/actions/runs/52530500253) 的三項（`build`、`ime`、`ssh`）全部通過，含強制中斷後的日誌檢查。低權限登入還沒在整合日誌後的版本跑過。
-- 換版後：本機鎖定還原、Release 建置通過。FastRemote 1,584 項：1,582 項通過，另 2 項要求資料夾不可寫，以 root 執行會失敗，改用一般帳號單獨執行就通過。日誌 35 項通過、2 項限 Windows。
+- #35 錯誤日誌（[說明](handover/README.md)）：已整合，做過 Code Review 並複驗。
+- 換版後的 `fc6418b`（和合併後的 `94edcf6` 內容相同）：[Windows 檢查](https://github.com/cct08311github/fast-remote/actions/runs/52567543023)的 `build`、`ime`、`ssh` 與[低權限登入](https://github.com/cct08311github/fast-remote/actions/runs/52571751104)全部通過。`ime` 通過只代表「無法判定」。
+- 本機：鎖定還原、Release 建置通過。FastRemote 1,584 項中 1,582 項通過，另 2 項要求資料夾不可寫，以 root 執行會失敗，改用一般帳號單獨執行就通過。日誌 35 項通過、2 項限 Windows。
 - 推送檢查（`.githooks/pre-push`）固定的版本也換到定案版。用它查過全部歷史，沒有發現。在 Linux 與 [Windows](https://github.com/cct08311github/fast-remote/actions/runs/52567282879) 實際推送試過：正常內容放行、假金鑰擋下、下載到的檔案不符時停下、兩個工作樹同時推送。
 - 0.1.2 已交付（`5b354be`）。1.0 尚未交付。[連線隔離](handover/isolation.md)、SSH 與分割畫面分別在 `25577a7`、`631da48`、`0c341ac` 通過四項檢查。
 
 | 審查 | 範圍 |
 |---|---|
-| ai-review | #35 錯誤日誌：待審查，尚未取得完整收據。 |
+| ai-review | #37 換版與 fast-common 定案版：1 輪通過。#35 錯誤日誌的整合部分：待審查，併入第三輪或全版審查。 |
 | Fable | 到 `c42e94f`（差異；`1dbc19f` 只改檢查的連線計數，由主代理讀過），紀錄見 [reviews/fable-0.1.md](reviews/fable-0.1.md) |
 | ai-review | 連線隔離這一段（`b42c49f` 之後）：結果看合回工作分支的 PR |
 | ai-review | SSH 階段與分割畫面（`453b27e` 之後）：待審查，前兩輪的發現已修，第三輪未送 |
@@ -28,14 +30,13 @@
 
 ## 下一步
 
-1. 做完不公開安全待辦裡「第三輪前」的項目，再送第三輪 ai-review（從 `453b27e` 起整批）。
-2. VNC、總覽、外觀，見 [plan.md](plan.md)。
-3. 錯誤日誌（#35）：併到 `main` 前要在同一提交依序通過 `windows.yml` 和 `low-sign-in.yml`，並有審查收據。
-4. 出版前：原版登入一台真實 Windows 主機的證據；全版 ai-review 通過；移除 `--selftest` 與 `--for-tests`；完成不公開的安全待辦（使用者的專案檔案裡）；連線時間上限的有無容器對照。
+照 [release-1.0.md](release-1.0.md) 的順序做：收斂保護與測試的做法 → 補審已合併的部分 → 還沒做的功能 → 出版前的證據 → 全版審查與發佈。
+
+第一項在等 `claude/project-thread-e1sxl5` 的量測結果與使用者的決定。等的時候可以先做第 4 項，以及第 6 項以後不碰鍵盤與提示視窗保護的功能。
 
 ## 不可以做
 
-- 不發佈、不改儲存庫設定。#35 在全版審查通過前不併入 `main`。
+- 沒有使用者當次同意，不合併、不發佈、不改儲存庫設定。#35 在全版審查通過前不併入 `main`。
 - 不放寬 NLA、`AuthenticationLevel`、憑證核對、低完整性與鍵盤保護，也不提供關閉隔離的開關。
 - 不做本機轉送。1.0 連不到 `127.0.0.1` 這類位址，只顯示說明，清單資料保留。
 - 掛鉤、監看按鍵、代打、剪貼簿、擷取畫面的攻擊測試維持「未量測」，不改說法重試，也不寫成已擋住。
