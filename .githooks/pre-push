@@ -25,12 +25,21 @@ done
 common=$(git rev-parse --git-common-dir) && [ -n "$common" ] || { echo "public-check: run this inside a Git repository" >&2; exit 1; }
 check="$common/public-check-$commit.py"
 matches() {
-  "$python" -c 'import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' "$check" "$sha256" </dev/null 2>/dev/null
+  "$python" -c 'import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' "$1" "$sha256" </dev/null 2>/dev/null
 }
-if ! matches; then
-  curl -fsSL --retry 2 --max-time 60 -o "$check" \
+if ! matches "$check"; then
+  # Another push may be at this too: the shared file only ever gets a whole file that has been checked.
+  new="$check.$$"
+  trap 'rm -f "$new"' EXIT
+  trap 'exit 1' HUP INT TERM
+  curl -fsSL --retry 2 --max-time 60 -o "$new" \
     "https://raw.githubusercontent.com/cct08311github/fast-common/$commit/public-check/check.py" </dev/null ||
     { echo "public-check: cannot download the check, nothing was pushed" >&2; exit 1; }
-  matches || { rm -f "$check"; echo "public-check: the check is not the expected file, nothing was pushed" >&2; exit 1; }
+  matches "$new" || { echo "public-check: the check is not the expected file, nothing was pushed" >&2; exit 1; }
+  # Windows may refuse while the file is open elsewhere. That is fine if the right file is there by now.
+  mv -f "$new" "$check" || matches "$check" ||
+    { echo "public-check: cannot put the check in place, nothing was pushed" >&2; exit 1; }
+  rm -f "$new"
+  trap - EXIT HUP INT TERM
 fi
 exec "$python" "$check" "$@"
