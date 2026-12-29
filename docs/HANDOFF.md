@@ -15,7 +15,7 @@
 - #35 錯誤日誌（[說明](handover/README.md)）：本機鎖定還原、Release 建置通過。FastRemote 1,584 項通過，日誌 35 項通過、2 項限 Windows。已做 Code Review 並複驗。
 - 換版前的 `522c5f3`：[Windows 檢查 52530500253](https://github.com/cct08311github/fast-remote/actions/runs/52530500253) 的三項（`build`、`ime`、`ssh`）全部通過，含強制中斷後的日誌檢查。低權限登入還沒在整合日誌後的版本跑過。
 - 換版後：本機鎖定還原、Release 建置通過。FastRemote 1,584 項：1,582 項通過，另 2 項要求資料夾不可寫，以 root 執行會失敗，改用一般帳號單獨執行就通過。日誌 35 項通過、2 項限 Windows。
-- 推送檢查（`.githooks/pre-push`）固定的版本也換到定案版。用它查過全部歷史，沒有發現。在 Linux 與 [Windows](https://github.com/cct08311github/fast-remote/actions/runs/52566352232) 實際推送試過：正常內容放行、假金鑰擋下、下載到的檔案不符時停下。
+- 推送檢查（`.githooks/pre-push`）固定的版本也換到定案版。用它查過全部歷史，沒有發現。在 Linux 與 [Windows](https://github.com/cct08311github/fast-remote/actions/runs/52567282879) 實際推送試過：正常內容放行、假金鑰擋下、下載到的檔案不符時停下、兩個工作樹同時推送。
 - 0.1.2 已交付（`5b354be`）。1.0 尚未交付。[連線隔離](handover/isolation.md)、SSH 與分割畫面分別在 `25577a7`、`631da48`、`0c341ac` 通過四項檢查。
 
 | 審查 | 範圍 |
