@@ -1,21 +1,45 @@
 #!/bin/sh
 # Stops private things before they reach GitHub. What it checks and how to allow something:
-# https://github.com/cct08311github/fast-common/blob/78becbee051b572f8a034571b0f521caa43a6596/public-check/README.md
-# Git calls this with two arguments; GitHub Actions calls it with "github".
+# https://github.com/cct08311github/fast-common/blob/f60e38acaaefc259b5db16d2c0125065ba5cc706/public-check/README.md
+# Git calls this with the name and the address of the remote; GitHub Actions calls it with "github".
+# Nothing before the final exec may read standard input: it is Git's list of refs for check.py.
 set -eu
-commit=78becbee051b572f8a034571b0f521caa43a6596
-sha256=8cb79fcb83d8ed85238c3f99f83ba5ad11447edae22293c1864ca374c16175e9
+commit=f60e38acaaefc259b5db16d2c0125065ba5cc706
+sha256=69a533ef0311ff91da2c1ca5e2072fb1662547e936c643efc484d816172a66b8
 
-[ $# = 1 ] || set -- pre-push
-python=$(command -v python3 || command -v python) || { echo "public-check: needs Python 3" >&2; exit 1; }
-check="$(git rev-parse --git-common-dir)/public-check-$commit.py"
+case $# in
+  1) ;;
+  2) set -- pre-push "$2" ;;
+  *) echo "public-check: the hook takes the name and address of a remote, or one word" >&2; exit 1 ;;
+esac
+# "python" may still be Python 2, and "python3" may be a stand-in that only fails.
+python=
+for candidate in python3 python; do
+  if "$candidate" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then
+    python=$candidate
+    break
+  fi
+done
+[ -n "$python" ] || { echo "public-check: needs Python 3" >&2; exit 1; }
+# Asked for on its own, so that a failure is not lost inside a longer word.
+common=$(git rev-parse --git-common-dir) && [ -n "$common" ] || { echo "public-check: run this inside a Git repository" >&2; exit 1; }
+check="$common/public-check-$commit.py"
 matches() {
-  "$python" -c 'import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' "$check" "$sha256" 2>/dev/null
+  "$python" -c 'import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' "$1" "$sha256" </dev/null 2>/dev/null
 }
-if ! matches; then
-  curl -fsSL --retry 2 --max-time 60 -o "$check" \
-    "https://raw.githubusercontent.com/cct08311github/fast-common/$commit/public-check/check.py" ||
+if ! matches "$check"; then
+  # Another push may be at this too: the shared file only ever gets a whole file that has been checked.
+  new="$check.$$"
+  trap 'rm -f "$new"' EXIT
+  trap 'exit 1' HUP INT TERM
+  curl -fsSL --retry 2 --max-time 60 -o "$new" \
+    "https://raw.githubusercontent.com/cct08311github/fast-common/$commit/public-check/check.py" </dev/null ||
     { echo "public-check: cannot download the check, nothing was pushed" >&2; exit 1; }
-  matches || { rm -f "$check"; echo "public-check: the check is not the expected file, nothing was pushed" >&2; exit 1; }
+  matches "$new" || { echo "public-check: the check is not the expected file, nothing was pushed" >&2; exit 1; }
+  # Windows may refuse while the file is open elsewhere. That is fine if the right file is there by now.
+  mv -f "$new" "$check" || matches "$check" ||
+    { echo "public-check: cannot put the check in place, nothing was pushed" >&2; exit 1; }
+  rm -f "$new"
+  trap - EXIT HUP INT TERM
 fi
 exec "$python" "$check" "$@"
