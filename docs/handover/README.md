@@ -40,6 +40,10 @@
 - 離開「所有螢幕」後視窗沒有回到原位的錯誤已修（`68f78a9`）。未解決：在負載高的 Mac 上，離開單一螢幕全螢幕時出現過一次沒有還原，原因不明。
 - 外部審查（ai-review）：#32 到 `4bfcf89` 已審，`WindowsCheck/Program.cs` 除外（送審工具誤判為含憑證）；`d5212c9`、`c879d62` 未單獨送審。部分由 Gemini、部分由 Claude API 審，**不能代替出版前的全版審查**。
 - 之後：每條連線一個 AppContainer（做法見下面），再合併成一次 Windows 檢查（標籤 `check-release`）。
+- **錯誤日誌（#35，接續 PR #31）**：用 `fast-common/log/csharp`，版本與檢查進度見 [交接](../HANDOFF.md)。格式見 [日誌規格](../../fast-common/log/SPEC.md)。
+  - 只有主程式寫入 `%LOCALAPPDATA%\FastRemote\Logs`。連線程序的代碼由所屬頁籤記下。自我測試與經 UAC 提權執行時不寫。
+  - 用固定的列舉成員表示操作階段，例外交給 `ErrorLog.Error`。不寫連線資料、錯誤訊息或畫面內容，密碼錯誤與使用者取消不記。
+  - Windows 檢查用 `tools/check-log.ps1` 核對正式建置的程式在強制結束與正常關閉後的紀錄。
 - **#24 主程式先核對並記住憑證：已接上工作分支，741 項單元測試通過，安全審查的 5 項已修，還沒有在 Windows 上執行。** 下次 Windows 檢查要看 `CertificateLiveTest`：第一次詢問、第二次不問、憑證改變時不啟動程序也不送出任何內容、不下載憑證裡寫的網址。`RdpCertificate` 的「回答期間記錄已改變」與「核對過的位址和實際連線不同」沒有單元測試。以前由 Windows 遠端桌面記住的值，在這裡接受憑證後會被蓋掉，不會恢復（寫入 1.0 說明）。
 - 審查紀錄：[Gemini](../reviews/gemini-0.1.1.md)、[Fable](../reviews/fable-0.1.md)。
 

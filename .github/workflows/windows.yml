@@ -39,6 +39,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          submodules: true
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           global-json-file: global.json
@@ -49,6 +50,9 @@ jobs:
         run: dotnet build tests/FastRemote.WindowsCheck -c Release -o artifacts/check
       - name: Test the parts without a window
         run: dotnet test --project tests/FastRemote.Tests
+      - run: dotnet restore fast-common/log/csharp.tests --locked-mode -p:RuntimeIdentifier=
+      - name: Test the pinned error log on Windows
+        run: dotnet test --project fast-common/log/csharp.tests -c Release --no-restore
       # This very file is checked below and packed after that.
       - name: Which program is checked
         shell: pwsh
@@ -60,6 +64,11 @@ jobs:
       - name: Connect, and see what happens when things go wrong
         shell: pwsh
         run: artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote/FastRemote.exe artifacts/results
+      # Also when the check before it failed: it needs nothing of it.
+      - name: End the program by force, and see what its log says
+        if: ${{ !cancelled() && steps.loopback.outcome == 'success' }}
+        shell: pwsh
+        run: ./tools/check-log.ps1 artifacts/FastRemote/FastRemote.exe
       - name: Pack the trial
         shell: pwsh
         run: ./tools/pack.ps1
@@ -118,6 +127,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          submodules: true
       # For the runtime that the check needs.
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
@@ -165,6 +175,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          submodules: true
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           global-json-file: global.json

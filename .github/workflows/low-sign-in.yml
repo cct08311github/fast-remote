@@ -40,6 +40,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          submodules: true
       - name: Take the program that the Windows build uploaded
         shell: pwsh
         timeout-minutes: 5

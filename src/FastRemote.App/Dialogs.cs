@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Fast.Log;
 using FastRemote.Core;
 
 namespace FastRemote.App;
@@ -31,7 +32,12 @@ internal abstract class SmallWindow : Window
     protected bool Try(Action change)
     {
         try { change(); return true; }
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { Say("無法儲存：" + problem.Message); return false; }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            ErrorLog.Error(Stage.SaveHosts, problem);
+            Say("無法儲存：" + problem.Message);
+            return false;
+        }
     }
 
     protected const string SharingStays = "換群組不會自動打開分享；要分享請到「連線設定」開啟。";

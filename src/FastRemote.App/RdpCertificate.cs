@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using Avalonia.Controls;
+using Fast.Log;
 using FastRemote.Core;
 
 namespace FastRemote.App;
@@ -50,6 +51,8 @@ internal sealed partial class RdpTab
 
         if (found.End != ProbeEnd.Shown)
         {
+            // Its name says what was wrong, such as "TlsFailed".
+            ErrorLog.Error(found.End, 0);
             var why = found.End switch
             {
                 ProbeEnd.Unreachable => $"無法連到 {address} 的連接埠 {port}。請確認主機已開機、網路暢通，位址和連接埠沒有打錯。",

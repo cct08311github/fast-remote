@@ -8,6 +8,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.VisualTree;
 using Avalonia.Layout;
 using Avalonia.Threading;
+using Fast.Log;
 using FastRemote.Core;
 using FastRemote.Ssh;
 using FastRemote.Terminal;
@@ -248,6 +249,7 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
     private void ReadAll(Link link)
     {
         var buffer = new byte[32 * 1024];
+        Exception? why = null;
         try
         {
             while (link.Terminal.Read(buffer) is > 0 and var count)
@@ -255,10 +257,12 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
                 Show(buffer.AsSpan(0, count));
             }
         }
-        catch (Exception problem) when (problem is not OutOfMemoryException) { /* However it ended, it is over. */ }
+        catch (Exception problem) when (problem is not OutOfMemoryException) { why = problem; }
         Dispatcher.UIThread.Post(() =>
         {
             if (!ReferenceEquals(link, _link)) return;
+            // Else the person has closed it.
+            if (why is not null) ErrorLog.Error(Stage.SshTerminal, why);
             End();
             // What the terminal showed last stays readable until the person signs in again.
             using (_view.Enter()) _parser.Take("\r\n\e[0;7m 連線已結束，按 Enter 重新連線 \e[0m"u8);

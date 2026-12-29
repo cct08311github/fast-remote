@@ -3,6 +3,10 @@ namespace FastRemote.Core;
 /// <summary>Says in words why a connection ended. The numbers are from Microsoft's page about ExtendedDisconnectReasonCode and OnDisconnected.</summary>
 public static class RdpReasons
 {
+    /// <summary>An explicit disconnect or logoff can also arrive with a general network code.</summary>
+    public static bool ShouldLog(int code, int extended, bool wrongPassword) =>
+        !wrongPassword && extended is not (1 or 2 or 11 or 12) && (extended != 0 || code is not (1 or 2 or 3));
+
     /// <param name="isThisComputer">The address is this computer, and the connection part runs with few rights.</param>
     public static (string Title, string Text, bool WrongPassword) Explain(int code, int extended, bool wasIn, bool saved, bool isThisComputer = false) => (code, extended) switch
     {

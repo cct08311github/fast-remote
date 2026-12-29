@@ -7,6 +7,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Fast.Log;
 using FastRemote.Core;
 
 namespace FastRemote.App;
@@ -196,7 +197,7 @@ internal sealed partial class MainWindow : Window
     private void Remember(Guid host)
     {
         try { Book.Change(i => i.Visited(host, DateTimeOffset.UtcNow)); }
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { ErrorLog.Error(Stage.SaveHosts, problem); }
     }
 
     /// <summary>
@@ -633,7 +634,7 @@ internal sealed partial class MainWindow : Window
     {
         SignIns.Refused(account);
         try { Book.Change(i => i with { Accounts = [.. i.Accounts.Select(a => a.Id == account ? a with { Refused = true } : a)] }); }
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { /* It is remembered until the program ends. */ }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { ErrorLog.Error(Stage.SaveHosts, problem); /* It is remembered until the program ends. */ }
     }
 
     public async Task<bool> EditAccount(Account account, string reason)
@@ -666,7 +667,12 @@ internal sealed partial class MainWindow : Window
     public async Task<bool> Change(Action change)
     {
         try { change(); return true; }
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { await Ask.Tell(this, "無法儲存主機清單", problem.Message); return false; }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            ErrorLog.Error(Stage.SaveHosts, problem);
+            await Ask.Tell(this, "無法儲存主機清單", problem.Message);
+            return false;
+        }
     }
 
     public Task AddMany(Guid? inGroup = null, ManyWindow.From from = ManyWindow.From.Paste) => new ManyWindow(this, inGroup, from).ShowDialog(this);
@@ -685,6 +691,10 @@ internal sealed partial class MainWindow : Window
             await stream.WriteAsync(Export.Csv(Book.Now));
         }
         // The message of the system can have the path in it, so it is not shown.
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { await Ask.Tell(this, "沒有匯出", "無法寫入這個檔案。"); }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)
+        {
+            ErrorLog.Error(Stage.ExportHosts, problem);
+            await Ask.Tell(this, "沒有匯出", "無法寫入這個檔案。");
+        }
     }
 }

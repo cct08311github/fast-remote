@@ -14,7 +14,8 @@ Windows 用的遠端桌面管理工具，支援 RDP、SSH，之後加上 VNC。.
 
 ## 建置與測試
 
-- 測試：`dotnet test --project tests/FastRemote.Tests`（需要 .NET SDK 10.0.1xx）。
+- 測試：`dotnet test --project tests/FastRemote.Tests`（與 `fast-common` 同用 .NET SDK 10.0.116）。
+- 複製後先執行 `git submodule update --init`（共用的錯誤日誌在 `fast-common`）。
 - 還原套件：`dotnet restore FastRemote.slnx --locked-mode`。
 - RDP、輸入法、隔離與測速只能在 Windows 檢查；SSH 在 Linux 用 `tools/ssh-check.sh`。沒有 Windows 時靠 PR 的 GitHub Actions（`windows.yml`、`low-sign-in.yml`）。
 

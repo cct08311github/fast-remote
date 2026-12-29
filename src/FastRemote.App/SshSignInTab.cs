@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Fast.Log;
 using FastRemote.Core;
 using FastRemote.Ssh;
 
@@ -66,6 +67,7 @@ internal abstract class SshSignInTab<T>(MainWindow window, Host host) : Tab(wind
         catch (Exception problem) when (problem is not OutOfMemoryException)
         {
             if (stop.IsCancellationRequested) return;
+            ErrorLog.Error(Stage.StartSsh, problem);
             ShowCard("無法連線", problem.Message, Again());
             Set(TabState.Ended, "無法連線");
         }
@@ -196,6 +198,8 @@ internal abstract class SshSignInTab<T>(MainWindow window, Host host) : Tab(wind
 
     private void ShowFailure(SshFailure failure)
     {
+        if (failure.Problem is not (SshProblem.WrongSignIn or SshProblem.ServerNotAccepted or SshProblem.KeyFileLocked))
+            ErrorLog.Error(Stage.StartSsh, failure);
         var (title, text) = failure.Problem switch
         {
             SshProblem.WrongSignIn when !failure.PasswordSent => ("登入被拒絕", Host.KeyFile is null || Another ? "主機不接受這種登入方式，沒有送出密碼。" : "主機不接受這把金鑰，沒有送出密碼。"),

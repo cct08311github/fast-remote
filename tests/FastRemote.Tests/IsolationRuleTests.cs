@@ -66,6 +66,25 @@ public sealed class IsolationRuleTests
     public void This_computer_is_known_by_its_addresses_and_names(string address, bool isIt) =>
         Assert.Equal(isIt, ThisComputer.Is(address, ["MADE-PC", ""], "corp.test", [IPAddress.Parse("192.0.2.5"), IPAddress.Parse("fe80::5%3")]));
 
+    [Theory]
+    [InlineData(1, 0, false)]
+    [InlineData(2, 0, false)]
+    [InlineData(3, 0, false)]
+    [InlineData(2308, 1, false)]
+    [InlineData(2308, 2, false)]
+    [InlineData(2308, 11, false)]
+    [InlineData(2308, 12, false)]
+    [InlineData(2055, 0, false)]
+    [InlineData(2055, 7, false)]
+    [InlineData(2308, 7, true)]
+    [InlineData(2308, 0, true)]
+    [InlineData(3, 6, true)]
+    public void Only_unexpected_disconnects_go_in_the_error_log(int code, int extended, bool expected)
+    {
+        var reason = RdpReasons.Explain(code, extended, wasIn: true, saved: true);
+        Assert.Equal(expected, RdpReasons.ShouldLog(code, extended, reason.WrongPassword));
+    }
+
     [Fact]
     public void The_failure_on_this_computer_is_explained_and_no_other_is()
     {

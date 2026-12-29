@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
+using Fast.Log;
 using FastRemote.Core;
 using FastRemote.Rdp;
 
@@ -46,12 +47,21 @@ internal static partial class Program
         var forSilence = kind == SelfTestKind.Silence;
         using var first = selfTest is null ? FirstInstance.Become() : null;
         if (selfTest is null && first is null) return 0;
+        // Only this process writes the log. How a connection process ended is noted by the tab that it belongs to.
+        if (selfTest is null) StartLog();
         Containers = new Containers(selfTest ?? HostBook.Folder, isSelfTest: selfTest is not null);
         LoopbackContainers = SelfTestArguments.AsksForLoopbackContainers(arguments);
         return AppBuilder.Configure(() => new FastRemoteApp(selfTest, forInput, forSilence, first))
             .UsePlatformDetect()
             .With(WindowsDrawing())
             .StartWithClassicDesktopLifetime([], ShutdownMode.OnMainWindowClose);
+    }
+
+    private static void StartLog()
+    {
+        // First the label, which the folder of the log then has from the start.
+        if (OperatingSystem.IsWindows() && !HostBook.Protect()) return;
+        if (ErrorLog.Start(HostBook.Folder, typeof(Program).Assembly.GetName().Version)) ErrorLog.CatchCrashes();
     }
 
     /// <summary>
@@ -144,10 +154,13 @@ internal sealed class FastRemoteApp(string? selfTest, bool forInput, bool forSil
             {
                 if (selfTest is not null || e.Exception is OutOfMemoryException) return;
                 e.Handled = true;
+                ErrorLog.Error(Stage.Window, e.Exception);
                 if (_telling) return;
                 _telling = true;
                 _ = Tell(window, "發生沒有預期的錯誤", $"剛才的動作沒有完成，其他連線不受影響。錯誤類型：{e.Exception.GetType().Name}");
             };
+            // Also when Windows is shut down, which does not go back to Main.
+            desktop.Exit += (_, _) => ErrorLog.End();
             desktop.MainWindow = Window = window;
             if (OperatingSystem.IsWindows()) CleanUpOnceShown(window);
             if (forSilence && OperatingSystem.IsWindows()) SilentHostTest.Run(window, desktop);
