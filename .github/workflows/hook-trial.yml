@@ -1,0 +1,22 @@
+name: Hook trial
+
+on:
+  push:
+    branches: [claude/project-thread-lycjwt]
+
+permissions:
+  contents: read
+
+jobs:
+  hook-trial:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      # hook-trial.sh is not listed in .gitattributes: keep the checkout from giving it CRLF.
+      - run: git config --global core.autocrlf false
+        shell: bash
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: .github/hook-trial.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/trial"
