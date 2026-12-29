@@ -43,6 +43,8 @@ internal static partial class Scenes
 
     private static string ImeText() =>
         $"Input method used: {_method?.Name ?? $"NONE ({_noMethod})"}. The rows of typing list what appeared from the first key on.\n\n"
+        + "A row of typing without a local window does not distinguish \"the connection does not use the local input method\" from \"it was off\": "
+        + "that the method gives candidates is shown by the control, and of the session's thread only the layout is checked.\n\n"
         + "Candidates of an input method inside the remote computer are part of the picture and make no local window. This is reasoning, not measured.\n\n";
 
     private static void ImeControl(Row row)
@@ -113,7 +115,7 @@ internal static partial class Scenes
         var chinese = Layout("00000404", isDefault: before);
         // New threads start with this one.
         if (!before) Layout("00000409", isDefault: true);
-        var activated = before ? Activate(method) : "";
+        var activated = before ? Activate(method, chinese) : "";
         var session = Start(row, "typing");
         SignIn(session, Settings());
         Hold(session, 5);
@@ -132,13 +134,13 @@ internal static partial class Scenes
         if (!before)
         {
             Switch(focus, chinese);
-            activated = Activate(method);
+            activated = Activate(method, chinese);
         }
         Thread.Sleep(2000);
         var layout = LayoutOf(focus);
-        row.Note = $"{method.Name}; in front {MainWindow.Front()}; keyboard with [{MainWindow.ClassOf(focus)}]; layout of its thread 0x{layout:X}; {activated}";
+        // What is said about the profile is of the activating thread, not of the session's: told, not required.
+        row.Note = $"{method.Name}; in front {MainWindow.Front()}; keyboard with [{MainWindow.ClassOf(focus)}]; layout of its thread 0x{layout:X}; asked on the activating thread: {activated}";
         Require((layout & 0xFFFF) == 0x0404, $"the session's thread has the layout 0x{layout:X}, not one of Traditional Chinese");
-        Require(activated.Contains($"profile {{{method.Profile}}}", StringComparison.OrdinalIgnoreCase), $"the input method was not active: {activated}");
         Require(MainWindow.Focus().Process == session.Process.Id, "the connection process lost the keyboard before the first key");
         row.Mark = _recorder.Mark();
         foreach (var key in method.Keys) MainWindow.Press(key);
@@ -185,11 +187,18 @@ internal static partial class Scenes
         return GetKeyboardLayout(GetWindowThreadProcessId(window, &process));
     }
 
-    /// <summary>Makes it the active one for the session, from a thread of its own.</summary>
-    private static string Activate(Method method)
+    /// <summary>
+    /// Makes it the active one for the session, from a thread of its own. That thread takes the Chinese layout first,
+    /// because Windows answers with the profile of the calling thread's language.
+    /// </summary>
+    private static string Activate(Method method, nint chinese)
     {
         var said = "";
-        var thread = new Thread(() => said = Profile(method.Service, method.Profile));
+        var thread = new Thread(() =>
+        {
+            var switched = ActivateKeyboardLayout(chinese, 0) != 0;
+            said = $"{(switched ? "" : "the thread of the activation did not take the Chinese layout, ")}{Profile(method.Service, method.Profile)}";
+        });
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         return thread.Join(15_000) ? said : "the activation did not end";
@@ -281,6 +290,7 @@ internal static partial class Scenes
 
     [LibraryImport("ole32")] private static unsafe partial int CoCreateInstance(Guid* classId, nint outer, uint context, Guid* interfaceId, void** result);
     [LibraryImport("user32")] private static partial nint GetKeyboardLayout(uint thread);
+    [LibraryImport("user32")] private static partial nint ActivateKeyboardLayout(nint layout, uint flags);
     [LibraryImport("user32")] private static partial nint GetForegroundWindow();
     [LibraryImport("user32")] private static unsafe partial uint GetWindowThreadProcessId(nint window, uint* process);
     [LibraryImport("imm32")] private static partial nint ImmGetContext(nint window);

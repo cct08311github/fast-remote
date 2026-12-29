@@ -23,6 +23,8 @@ env:
 
 jobs:
   windows-host:
+    # A push for the input method alone does not run this again.
+    if: ${{ !contains(github.event.head_commit.message, '[ime only]') }}
     runs-on: windows-latest
     timeout-minutes: 75
     steps:
@@ -58,6 +60,7 @@ jobs:
           retention-days: 14
 
   low:
+    if: ${{ !contains(github.event.head_commit.message, '[ime only]') }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -164,7 +167,7 @@ jobs:
 
   # Which windows appear while a person with a local input method types into a connection, see ImeScene.cs.
   ime:
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -197,7 +200,9 @@ jobs:
             Stop-Job $job
           }
           "Time taken: $([int]$clock.Elapsed.TotalSeconds) s"
-          "After: $((Get-WindowsCapability -Online -Name $feature).State)"
+          $after = (Get-WindowsCapability -Online -Name $feature).State
+          "After: $after"
+          if ("$after" -ne 'Installed') { exit 1 }
       - name: Let the computer connect to itself
         shell: pwsh
         run: ./tools/prepare-loopback.ps1
@@ -220,8 +225,8 @@ jobs:
           artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote/FastRemote.exe artifacts/popups-ime/check --ime
           "the check ended with $LASTEXITCODE"
           exit 0
+      # Only when every step of preparing succeeded. The check above does not count, it may fail.
       - name: Run the scenes of the input method
-        if: ${{ !cancelled() }}
         shell: pwsh
         run: artifacts/popups-bin/PopupTry.exe artifacts/FastRemote/FastRemote.exe artifacts/popups-ime --ime
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
