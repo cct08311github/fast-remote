@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Experiment: which windows the connection process opens by itself. It only records; it protects nothing.
+       It is not part of the program and not in the solution. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <ApplicationManifest>../../src/FastRemote.App/app.manifest</ApplicationManifest>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/FastRemote.Rdp/FastRemote.Rdp.csproj" />
+    <ProjectReference Include="../../src/FastRemote.Core/FastRemote.Core.csproj" />
+    <!-- The connection process is driven and its windows are read as the checks do it. -->
+    <Compile Include="../../tests/FastRemote.WindowsCheck/Session.cs" />
+    <Compile Include="../../tests/FastRemote.WindowsCheck/MainWindow.cs" />
+    <Compile Include="../../tests/FastRemote.WindowsCheck/Screen.cs" />
+    <Compile Include="../../tests/FastRemote.WindowsCheck/DialogWatch.cs" />
+    <Compile Include="../../tests/FastRemote.WindowsCheck/FakeServer.cs" />
+    <Compile Include="../../tests/FastRemote.WindowsCheck/AssemblyInfo.cs" />
+  </ItemGroup>
+</Project>

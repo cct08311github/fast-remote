@@ -1,0 +1,208 @@
+name: popups
+
+# An experiment, not a release check: which windows the connection process of the program opens by itself, on throwaway
+# computers of GitHub. It only records, see experiments/popups. It runs when its own files are pushed to its branch.
+on:
+  push:
+    branches: [claude/project-thread-e1sxl5]
+    paths:
+      - ".github/workflows/popups.yml"
+      - "experiments/popups/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: popups-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  AVALONIA_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  windows-host:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore FastRemote.slnx --locked-mode
+      - name: Build the program
+        run: dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote
+      - name: Build the recorder
+        run: dotnet build experiments/popups -c Release -o artifacts/popups-bin
+      - name: Let the computer connect to itself
+        shell: pwsh
+        run: ./tools/prepare-loopback.ps1
+      - name: Take the certificate out of Root, and add the script that prints
+        shell: pwsh
+        run: ./experiments/popups/prepare.ps1
+      # The scenes with a wrong password must not lock the account for the ones after them.
+      - name: No lockout of accounts
+        shell: pwsh
+        run: net accounts /lockoutthreshold:0
+      - name: Run the scenes
+        shell: pwsh
+        run: artifacts/popups-bin/PopupTry.exe artifacts/FastRemote/FastRemote.exe artifacts/popups-results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: popups-windows-host
+          path: artifacts/popups-results
+          retention-days: 14
+
+  low:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore FastRemote.slnx --locked-mode
+      - name: Build the program
+        run: dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote
+      - name: Build the program that differs in one value
+        shell: pwsh
+        run: |
+          dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote-changed --artifacts-path artifacts/build-changed `
+            "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/FastRemote.WindowsCheck/LowSignIn.targets" -p:LowSignInChanged=true
+      - name: Build the check
+        run: dotnet build tests/FastRemote.WindowsCheck -c Release -o artifacts/check
+      - name: Build the recorder
+        run: dotnet build experiments/popups -c Release -o artifacts/popups-bin
+      - name: Set up the server
+        id: server
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./tools/prepare-nla-server.ps1
+      # The results of the check are not judged here; only what the windows were.
+      - name: The unchanged product, recorded
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          artifacts/popups-bin/PopupTry.exe --record artifacts/popups/unchanged FastRemote '--' artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote/FastRemote.exe artifacts/results/unchanged --low-sign-in
+          # 3 is the known limit of this server with the unchanged product.
+          "the check ended with $LASTEXITCODE"
+          Get-Content artifacts/popups/unchanged/windows.md
+          exit 0
+      - name: The changed product three times, recorded
+        if: ${{ !cancelled() && steps.server.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          foreach ($i in 1..3) {
+            artifacts/popups-bin/PopupTry.exe --record artifacts/popups/changed-$i FastRemote '--' artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote-changed/FastRemote.exe artifacts/results/changed-$i --low-sign-in --changed
+            "the check ended with $LASTEXITCODE"
+            Get-Content artifacts/popups/changed-$i/windows.md -ErrorAction Continue
+          }
+          exit 0
+      # The step of low-sign-in.yml for an ordinary user, with the changed build and recorded.
+      - name: An ordinary user starts the product, recorded
+        if: ${{ !cancelled() && steps.server.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = (Resolve-Path artifacts/FastRemote-changed).Path
+          $results = (New-Item artifacts/results/standard-user/app -ItemType Directory -Force).Parent.FullName
+          $name = 'frstandard'
+          $bytes = [byte[]]::new(16)
+          [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+          $password = 'Aa1!' + [Convert]::ToHexString($bytes)
+          "::add-mask::$password"
+          Start-Service seclogon
+          New-LocalUser -Name $name -Password (ConvertTo-SecureString $password -AsPlainText -Force) -AccountNeverExpires | Out-Null
+          try {
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $name
+            # Reading the program, and writing its own folder of results, and nothing else that is given here.
+            icacls $folder /grant "${name}:(OI)(CI)RX" /Q
+            if ($LASTEXITCODE) { throw "icacls on the program: $LASTEXITCODE" }
+            icacls "$results\app" /grant "${name}:(OI)(CI)M" /Q
+            if ($LASTEXITCODE) { throw "icacls on the results: $LASTEXITCODE" }
+            $env:FASTREMOTE_STD_USER = $name
+            $env:FASTREMOTE_STD_PASSWORD = $password
+            $arguments = @("$folder\FastRemote.exe", $results, '--standard-user', '--changed')
+            artifacts/popups-bin/PopupTry.exe --record artifacts/popups/standard-user FastRemote '--' artifacts/check/FastRemote.WindowsCheck.exe @arguments
+            "the check ended with $LASTEXITCODE"
+          }
+          finally {
+            Get-Process -IncludeUserName | Where-Object { $_.UserName -like "*\$name" } | Stop-Process -Force -ErrorAction Ignore
+            Remove-LocalUser -Name $name
+          }
+          Get-Content artifacts/popups/standard-user/windows.md
+          exit 0
+      - name: Remove the ordinary user
+        if: always()
+        shell: pwsh
+        run: |
+          # Again, for a step that was ended by its time limit.
+          Get-LocalUser -Name frstandard -ErrorAction Ignore | Remove-LocalUser
+          exit 0
+      - name: Every run has its windows
+        if: always()
+        shell: pwsh
+        run: |
+          $missing = 'unchanged', 'changed-1', 'changed-2', 'changed-3', 'standard-user' | Where-Object { -not (Test-Path "artifacts/popups/$_/windows.md") }
+          if ($missing) { "no windows.md for: $($missing -join ', ')"; exit 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: popups-low
+          path: |
+            artifacts/popups
+            artifacts/results
+          retention-days: 14
+
+  # Whether the feature of the input method can be added at all on these computers. No typing yet.
+  ime-feature:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Add the feature of Traditional Chinese
+        shell: powershell
+        run: |
+          $feature = 'Language.Basic~~~zh-TW~0.0.1.0'
+          "Windows: $([Environment]::OSVersion.Version), $((Get-CimInstance Win32_OperatingSystem).Caption)"
+          "Before: $((Get-WindowsCapability -Online -Name $feature).State)"
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          $job = Start-Job -ScriptBlock { param($name) Add-WindowsCapability -Online -Name $name -ErrorAction Stop } -ArgumentList $feature
+          if (Wait-Job $job -Timeout 1800) {
+            "Job: $($job.State)"
+            try { Receive-Job $job -ErrorAction Stop | Format-List * | Out-String } catch { "The command failed: $_" }
+          }
+          else {
+            'Not done after 30 min; the job is stopped.'
+            Stop-Job $job
+          }
+          "Time taken: $([int]$clock.Elapsed.TotalSeconds) s"
+          "After: $((Get-WindowsCapability -Online -Name $feature).State)"
+      - name: Choose the Bopomofo input method
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: ./tools/prepare-ime.ps1
+      - name: The files of the input method
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: |
+          foreach ($folder in "$env:windir\InputMethod\CHT", 'C:\Windows\System32\InputMethod\CHT') {
+            "== $folder"
+            if (Test-Path $folder) { Get-ChildItem $folder -Recurse -File | ForEach-Object { "$($_.FullName) $($_.Length)" } }
+            else { 'not there' }
+          }
+          exit 0
