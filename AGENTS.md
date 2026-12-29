@@ -6,9 +6,9 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 Windows 用的遠端桌面管理工具，支援 RDP、SSH，之後加上 VNC。.NET 10、Avalonia、Native AOT；每台 RDP 用一個獨立程序，SSH 終端機自製。規格是 [docs/plan.md](docs/plan.md)。
 
-**主責：** Claude
+**主責：** Codex
 
-**工作分支：** claude/project-thread-42tvvt（草稿 PR 1，目標 main）。目前這一棒的分支寫在 HANDOFF.md 的接力棒
+**工作分支：** `codex/35-log-candidate`（從 `main` 開出，接續 PR #31 的錯誤日誌工作，見 #35）
 
 **現況與下一步：** [docs/HANDOFF.md](docs/HANDOFF.md)
 
