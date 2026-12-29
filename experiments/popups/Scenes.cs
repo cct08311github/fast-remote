@@ -25,6 +25,8 @@ internal sealed class Row
     public string Ended = "", Dialogs = "";
     public string? NotMeasured = "not reached";
     public long Mark;
+    /// <summary>What else was seen of the run, such as what was in front.</summary>
+    public string Note = "";
     /// <summary>The connection processes of the run, and all windows that the recorder has of it.</summary>
     public readonly List<int> Processes = [];
     public Window[] Windows = [];
@@ -55,10 +57,12 @@ internal static partial class Scenes
     private static bool _controlPassed;
     private static string _controlSays = "not run";
 
-    public static int Run(string program, string results, string[]? only)
+    public static int Run(string program, string results, string[]? only, bool ime)
     {
-        (_program, _results) = (program, results);
-        Plan(only);
+        (_program, _results, _isIme) = (program, results, ime);
+        // With --ime only the controls of the recorder and the scenes of ImeScene.cs.
+        Plan(ime ? ["control"] : only);
+        if (ime) PlanIme();
         Save();
         // Also when something hangs where no wait has a limit: what is there is written and told.
         using var tooLong = new Timer(_ =>
@@ -82,7 +86,7 @@ internal static partial class Scenes
             catch (Exception problem) when (problem is not OutOfMemoryException) { Console.WriteLine($"The scenes stopped: {problem}"); }
         }
         catch (Exception problem) when (problem is not OutOfMemoryException) { Console.WriteLine($"The recorder failed: {problem}"); }
-        return Publish() && _controlPassed ? 0 : 1;
+        return Publish() && _controlPassed && (!_isIme || _method is not null) ? 0 : 1;
     }
 
     // ---- what is run ----
@@ -179,6 +183,9 @@ internal static partial class Scenes
         Thread.Sleep(700);
         _recorder.Settle();
         row.Windows = _recorder.Since(row.Mark);
+        if (row.Note.Length > 0) Console.WriteLine($"  NOTE {row.Note}");
+        if (_isIme)
+            foreach (var window in row.Windows.Where(w => w.Plain)) Console.WriteLine($"  WINDOW {Seen(row, window)}");
         Console.WriteLine($"  RESULT {(row.NotMeasured is { } why ? $"NOT MEASURED: {why}" : "measured")}; end: {row.Ended}; dialog reports: {(row.Dialogs.Length == 0 ? "none" : row.Dialogs)}; "
             + $"visible windows of the connection process: {(row.Visible.Length == 0 ? "none" : string.Join(", ", row.Visible.Select(w => $"[{w.Class}] \"{w.Title}\" {w.VisibleFor} ms")))}; "
             + $"never visible: {row.NeverVisible}; shown but gone before read: {row.Unsure.Length}; other processes: {(row.Others.Length == 0 ? "none" : string.Join(", ", row.Others.Select(w => $"{w.Name} [{w.Class}] \"{w.Title}\"")))}");
@@ -599,6 +606,7 @@ internal static partial class Scenes
             + "Limit: the connection process runs at medium integrity and in no container, unlike the product's, because this computer cannot be signed in to from one. "
             + "Its own ConnectionWindow is left out. A run that did not reach its expected end is NOT MEASURED and says nothing about windows that did not come.\n\n"
             + $"Control: {(_controlPassed ? "passed" : "NOT PASSED")} ({_controlSays})\n\n"
+            + (_isIme ? ImeText() : "")
             + "| scene | measured | dialog shown | with a visible window of the connection process | [class] title: first text | visible ms, shortest to longest | shown but gone before read | visible windows of other processes | not measured, but had a visible window |\n"
             + "|---|---|---|---|---|---|---|---|---|\n");
         foreach (var scene in Rows.GroupBy(r => r.Name))
@@ -614,8 +622,17 @@ internal static partial class Scenes
         }
         var missing = Rows.Where(r => r.NotMeasured is not null).GroupBy(r => (r.Name, r.NotMeasured)).ToArray();
         if (missing.Length > 0) text.Append("\n### Not measured\n\n" + string.Concat(missing.Select(g => $"- {g.Key.Name}, repetition {string.Join(", ", g.Select(r => r.Repetition))}: {Report.Cell(g.Key.NotMeasured!)}\n")));
+        var notes = Rows.Where(r => r.Note.Length > 0).ToArray();
+        if (notes.Length > 0) text.Append("\n### Notes\n\n" + string.Concat(notes.Select(r => $"- {r.Name}, repetition {r.Repetition}: {Report.Cell(r.Note)}\n")));
+        if (_isIme)
+            text.Append("\n### Plainly visible windows that appeared while typing\n\n" + string.Concat(Rows.SelectMany(r => r.Windows.Where(w => w.Plain)
+                .Select(w => $"- {r.Name}, repetition {r.Repetition}: {Report.Cell(Seen(r, w))}\n"))));
         return text.ToString();
     }
+
+    private static string Seen(Row row, Window w) =>
+        $"{(row.Processes.Contains(w.Process) ? row.Scene == "ime-control" ? "the edit box's process" : "connection process" : "other process")} {w.Name} ({w.Process}), [{w.Class}] \"{w.Title}\", "
+        + $"owner {(w.OwnerClass.Length == 0 ? "none" : $"[{w.OwnerClass}] of {w.OwnerProcess}")}, {(w.Appeared is { } at ? $"after {at - row.Mark} ms" : "was there")}, visible {w.VisibleFor} ms";
 
     /// <summary>After every run, so that a run that is cut off has what it came to.</summary>
     private static void Save()
@@ -625,9 +642,9 @@ internal static partial class Scenes
             File.WriteAllText(Path.Combine(_results, "summary.md"), Table());
             File.WriteAllLines(Path.Combine(_results, "runs.tsv"),
             [
-                "scene\trepetition\tmeasured\twhy not\tended\tdialog reports\tvisible windows of the connection process\tnever visible\tshown but gone before read\tvisible windows of other processes",
+                "scene\trepetition\tmeasured\twhy not\tended\tdialog reports\tvisible windows of the connection process\tnever visible\tshown but gone before read\tvisible windows of other processes\tnote",
                 .. Rows.Select(r => string.Join('\t', Report.Cell(r.Name), r.Repetition, r.NotMeasured is null, Report.Cell(r.NotMeasured ?? ""), Report.Cell(r.Ended), r.Dialogs,
-                    r.Visible.Length, r.NeverVisible, r.Unsure.Length, r.Others.Length)),
+                    r.Visible.Length, r.NeverVisible, r.Unsure.Length, r.Others.Length, Report.Cell(r.Note))),
             ]);
             File.WriteAllLines(Path.Combine(_results, "windows.tsv"),
             [

@@ -162,18 +162,24 @@ jobs:
             artifacts/results
           retention-days: 14
 
-  # Whether the feature of the input method can be added at all on these computers. No typing yet.
-  ime-feature:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, windows-2025, windows-11-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+  # Which windows appear while a person with a local input method types into a connection, see ImeScene.cs.
+  ime:
+    runs-on: windows-2022
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore FastRemote.slnx --locked-mode
+      - name: Build the program
+        run: dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote
+      - name: Build the check
+        run: dotnet build tests/FastRemote.WindowsCheck -c Release -o artifacts/check
+      - name: Build the recorder
+        run: dotnet build experiments/popups -c Release -o artifacts/popups-bin
       - name: Add the feature of Traditional Chinese
         shell: powershell
         run: |
@@ -192,17 +198,35 @@ jobs:
           }
           "Time taken: $([int]$clock.Elapsed.TotalSeconds) s"
           "After: $((Get-WindowsCapability -Online -Name $feature).State)"
+      - name: Let the computer connect to itself
+        shell: pwsh
+        run: ./tools/prepare-loopback.ps1
+      - name: Take the certificate out of Root, and add the script that prints
+        shell: pwsh
+        run: ./experiments/popups/prepare.ps1
+      # Windows PowerShell, because the commands for languages belong to it.
       - name: Choose the Bopomofo input method
-        if: ${{ !cancelled() }}
         shell: powershell
         run: ./tools/prepare-ime.ps1
-      - name: The files of the input method
-        if: ${{ !cancelled() }}
-        shell: powershell
+      - name: No lockout of accounts
+        shell: pwsh
+        run: net accounts /lockoutthreshold:0
+      # Says whether Bopomofo works in a plain edit box now. Its result is only printed.
+      - name: The check of typing Chinese
+        shell: pwsh
+        timeout-minutes: 8
+        continue-on-error: true
         run: |
-          foreach ($folder in "$env:windir\InputMethod\CHT", 'C:\Windows\System32\InputMethod\CHT') {
-            "== $folder"
-            if (Test-Path $folder) { Get-ChildItem $folder -Recurse -File | ForEach-Object { "$($_.FullName) $($_.Length)" } }
-            else { 'not there' }
-          }
+          artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote/FastRemote.exe artifacts/popups-ime/check --ime
+          "the check ended with $LASTEXITCODE"
           exit 0
+      - name: Run the scenes of the input method
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: artifacts/popups-bin/PopupTry.exe artifacts/FastRemote/FastRemote.exe artifacts/popups-ime --ime
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: popups-ime
+          path: artifacts/popups-ime
+          retention-days: 14

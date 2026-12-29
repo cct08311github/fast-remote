@@ -11,6 +11,9 @@ if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
 }
 Console.OutputEncoding = Encoding.UTF8;
 
+// Started by ImeScene.cs as a process of its own, because the recorder leaves out its own.
+if (args is ["--edit-box"]) return Scenes.EditBox();
+
 if (args is ["--record", var folder, var name, "--", var command, .. var rest])
 {
     var into = Directory.CreateDirectory(folder).FullName;
@@ -32,9 +35,10 @@ if (args is ["--record", var folder, var name, "--", var command, .. var rest])
 }
 
 var chosen = args is [_, _, "--only", var list] ? list.Split(',') : null;
-if (args.Length < 2 || args.Length != 2 && chosen is null)
+var ime = args is [_, _, "--ime"];
+if (args.Length < 2 || args.Length != 2 && chosen is null && !ime)
 {
-    Console.WriteLine("PopupTry <program> <results> [--only scene,scene]\nPopupTry --record <results> <process name> -- <command> <args...>");
+    Console.WriteLine("PopupTry <program> <results> [--only scene,scene | --ime]\nPopupTry --record <results> <process name> -- <command> <args...>");
     return 2;
 }
-return Scenes.Run(Path.GetFullPath(args[0]), Directory.CreateDirectory(args[1]).FullName, chosen);
+return Scenes.Run(Path.GetFullPath(args[0]), Directory.CreateDirectory(args[1]).FullName, chosen, ime);

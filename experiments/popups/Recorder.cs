@@ -15,9 +15,17 @@ internal sealed class Window
     public long Style, ExtendedStyle;
     public (int Left, int Top, int Right, int Bottom) Area;
     public long? Created, Shown, LastShown, Hidden, Destroyed, VisibleSince;
+    /// <summary>The times in which it was plainly visible and that have ended.</summary>
+    public List<(long From, long To)> Intervals = [];
+    // The three below are of the time since the mark, set in the copies that Since gives.
     public long VisibleFor;
-    /// <summary>Visible, larger than a point, not cloaked and on the screen, at least once.</summary>
+    /// <summary>When it first became plainly visible.</summary>
+    public long? Appeared;
+    /// <summary>A top-level window that was visible, larger than a point, not cloaked and on the screen.</summary>
     public bool Plain;
+    /// <summary>It was later seen inside another window, whose class is that of its root then.</summary>
+    public bool Moved;
+    public string RootClass = "";
     public bool Front, ByHook, Existing, Unread, Captured, Connection;
 
     public bool IsConnectionWindow => Class == ConnectionWindow.ClassName;
@@ -80,10 +88,15 @@ internal sealed unsafe partial class Recorder : IDisposable
         lock (_gate)
         {
             var now = Environment.TickCount64;
-            return [.. _all.Where(w => !w.Existing && (w.Created >= mark || w.Shown >= mark) || w.LastShown >= mark).Select(w =>
+            return [.. _all.Where(w => !w.Existing && (w.Created >= mark || w.Shown >= mark) || w.LastShown >= mark
+                || w.VisibleSince >= mark || w.Intervals.Any(i => i.From >= mark)).Select(w =>
             {
                 var copy = w.Copy();
-                if (copy.VisibleSince is { } since) copy.VisibleFor += now - since;
+                (long From, long To)[] times = copy.VisibleSince is { } since ? [.. w.Intervals, (since, now)] : [.. w.Intervals];
+                var after = times.Where(i => i.To >= mark).ToArray();
+                copy.Plain = after.Length > 0;
+                copy.VisibleFor = after.Sum(i => Math.Max(0, i.To - Math.Max(i.From, mark)));
+                copy.Appeared = times.Where(i => i.From >= mark).Select(i => (long?)i.From).FirstOrDefault();
                 copy.Connection = _connections.Contains(copy.Process);
                 return copy;
             })];
@@ -162,7 +175,11 @@ internal sealed unsafe partial class Recorder : IDisposable
                 window = Add(handle, (int)process);
             }
             window.ByHook = true;
-            if (!gone) Read(window);
+            if (!gone)
+            {
+                Read(window);
+                NoteRoot(window);
+            }
             else if (window.Class.Length == 0) window.Unread = true;
             switch (kind)
             {
@@ -208,8 +225,22 @@ internal sealed unsafe partial class Recorder : IDisposable
             }
         }
         lock (_gate)
+        {
+            foreach (var window in _latest.Values)
+                if (!window.Moved && window.Destroyed is null) NoteRoot(window);
             foreach (var window in _all)
                 if (window.VisibleSince is not null && (IsWindow(window.Handle) == 0 || !IsPlain(window.Handle))) Close(window, Environment.TickCount64);
+        }
+    }
+
+    private static void NoteRoot(Window window)
+    {
+        uint process = 0;
+        // Gone, or the handle is another window by now.
+        if (GetWindowThreadProcessId(window.Handle, &process) == 0 || process != window.Process) return;
+        var root = GetAncestor(window.Handle, 2);
+        if (root == 0 || root == window.Handle) return;
+        (window.Moved, window.RootClass) = (true, ClassOf(root));
     }
 
     private Window Add(nint handle, int process)
@@ -248,7 +279,6 @@ internal sealed unsafe partial class Recorder : IDisposable
 
     private void Seen(Window window, long at)
     {
-        window.Plain = true;
         window.VisibleSince ??= at;
         if (window.Captured || window.Existing || window.IsConnectionWindow) return;
         if (window.Class != "#32770" && !_connections.Contains(window.Process)) return;
@@ -261,7 +291,7 @@ internal sealed unsafe partial class Recorder : IDisposable
     private static void Close(Window window, long at)
     {
         if (window.VisibleSince is not { } since) return;
-        window.VisibleFor += Math.Max(0, at - since);
+        window.Intervals.Add((since, Math.Max(since, at)));
         window.VisibleSince = null;
     }
 
@@ -297,7 +327,8 @@ internal sealed unsafe partial class Recorder : IDisposable
 
     private static bool IsPlain(nint window)
     {
-        if (IsWindowVisible(window) == 0) return false;
+        // Inside another window it is part of that one, not a window of its own. GA_ROOT.
+        if (IsWindowVisible(window) == 0 || GetAncestor(window, 2) != window) return false;
         var area = stackalloc int[4];
         if (GetWindowRect(window, area) == 0 || area[2] - area[0] <= 1 || area[3] - area[1] <= 1) return false;
         var cloaked = 0;

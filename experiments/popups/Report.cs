@@ -6,7 +6,7 @@ namespace PopupTry;
 internal static class Report
 {
     public const string Columns = "process\tpid\tconnection process\thandle\tclass\ttitle\tfirst text\tstyle\texstyle\trect\towner class\towner pid\t"
-        + "created ms\tshown ms\thidden ms\tdestroyed ms\tvisible for ms\tplainly visible\tin front\tpoll only\tgone before it could be read";
+        + "created ms\tshown ms\thidden ms\tdestroyed ms\tvisible for ms\tplainly visible\tin front\tpoll only\tgone before it could be read\tmoved into another window\tclass of its root then";
 
     public static string Cell(string text) => text.ReplaceLineEndings(" ").Replace('\t', ' ').Replace('|', '/');
 
@@ -15,13 +15,14 @@ internal static class Report
         string At(long? time) => time is { } t ? (t - mark).ToString() : "";
         return string.Join('\t', Cell(w.Name), w.Process, w.Connection, $"0x{w.Handle:X}", Cell(w.Class), Cell(w.Title), Cell(w.FirstText), $"0x{w.Style:X}", $"0x{w.ExtendedStyle:X}",
             $"{w.Area.Left},{w.Area.Top},{w.Area.Right},{w.Area.Bottom}", Cell(w.OwnerClass), w.OwnerProcess, At(w.Created), At(w.Shown), At(w.Hidden), At(w.Destroyed),
-            w.VisibleFor, w.Plain, w.Front, !w.ByHook, w.Unread);
+            w.VisibleFor, w.Plain, w.Front, !w.ByHook, w.Unread, w.Moved, Cell(w.RootClass));
     }
 
     private const string Head = "| process (pid) | class | title | first text | owner | plainly visible | in front | visible for ms | note |\n|---|---|---|---|---|---|---|---|---|\n";
 
     private static string Line(Window w) => $"| {Cell(w.Name)} ({w.Process}) | {Cell(w.Class)} | {Cell(w.Title)} | {Cell(w.FirstText)} | {Cell(w.OwnerClass)} | {(w.Plain ? "yes" : "no")} | "
-        + $"{(w.Front ? "yes" : "no")} | {w.VisibleFor} | {string.Join(", ", new[] { w.Shown is null ? "never shown" : "", w.ByHook ? "" : "poll only", w.Unread ? "gone before it could be read" : "" }.Where(n => n.Length > 0))} |";
+        + $"{(w.Front ? "yes" : "no")} | {w.VisibleFor} | {string.Join(", ", new[] { w.Shown is null ? "never shown" : "", w.ByHook ? "" : "poll only", w.Unread ? "gone before it could be read" : "",
+            w.Moved ? $"moved into another window, root {Cell(w.RootClass)}" : "" }.Where(n => n.Length > 0))} |";
 
     /// <summary>For --record: every window of the processes of this name, and the visible ones of all others.</summary>
     public static void Record(string folder, string name, string ended, Window[] seen)
