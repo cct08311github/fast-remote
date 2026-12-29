@@ -1,6 +1,6 @@
 # FastRemote 交接
 
-**接力棒：** 可接手（2026-12-29，Codex 主責）。工作分支 `codex/35-log-candidate`，#35。程式提交 `522c5f3` 整合了 `main` 的 `cecae7e` 與 PR #31 的 `502cdf8`。PR #31 仍是草稿，未併入 `main`。
+**接力棒：** 進行中，Claude，2026-12-30 00:35（使用者指定）。只做 fast-common 換到定案版，分支 `claude/project-thread-lycjwt`，完成後併回工作分支 `codex/35-log-candidate`，#35。程式提交 `522c5f3` 整合了 `main` 的 `cecae7e` 與 PR #31 的 `502cdf8`。PR #31 仍是草稿，未併入 `main`。
 
 **審查規則已更新（使用者 2026-12-29）：** 最多三輪，只剩低風險時列清單一次決定，合併和發佈前先問。見 [AGENTS.md](../AGENTS.md) 的「審查與交付」。
 
