@@ -11,6 +11,12 @@ namespace FastRemote.App;
 /// <summary>The window of a command with made-up results. Nothing is connected.</summary>
 internal static class CommandSelfTest
 {
+    private static async Task WaitFor(Func<bool> done, Func<int, Task> settle, int limit = 1500)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (!done() && watch.ElapsedMilliseconds < limit) await settle(40);
+    }
+
     private sealed class Link(string name, TaskCompletionSource held) : ICommandLink
     {
         public async Task<CommandOutput> Run(string command, TimeSpan limit, CancellationToken stop)
@@ -33,7 +39,7 @@ internal static class CommandSelfTest
     private static async Task Refusals(MainWindow window, Account account, Guid[] hosts, Action<bool, string> require, Func<int, Task> settle, Func<Window, string, Button> find, Action<Button> press)
     {
         var good = window.Book.Now;
-        foreach (var fromTab in new[] { false, true })
+        foreach (var (fromTab, changed) in new[] { (true, true), (false, false), (true, false) })
         {
             window.Book.Change(_ => good);
             window.SignIns.NewPassword(account.Id);
@@ -48,10 +54,14 @@ internal static class CommandSelfTest
             await settle(900);
             press(find(commands.OwnedWindows.OfType<Ask>().First(), "在 3 台執行"));
             await settle(200);
+            if (changed)
+                window.Book.Change(i => i with { Accounts = [.. i.Accounts.Select(a => a.Id == account.Id ? a with { Secret = [2] } : a)] });
             if (fromTab) window.RefuseEverywhere(account, null);
             else answer.SetException(new CommandConnectFailure(CommandProblem.WrongSignIn, signInBegan: true));
-            await settle(1500);
-            require(commands.Run is { IsOver: true } && connected == 1 && window.Book.Now.Accounts.First(a => a.Id == account.Id).Refused && window.SignIns.IsRefused(account.Id),
+            await WaitFor(() => commands.Run is { IsOver: true }, settle);
+            var saved = window.Book.Now.Accounts.First(a => a.Id == account.Id);
+            require(commands.Run is { IsOver: true } && connected == 1 && saved.Refused == !changed && window.SignIns.IsRefused(account.Id) == !changed
+                && (!changed || saved.Secret is [2]),
                 $"A refusal {(fromTab ? "from a tab" : "in a run")} does not end the run after one attempt: {connected}.");
             commands.Close();
             await settle(200);
@@ -263,7 +273,7 @@ internal static class CommandSelfTest
         window.Book.Change(_ => keyed with { Hosts = [.. keyed.Hosts.Select(h => h.Id == hosts[0].Id ? h with { Allowed = keyed.AllowanceFor(h) } : h)] });
         await window.RunCommands([hosts[0].Id, hosts[1].Id]);
         commands = window.Commands!;
-        await settle(1500);
+        await WaitFor(() => commands.Checked.Count == 2 && !commands.CheckingKeys, settle);
         require(commands.Checked.Count == 2, $"With a key file {commands.Checked.Count} of 2 are checked.");
         File.WriteAllText(key, "made up");
         commands.CommandBox.Text = "true";
@@ -275,7 +285,8 @@ internal static class CommandSelfTest
         // Put right, it can be checked again in the same window.
         using (var made = System.Security.Cryptography.RSA.Create(2048)) File.WriteAllText(key, made.ExportRSAPrivateKeyPem());
         await window.RunCommands(null);
-        await settle(1500);
+        await WaitFor(() => !commands.CheckingKeys && commands.GetVisualDescendants().OfType<CheckBox>()
+            .Any(b => b.IsEnabled && Avalonia.Automation.AutomationProperties.GetName(b) == hosts[0].Name), settle);
         var row = commands.GetVisualDescendants().OfType<CheckBox>().FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetName(b) == hosts[0].Name);
         require(row is { IsEnabled: true }, "A key file that was put right is not looked at again.");
         if (row is not null) row.IsChecked = true;

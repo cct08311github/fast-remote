@@ -185,6 +185,10 @@ internal static class FileChecks
                 await part.SetMode(511, None);
                 var buffer = new byte[100];
                 Require(Encoding.UTF8.GetString(buffer, 0, await part.Read(0, buffer, None)) == "content", "Not read back.");
+                Require(await part.Read(0, buffer.AsMemory(0, 1), None) == 1, "Not read from the start.");
+                await part.Write(new MemoryStream(Encoding.UTF8.GetBytes("O")), 1, new Nothing(), None);
+                Require(Encoding.UTF8.GetString(buffer, 0, await part.Read(1, buffer, None)) == "Ontent", "Earlier content read after a write.");
+                await part.Complete(None);
             }
             Require(await files.Find(At("held/was-private"), None) is not null, "It was not private before the content.");
             Require(Encoding.UTF8.GetString(await Read(At("held/victim"))) == "victim" && (await Item(At("held/victim"))).Mode == 416, "The target was changed.");
@@ -218,7 +222,11 @@ internal static class FileChecks
                 var mode = OperatingSystem.IsWindows() ? 0 : (int)File.GetUnixFileMode(At($"{place}/first"));
                 Require(mode == 384, $"It was made with {Convert.ToString(mode, 8)}.");
                 await using (var part = await creating)
+                {
                     Require(part.UsualMode == usual && (await part.Look(None)).Mode == 384, $"Usual {part.UsualMode} in {place}.");
+                    Require(HeldOpen(At(place)).Contains(At($"{place}/first")), "The open file could not be observed.");
+                    await part.Complete(None);
+                }
                 await using (var part = await far.Create(At($"{place}/second"), None))
                     Require(part.UsualMode == usual && (await part.Look(None)).Mode == 384, $"Usual {part.UsualMode} of the second in {place}.");
                 await Task.Delay(500);
@@ -519,6 +527,8 @@ internal static class FileChecks
             slow.Dispose();
             await Task.Delay(500);
             Require(!slow.IsLost && lost == 0, "Closing is said to be a loss.");
+            await Fails(RemoteProblem.Lost, () => slow.List(root, None));
+            Require(!slow.IsLost && lost == 0, "Using a closed connection reported a new loss.");
         });
 
         await check("files: a listing is cut at 50,000 items", async () =>

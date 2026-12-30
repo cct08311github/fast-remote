@@ -204,6 +204,7 @@ internal sealed class FilePane : Border
             problem = fault.Problem switch { RemoteProblem.Lost => "連線中斷。", RemoteProblem.Denied => "沒有權限讀取這個資料夾。", RemoteProblem.Gone => "找不到這個資料夾。", _ => $"無法讀取：{fault.ForPerson()}。" };
         }
         catch (UnauthorizedAccessException) { problem = "沒有權限讀取這個資料夾。"; }
+        catch (PlanRefused refused) { problem = refused.Message; }
         catch (DirectoryNotFoundException) { problem = "找不到這個資料夾。"; }
         catch (IOException) { problem = "無法讀取這個資料夾。"; }
         catch (Exception other) when (other is not OutOfMemoryException) { problem = $"無法讀取（{other.GetType().Name}）。"; }

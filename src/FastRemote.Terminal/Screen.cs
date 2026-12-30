@@ -12,13 +12,15 @@ public sealed class Screen
 
     private readonly Action<string> _answer;
     private readonly List<Cell[]> _history = [];
+    // At most one original per visible line of either screen. Editing or clearing that line retires the copy.
+    private Dictionary<Cell[], Cell[]> _wide = [];
     private Cell[][] _rows;
     private Cell[][]? _mainRows;
     private readonly bool[] _tabs = new bool[LargestSide];
     private Saved _saved, _mainSaved;
     private Cell _pen = Cell.Empty;
     private int _first, _last;
-    private bool _wrapNext, _origin, _insert, _wrap = true;
+    private bool _wrapNext, _mainWrapNext, _origin, _insert, _wrap = true;
     private bool _graphicsG0, _graphicsG1, _useG1;
     private int _lastCharacter;
 
@@ -41,7 +43,10 @@ public sealed class Screen
     public int Columns { get; private set; }
     public int Rows { get; private set; }
     public int CursorRow { get; private set; }
-    public int CursorColumn { get; private set; }
+    // Keep the original column across a temporary cut until the row is changed or the cursor moves.
+    private int _column;
+    public int CursorColumn { get => Math.Min(_column, Columns - 1); private set => _column = value; }
+    private int BeforeCut => _column >= Columns && _wide.ContainsKey(_rows[CursorRow]) ? _column : CursorColumn;
     public bool CursorVisible { get; private set; } = true;
     public string Title { get; private set; } = "";
     public int HistoryCount => _history.Count;
@@ -59,12 +64,23 @@ public sealed class Screen
     public bool MouseLongForm { get; private set; }
 
     /// <summary>A line of the screen, or one from the history with a number below 0. -1 is the newest.</summary>
-    public ReadOnlySpan<Cell> Line(int row) => row >= 0 ? _rows[row] : _history[_history.Count + row];
+    public ReadOnlySpan<Cell> Line(int row)
+    {
+        if (row >= 0) return _rows[row];
+        // Drawing, selection and search see the same columns without losing the wider original.
+        var line = _history[_history.Count + row];
+        if (line.Length <= Columns) return line;
+        return line.AsSpan(0, line[Columns].Text == Cell.Tail ? Columns - 1 : Columns);
+    }
 
     /// <summary>Whether the text of this line goes on in the next one, numbered as <see cref="Line"/>.</summary>
     public bool IsWrapped(int row) => Line(row) is [.., var last] && (last.Style & Style.Wrapped) != 0;
 
-    private static void Unwrap(Cell[] row) => row[^1].Style &= ~Style.Wrapped;
+    private static void Unwrap(Cell[] row)
+    {
+        row[^1].Style &= ~Style.Wrapped;
+        if (row[^1].Text == Cell.Filler) row[^1].Text = ' ';
+    }
 
     /// <summary>For when the line <paramref name="row"/> gets other text: the one before no longer goes on in it.</summary>
     private void Sever(int row)
@@ -87,7 +103,11 @@ public sealed class Screen
     /// <summary>In place, because a server can ask for this in two bytes, as often as it likes.</summary>
     private void Clear(int from, int to)
     {
-        for (; from < to; from++) _rows[from].AsSpan().Fill(Background);
+        for (; from < to; from++)
+        {
+            _wide.Remove(_rows[from]);
+            _rows[from].AsSpan().Fill(Background);
+        }
     }
 
     private Cell[][] Blank(int rows)
@@ -107,19 +127,21 @@ public sealed class Screen
     {
         (columns, rows) = (Side(columns), Side(rows));
         if (columns == Columns && rows == Rows) return;
+        var column = BeforeCut;
         // Lines go to the history from the top, but only as many as needed to keep the cursor on the screen.
         var gone = Math.Max(0, CursorRow - (rows - 1));
         if (_mainRows is null) for (var i = 0; i < gone; i++) Remember(_rows[i]);
+        var dropped = _mainRows is null ? 0 : Math.Max(0, _mainSaved.Row - (rows - 1));
+        if (_mainRows is not null) for (var i = 0; i < dropped; i++) Remember(_mainRows[i]);
         // What the last line of the history went on in is cut or widened.
         if (columns != Columns && _history.Count > 0) Unwrap(_history[^1]);
         Columns = columns;
-        _rows = Fit(_rows, gone, rows);
+        var previous = _wide;
+        _wide = [];
+        _rows = Fit(_rows, gone, rows, previous);
         if (_mainRows is not null)
         {
-            var dropped = Math.Max(0, _mainSaved.Row - (rows - 1));
-            // These do not go to the history, whose last line may have gone on in the first of them.
-            if (dropped > 0 && _history.Count > 0) Unwrap(_history[^1]);
-            _mainRows = Fit(_mainRows, dropped, rows);
+            _mainRows = Fit(_mainRows, dropped, rows, previous);
             // What was saved there names the same line still, also for the next change of size.
             _mainSaved.Row = Math.Max(0, _mainSaved.Row - dropped);
             if (!_saved.Other) _saved.Row = Math.Max(0, _saved.Row - dropped);
@@ -127,23 +149,37 @@ public sealed class Screen
         Rows = rows;
         (_first, _last) = (0, rows - 1);
         CursorRow = Math.Clamp(CursorRow - gone, 0, rows - 1);
-        CursorColumn = Math.Min(CursorColumn, columns - 1);
-        _wrapNext = false;
+        RestoreColumn(column, _wrapNext);
     }
 
-    private Cell[][] Fit(Cell[][] from, int skip, int rows)
+    private void RestoreColumn(int column, bool pending)
+    {
+        _wrapNext = pending;
+        // At the right edge the next character belongs after the last one, if there is room now.
+        if (_wrapNext && _wrap && column < Columns - 1)
+        {
+            column++;
+            _wrapNext = false;
+        }
+        CursorColumn = column;
+    }
+
+    private Cell[][] Fit(Cell[][] from, int skip, int rows, Dictionary<Cell[], Cell[]> previous)
     {
         var all = new Cell[rows][];
         for (var i = 0; i < rows; i++)
         {
             if (i + skip >= from.Length) { all[i] = new Cell[Columns]; all[i].AsSpan().Fill(Cell.Empty); continue; }
-            var old = from[i + skip];
+            var current = from[i + skip];
+            var old = previous.GetValueOrDefault(current, current);
+            if (old.Length != Columns) Unwrap(old);
             all[i] = new Cell[Columns];
             all[i].AsSpan().Fill(Cell.Empty);
             old.AsSpan(0, Math.Min(old.Length, Columns)).CopyTo(all[i]);
             if (Columns < old.Length && old[Columns].Text == Cell.Tail) all[i][Columns - 1] = Cell.Empty;
             // A line that is cut or widened does not go on in the next one as before, and nor does the new last one.
-            if (old.Length != Columns) { Unwrap(all[i]); if (old.Length < Columns) all[i][old.Length - 1].Style &= ~Style.Wrapped; }
+            if (Columns < old.Length) _wide.Add(all[i], old);
+            if (old.Length != Columns) Unwrap(all[i]);
             if (i + skip == from.Length - 1 || i == rows - 1) Unwrap(all[i]);
         }
         return all;
@@ -157,7 +193,7 @@ public sealed class Screen
             _history.RemoveRange(0, 1000);
             Gone += 1000;
         }
-        _history.Add(row);
+        _history.Add(_wide.Remove(row, out var original) ? original : row);
     }
 
     // Writing
@@ -192,15 +228,18 @@ public sealed class Screen
         // Not below the scrolling part at the bottom of the screen, where the text goes on in the same line.
         var goesOn = width <= Columns && (CursorRow == _last || CursorRow < Rows - 1);
         // A wide character that does not fit leaves a blank behind, which is no space of the text.
-        if (goesOn && !_wrapNext && full[^1].Text == ' ') full[^1].Text = Cell.Filler;
+        _wide.Remove(full);
+        var filler = goesOn && !_wrapNext && full[^1].Text == ' ';
         CursorColumn = 0;
         LineFeed();
+        if (filler) full[^1].Text = Cell.Filler;
         if (goesOn) full[^1].Style |= Style.Wrapped;
     }
 
     /// <summary>Half of a wide character that is about to be overwritten does not stay behind.</summary>
-    private static void Clean(Cell[] row, int from, int to)
+    private void Clean(Cell[] row, int from, int to)
     {
+        if (_wide.Count != 0) _wide.Remove(row);
         if (from < row.Length && row[from].Text == Cell.Tail && from > 0) row[from - 1] = row[from - 1] with { Text = ' ' };
         if (to < row.Length && row[to].Text == Cell.Tail) row[to] = row[to] with { Text = ' ' };
     }
@@ -216,6 +255,7 @@ public sealed class Screen
 
     internal void LineFeed()
     {
+        _column = CursorColumn;
         _wrapNext = false;
         if (CursorRow == _last) ScrollUp(1);
         else if (CursorRow < Rows - 1) CursorRow++;
@@ -225,12 +265,13 @@ public sealed class Screen
 
     internal void Backspace()
     {
-        if (CursorColumn > 0) CursorColumn--;
+        CursorColumn = Math.Max(0, CursorColumn - 1);
         _wrapNext = false;
     }
 
     internal void Tab(int count = 1)
     {
+        _column = CursorColumn;
         for (; count > 0 && CursorColumn < Columns - 1; count--)
             do CursorColumn++;
             while (CursorColumn < Columns - 1 && !_tabs[CursorColumn]);
@@ -287,6 +328,7 @@ public sealed class Screen
             case ('\0', 'E'): CarriageReturn(); LineFeed(); break;
             case ('\0', 'H'): _tabs[CursorColumn] = true; break;
             case ('\0', 'M'):
+                _column = CursorColumn;
                 if (CursorRow == _first) ScrollDown(_first, 1);
                 else if (CursorRow > 0) CursorRow--;
                 _wrapNext = false;
@@ -296,7 +338,11 @@ public sealed class Screen
             case (')', _): _graphicsG1 = final == '0'; break;
             case ('#', '8'):
                 Sever(0);
-                foreach (var row in _rows) row.AsSpan().Fill(Cell.Empty with { Text = 'E' });
+                foreach (var row in _rows)
+                {
+                    _wide.Remove(row);
+                    row.AsSpan().Fill(Cell.Empty with { Text = 'E' });
+                }
                 (CursorRow, CursorColumn, _wrapNext) = (0, 0, false);
                 break;
         }
@@ -316,12 +362,12 @@ public sealed class Screen
         _saved = _mainSaved = Here();
     }
 
-    private Saved Here() => new(CursorRow, CursorColumn, _pen, _origin, _graphicsG0, _graphicsG1, _useG1, _mainRows is not null);
+    private Saved Here() => new(CursorRow, BeforeCut, _pen, _origin, _graphicsG0, _graphicsG1, _useG1, _mainRows is not null);
 
     private void Go(Saved to)
     {
         (CursorRow, CursorColumn, _pen, _origin, _graphicsG0, _graphicsG1, _useG1) =
-            (Math.Min(to.Row, Rows - 1), Math.Min(to.Column, Columns - 1), to.Pen, to.Origin, to.G0, to.G1, to.UseG1);
+            (Math.Min(to.Row, Rows - 1), to.Column, to.Pen, to.Origin, to.G0, to.G1, to.UseG1);
         _wrapNext = false;
     }
 
@@ -379,8 +425,7 @@ public sealed class Screen
             case 'J':
                 if (first is 0)
                 {
-                    // From the top left, this is all of the screen.
-                    if (CursorRow == 0 && CursorColumn == 0) Sever(0);
+                    if (CursorColumn == 0) Sever(CursorRow);
                     Erase(row, CursorColumn, Columns);
                     Clear(CursorRow + 1, Rows);
                 }
@@ -409,8 +454,8 @@ public sealed class Screen
                 row.AsSpan(Columns - count).Fill(Background);
                 _wrapNext = false;
                 break;
-            case 'S': ScrollUp(count); break;
-            case 'T' when numbers.Length <= 1: ScrollDown(_first, count); break;
+            case 'S': _column = CursorColumn; ScrollUp(count); break;
+            case 'T' when numbers.Length <= 1: _column = CursorColumn; ScrollDown(_first, count); break;
             case 'X': Erase(row, CursorColumn, Math.Min(Columns, CursorColumn + count)); _wrapNext = false; break;
             case 'b': for (; count > 0 && _lastCharacter != 0; count--) Put(_lastCharacter); break;
             case 'c' when first == 0: _answer("\e[?62;22c"); break;
@@ -471,14 +516,18 @@ public sealed class Screen
         if (on)
         {
             _mainSaved = Here();
+            (_mainWrapNext, _wrapNext) = (_wrapNext, false);
+            _column = CursorColumn;
             _mainRows = _rows;
             _rows = Blank(Rows);
         }
         else
         {
+            foreach (var row in _rows) _wide.Remove(row);
             _rows = _mainRows!;
             _mainRows = null;
             Go(_mainSaved);
+            RestoreColumn(_mainSaved.Column, _mainWrapNext);
         }
         (_first, _last) = (0, Rows - 1);
     }

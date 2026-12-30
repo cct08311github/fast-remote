@@ -165,7 +165,7 @@ internal sealed partial class MainWindow
     /// <summary>Moves a tab into a window of its own.</summary>
     public void Detach(Tab tab)
     {
-        if (!_tabs.Contains(tab) || _apart.ContainsKey(tab)) return;
+        if (_closing || !_tabs.Contains(tab) || _apart.ContainsKey(tab)) return;
         var window = new TabWindow(this, tab);
         Wire(window);
         // Nothing is chosen by the activation of a window that has nothing in it yet.
@@ -201,7 +201,7 @@ internal sealed partial class MainWindow
     /// <summary>Puts a tab back into the main window.</summary>
     public void Return(Tab tab)
     {
-        if (!_apart.TryGetValue(tab, out var window) || IsKeptByQuestion(tab)) return;
+        if (_closing || !_apart.TryGetValue(tab, out var window) || IsKeptByQuestion(tab)) return;
         // Nor while the main window asks something, which the tab would come in under.
         if (Question(this) is { } asked)
         {

@@ -33,7 +33,8 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
     // When the last answer to a write came.
     private long _answered;
     // The mode of new files of the server, in the folder that it was last looked up for.
-    private (string Folder, int Mode)? _usual;
+    private sealed record Usual(string Folder, int Mode);
+    private Usual? _usual;
     // Closing the client does not end the waits for answers that are under way, so this does.
     private readonly CancellationTokenSource _closed = new();
 
@@ -45,27 +46,31 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
             client.KeepAliveInterval = TimeSpan.FromSeconds(30);
             var files = new SftpFiles(client, client.WorkingDirectory);
             client.ErrorOccurred += (_, _) => files.SetLost();
+            if (!files.IsConnected()) files.SetLost();
             return files;
         }, stop);
 
     /// <summary>Raised once, on a thread of the connection, when the connection has ended by itself.</summary>
     public event Action? Lost;
 
-    public bool IsLost => _lost != 0;
+    public bool IsLost => Volatile.Read(ref _lost) != 0;
 
     // Closing it oneself is no loss, whatever the library says while it closes.
     private void SetLost()
     {
-        if (_disposed == 0 && Interlocked.Exchange(ref _lost, 1) == 0) Lost?.Invoke();
+        if (Volatile.Read(ref _disposed) == 0 && Interlocked.Exchange(ref _lost, 1) == 0) Lost?.Invoke();
     }
 
     public void Dispose()
     {
         // Once: whoever hears of a loss closes it too, at the same time as the one who saw it.
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        try { _client.Dispose(); }
-        catch (Exception problem) when (problem is SshException or SocketException or IOException or ObjectDisposedException) { }
-        _closed.Cancel();
+        try { _closed.Cancel(); }
+        finally
+        {
+            try { _client.Dispose(); }
+            catch (Exception problem) when (problem is SshException or SocketException or IOException or ObjectDisposedException) { }
+        }
     }
 
     public Task<string> Home(CancellationToken stop)
@@ -165,7 +170,7 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
     {
         if (_usual is { } known && known.Folder == folder) return known.Mode;
         var mode = (await Probe(folder, stop).ConfigureAwait(false)).Mode;
-        _usual = (folder, mode);
+        _usual = new(folder, mode);
         return mode;
     }
 
@@ -211,7 +216,7 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
     {
         try
         {
-            if (await FindItem(path, CancellationToken.None).ConfigureAwait(false) is { Kind: RemoteKind.File } made)
+            if (await FindItem(path, CancellationToken.None).ConfigureAwait(false) is { Kind: RemoteKind.File } made && made.Path == path)
                 await SftpRaw.RequestRemoveAsync(SftpRaw.Of(_client), made.Path, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception problem) when (problem is SshException or SocketException or ObjectDisposedException or OperationCanceledException or RemoteFault) { }
@@ -284,7 +289,7 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
 
     private async Task RequireFile(string path, CancellationToken stop)
     {
-        if (await FindItem(Checked(path), stop).ConfigureAwait(false) is not { Kind: RemoteKind.File })
+        if (await FindItem(Checked(path), stop).ConfigureAwait(false) is not { Kind: RemoteKind.File } found || found.Path != path)
             throw new RemoteFault(RemoteProblem.Other, "This is not a file.") { Reason = RemoteReason.NotAFile };
     }
 
@@ -294,7 +299,13 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
         if (await FindItem(from, stop).ConfigureAwait(false) is null) throw new RemoteFault(RemoteProblem.Gone, "There is nothing to rename.");
         // Also for a link that leads nowhere, which some servers would rename over.
         if (await FindItem(to, stop).ConfigureAwait(false) is not null) throw Exists();
-        try { await SftpRaw.RequestRenameAsync(SftpRaw.Of(_client), from, to, stop).ConfigureAwait(false); }
+        stop.ThrowIfCancellationRequested();
+        try
+        {
+            // Once sent, wait for its answer before handing this connection back to the next operation.
+            var session = SftpRaw.Of(_client);
+            await Bounded(Task.Run(() => SftpRaw.RequestRenameAsync(session, from, to, CancellationToken.None), stop), stop).ConfigureAwait(false);
+        }
         catch (SftpException problem) when (problem.StatusCode == Renci.SshNet.Sftp.StatusCode.Failure)
         {
             if (await FindItem(from, stop).ConfigureAwait(false) is not null && await FindItem(to, stop).ConfigureAwait(false) is not null) throw Exists(problem);
@@ -354,7 +365,7 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
         }
     }
 
-    // Closing after an error must not take its place. What is written has been acknowledged, and its size is looked at.
+    // Closing after an error must not take its place. Successful writes use Part.Complete instead.
     // A server that has stopped answering must not hold up a cancel for as long as closing waits for it.
     private async Task CloseQuietly(SftpFileStream stream)
     {
@@ -379,8 +390,12 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
         try
         {
             stop.ThrowIfCancellationRequested();
-            if (IsLost) throw new RemoteFault(RemoteProblem.Lost, "The connection has ended.");
+            if (IsLost || _closed.IsCancellationRequested) throw new RemoteFault(RemoteProblem.Lost, "The connection has ended.");
             return await work().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException problem) when (!stop.IsCancellationRequested && _closed.IsCancellationRequested)
+        {
+            throw new RemoteFault(RemoteProblem.Lost, "The connection has ended.", problem);
         }
         catch (Exception problem) when (problem is not (OutOfMemoryException or OperationCanceledException or RemoteFault))
         {
@@ -406,6 +421,7 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
             NotSupportedException => RemoteProblem.Unsupported,
             _ => RemoteProblem.Other,
         };
+        if (what == RemoteProblem.Lost) SetLost();
         // An error of the local file that is being sent is the caller's.
         if (what == RemoteProblem.Other && problem is IOException) return problem;
         var words = ReportedText.Line(problem.Message, 200);
@@ -422,6 +438,7 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
     /// <summary>An open file of the server. The handle of the stream is what every request here is about.</summary>
     private sealed class Part(SftpFiles files, SftpFileStream stream, string path) : IRemotePart
     {
+        private bool _wrote, _closing;
         public int UsualMode { get; set; }
 
         public Task<RemoteItem> Look(CancellationToken stop) => files.Do(async () =>
@@ -434,12 +451,14 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
         public Task<int> Read(long offset, Memory<byte> into, CancellationToken stop) => files.Do(async () =>
         {
             // Setting the position, even to where it is, drops what was read ahead.
-            if (stream.Position != offset) stream.Position = offset;
+            if (_wrote || stream.Position != offset) stream.Position = offset;
+            _wrote = false;
             return await stream.ReadAsync(into, stop).ConfigureAwait(false);
         }, stop);
 
         public Task Write(Stream source, long offset, IProgress<long> arrived, CancellationToken stop) => files.Do(async () =>
         {
+            _wrote = true;
             // In a task of its own: sending blocks when the server takes nothing more.
             await files.Bounded(Task.Run(() => Send(source, offset, arrived, stop), CancellationToken.None), stop).ConfigureAwait(false);
             return true;
@@ -498,7 +517,24 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
             return true;
         }, stop);
 
-        public async ValueTask DisposeAsync() => await files.CloseQuietly(stream).ConfigureAwait(false);
+        public Task Complete(CancellationToken stop) => files.Do(async () =>
+        {
+            // A server may report a write error only in its reply to CLOSE.
+            if (_closing) throw new InvalidOperationException("The file is already closing.");
+            if (!files.IsConnected()) throw new SshConnectionException("The connection has ended.");
+            _closing = true;
+            var closing = Task.Run(async () => await stream.DisposeAsync().ConfigureAwait(false));
+            await files.Bounded(closing, stop).ConfigureAwait(false);
+            if (!files.IsConnected()) throw new SshConnectionException("The connection has ended.");
+            return true;
+        }, stop);
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_closing) return;
+            _closing = true;
+            await files.CloseQuietly(stream).ConfigureAwait(false);
+        }
     }
 
     /// <summary>A file of the server that is read, whose errors are said as all others are.</summary>

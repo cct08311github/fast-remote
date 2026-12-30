@@ -429,7 +429,10 @@ internal sealed partial class MainWindow : Window
                 item.Click += (_, _) =>
                 {
                     Select(tab);
-                    Dispatcher.UIThread.Post(open, DispatcherPriority.Background);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!_closing && _tabs.Contains(terminal) && Current == terminal && terminal.ShowsTerminal) open();
+                    }, DispatcherPriority.Background);
                 };
                 menu.Opening += (_, _) => item.IsEnabled = terminal.ShowsTerminal;
                 return item;
@@ -437,7 +440,10 @@ internal sealed partial class MainWindow : Window
             menu.Items.Add(Item("尋找（Ctrl+Shift+F）", terminal.OpenFind));
             menu.Items.Add(Item("常用指令（Ctrl+Shift+P）", terminal.OpenSnippets));
             var files = new MenuItem { Header = "傳送檔案" };
-            files.Click += (_, _) => Dispatcher.UIThread.Post(terminal.OpenFiles, DispatcherPriority.Background);
+            files.Click += (_, _) => Dispatcher.UIThread.Post(() =>
+            {
+                if (!_closing && _tabs.Contains(terminal)) terminal.OpenFiles();
+            }, DispatcherPriority.Background);
             menu.Items.Add(files);
         }
         if (OperatingSystem.IsWindows() && tab is RdpTab { State: TabState.Connected } remote)
@@ -626,6 +632,8 @@ internal sealed partial class MainWindow : Window
     private void ShowEnding(bool isBusy)
     {
         foreach (var part in _grid.Children) part.IsEnabled = false;
+        foreach (var window in _apart.Values.ToArray()) window.IsEnabled = false;
+        if (_commands is not null) _commands.IsEnabled = false;
         // In the line above the tabs, which no window of a remote desktop covers.
         _banner.Child = Look.Paragraph(isBusy ? "正在停止傳輸並清除暫存檔…" : "正在關閉…", Look.Danger);
         _banner.IsVisible = true;

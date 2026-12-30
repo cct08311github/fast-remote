@@ -22,7 +22,12 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
     private const string PlacesIcon = "M6,8 L10,12.5 L14,8";
 
     /// <summary>One open connection.</summary>
-    private sealed record Link(IRemoteFiles Files, IDisposable? Owner);
+    // A later visit to the same server is a new session, even when the test server is reused.
+    private sealed class Link(IRemoteFiles files, IDisposable? owner)
+    {
+        public IRemoteFiles Files { get; } = files;
+        public IDisposable? Owner { get; } = owner;
+    }
 
     /// <summary>A transfer that the person asked for, with the server that it was asked of.</summary>
     private sealed record Job(Direction Direction, IReadOnlyList<RemoteItem> Items, IReadOnlyList<string> Paths, string Target, SshDestination Destination);
@@ -69,7 +74,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
     private readonly CancellationTokenSource _closing = new();
     private CancellationTokenSource? _work;
     // The work is all on this computer, and goes on without the connection.
-    private bool _worksHere;
+    private bool _worksHere, _workLostConnection;
     // What is using the connection besides a transfer: a delete, and the removal of unfinished files.
     private Task _deleting = Task.CompletedTask, _tidying = Task.CompletedTask;
     private Link? _link;
@@ -429,7 +434,11 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
     {
         if (_link is not { } link) return;
         _link = null;
-        if (!_worksHere) _work?.Cancel();
+        if (!_worksHere && _work is { IsCancellationRequested: false } work)
+        {
+            _workLostConnection = true;
+            work.Cancel();
+        }
         // Saying goodbye can take a while when the server is gone.
         if (link.Owner is { } owner) Task.Run(owner.Dispose);
     }
@@ -668,10 +677,15 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         if (active.Job.Direction == Direction.Upload && !active.ConfirmedProduction && IsProduction)
         {
             bool Wanted() => _active == active && !stop.IsCancellationRequested && IsStillThere(link) && active.Job.Destination == Destination;
-            if (!await WaitForTurn(Wanted) ||
-                !await Ask.Show(Window.Front, "上傳到正式環境？", ProductionWarning(active.Plan!), "確認上傳", careful: true) || !Wanted())
+            bool? answer = null;
+            if (await WaitForTurn(Wanted))
+                answer = await Ask.Show(Window.Front, "上傳到正式環境？", ProductionWarning(active.Plan!), "確認上傳", careful: true);
+            if (_isClosed || _active != active) return;
+            if (answer != true || !Wanted())
             {
-                if (!_isClosed && _active == active) await Abandon(active, transfer, active.Plan!);
+                // Losing the connection is not a refusal. A later session needs its own confirmation.
+                if (answer != false && !stop.IsCancellationRequested && _link != link) await Pause(active, link);
+                else await Abandon(active, transfer, active.Plan!);
                 return;
             }
             active.ConfirmedProduction = true;
@@ -692,16 +706,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         var cancelled = stop.IsCancellationRequested;
         if (!cancelled && broken is null && (transfer.IsInterrupted || link.Files is SftpFiles { IsLost: true } && transfer.Files.Any(f => f.Status.State is FileState.Waiting or FileState.Interrupted)))
         {
-            active.IsPaused = true;
-            // A time limit of the connection can end a run while it still counts as open.
-            LostConnection(link);
-            // Signed in anew while the run was ending.
-            if (_link is { } next && next != link && active.Job.Destination == Destination)
-            {
-                active.IsPaused = false;
-                await Drive(active, next);
-            }
-            ShowPanel();
+            await Pause(active, link);
             return;
         }
         if (cancelled || broken is not null) await Clean(active, _link);
@@ -713,6 +718,20 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         Say(result);
         await (active.Job.Direction == Direction.Download ? _local : _remote).Reload();
         ShowChoices();
+    }
+
+    private async Task Pause(Active active, Link link)
+    {
+        active.IsPaused = true;
+        // A time limit can end a run while the connection still counts as open.
+        LostConnection(link);
+        // If a new session arrived before the old one finished, Attach could not resume it yet.
+        if (_link is { } next && next != link && active.Job.Destination == Destination && IsStillThere(next))
+        {
+            active.IsPaused = false;
+            await Drive(active, next);
+        }
+        if (!_isClosed) ShowPanel();
     }
 
     /// <summary>
@@ -903,7 +922,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         if (isLocal && !OperatingSystem.IsWindows()) return;
         var work = _work = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
         var stop = work.Token;
-        _worksHere = isLocal;
+        (_worksHere, _workLostConnection) = (isLocal, false);
         try
         {
             pane.Working("正在計算要刪除多少…");
@@ -941,6 +960,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
             _deleting = deleting;
             var report = await deleting;
             if (_isClosed) return;
+            if (_workLostConnection && report.Stopped == "已取消") report = report with { Stopped = "連線中斷" };
             Say(WorkResult.Of(report, recycled: isLocal), "先前的刪除：");
             await pane.Reload();
         }

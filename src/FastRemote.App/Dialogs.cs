@@ -263,7 +263,7 @@ internal sealed class HostWindow : SmallWindow
             options.IsVisible = host is not null && kind != Protocol.Vnc;
             options.IsEnabled = book.Now.Hosts.FirstOrDefault(h => h.Id == host?.Id) is not { } saved || saved.Group == groups[group.SelectedIndex].Value && saved.Protocol == kind;
             saveFirst.IsVisible = options.IsVisible && !options.IsEnabled;
-            moved.IsVisible = saveFirst.IsVisible;
+            moved.IsVisible = kind == Protocol.Rdp && host is { Protocol: Protocol.Rdp } && host.Group != groups[group.SelectedIndex].Value;
         }
         Guid? Chosen() => account.SelectedIndex >= 0 && account.SelectedIndex < accounts.Length ? accounts[account.SelectedIndex].Value : null;
         FillAccounts(host?.Account);

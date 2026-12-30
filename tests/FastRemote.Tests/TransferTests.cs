@@ -91,6 +91,7 @@ public sealed class TransferTests : IDisposable
 
         var transfer = await Ran(plan);
         Assert.All(transfer.Files, file => Assert.Equal(new FileStatus(FileState.Done), file.Status));
+        Assert.Equal(0, _server.Open);
         Assert.Equal(Some(10_000), File.ReadAllBytes(At("tree/a.bin")));
         Assert.Empty(File.ReadAllBytes(At("tree/empty")));
         Assert.Equal("b", File.ReadAllText(At("tree/深/b.txt")));
@@ -708,6 +709,101 @@ public sealed class TransferTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task AnErrorClosingTheWrittenFileStopsTheRename(bool replace)
+    {
+        File.WriteAllBytes(At("f"), Some(90_000));
+        if (replace) _server.File("/srv/f", Text("old"));
+        var plan = await Upload("f");
+        All(plan, Choice.Replace);
+        _server.FailClose = true;
+        var transfer = await Ran(plan);
+        Assert.Equal([FileState.Failed], States(transfer));
+        Assert.Equal(90_000, _server.Received);
+        Assert.DoesNotContain(_server.Changes, change => change.StartsWith("move ", StringComparison.Ordinal));
+        if (replace) Assert.Equal(Text("old"), _server.Bytes("/srv/f"));
+        else Assert.False(_server.Nodes.ContainsKey("/srv/f"));
+        Assert.Equal(0, _server.Open);
+        NoPartAnywhere();
+    }
+
+    [Fact]
+    public async Task WhenTheSourceDisappearsAnUnconfirmedRenameIsStillReported()
+    {
+        File.WriteAllBytes(At("f"), Some(400));
+        _server.LoseAfterRename = true;
+        var transfer = await Ran(await Upload("f"));
+        Assert.Equal([FileState.Interrupted], States(transfer));
+        _server.Reconnect();
+        File.Delete(At("f"));
+        await transfer.Run(_server, None);
+        Assert.Equal([FileState.Failed], States(transfer));
+        Assert.Contains("本機找不到", transfer.Files[0].Status.Note);
+        Assert.Contains("確認主機上的檔案", transfer.Files[0].Status.Note);
+        Assert.Equal(Some(400), _server.Bytes("/srv/f"));
+        Assert.Equal(0, _server.Open);
+        NoPartAnywhere();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnIdenticalDestinationDoesNotHideAnUnfinishedFile(bool cancelled)
+    {
+        File.WriteAllBytes(At("f"), Some(800));
+        _server.File("/srv/f", Some(800));
+        var plan = await Upload("f");
+        All(plan, Choice.Replace);
+        _server.Meanwhile = (what, _) => { if (what == "replace") _server.Gone = true; };
+        var transfer = await Ran(plan);
+        Assert.Equal([FileState.Interrupted], States(transfer));
+        _server.Reconnect();
+        _server.Meanwhile = (what, _) =>
+        {
+            if (what != "delete") return;
+            if (cancelled) throw new OperationCanceledException();
+            throw new RemoteFault(RemoteProblem.Denied, "denied");
+        };
+        await transfer.Run(_server, None);
+        Assert.Equal([FileState.Done], States(transfer));
+        Assert.Contains("暫存檔未能移除", transfer.Files[0].Status.Note);
+        Assert.True(transfer.HasUnfinished);
+        Assert.Equal(800, transfer.DoneBytes);
+        _server.Meanwhile = null;
+        await transfer.Clean(_server);
+        Assert.False(transfer.HasUnfinished);
+        Assert.Equal(800, transfer.DoneBytes);
+        Assert.Equal(Some(800), _server.Bytes("/srv/f"));
+        Assert.Equal(0, _server.Open);
+        NoPartAnywhere();
+    }
+
+    [Fact]
+    public async Task AChangedFolderStopsTheRenameAndTheRemovalOfAnotherFile()
+    {
+        File.WriteAllBytes(At("f"), Some(800));
+        _server.Meanwhile = (what, path) =>
+        {
+            if (what != "close") return;
+            _server.File("/elsewhere/" + RemotePath.Name(path), Some(800, 2));
+            _server.Link("/srv", "/elsewhere");
+        };
+        var transfer = await Ran(await Upload("f"));
+        Assert.Equal([FileState.Failed], States(transfer));
+        Assert.True(transfer.HasUnfinished);
+        Assert.False(_server.Nodes.ContainsKey("/elsewhere/f"));
+        var other = Assert.Single(_server.Nodes.Keys, path => path.StartsWith("/elsewhere/", StringComparison.Ordinal));
+        Assert.Equal(Some(800, 2), _server.Bytes(other));
+        Assert.Equal(0, _server.Open);
+        _server.Nodes.Remove("/srv");
+        _server.Folder("/srv");
+        await transfer.Clean(_server);
+        Assert.False(transfer.HasUnfinished);
+        Assert.Equal(Some(800, 2), _server.Bytes(other));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task ALossJustAfterTheRenameIsFoundOutByComparing(bool replace)
     {
         File.WriteAllBytes(At("f"), Some(100_000));
@@ -1174,7 +1270,19 @@ public sealed class TransferTests : IDisposable
         _server.Denied.Clear();
         var result = await removal.Delete(None);
         Assert.Empty(_server.Changes);
-        Assert.Single(result.Failed);
+        Assert.Contains("確認前無法讀取", Assert.Single(result.Failed).Reason);
+    }
+
+    [Fact]
+    public async Task AHiddenChildKeepsItsFolderAndExplainsWhy()
+    {
+        _server.Folder("/srv/d");
+        _server.Hidden.Add("/srv/d");
+        var removal = await FileWork.PrepareDelete(_server, await Picked("/srv/d"), None);
+        Assert.Equal(1, removal.Count.Unread);
+        var result = await removal.Delete(None);
+        Assert.Empty(_server.Changes);
+        Assert.Contains("名稱無法使用", Assert.Single(result.Failed).Reason);
     }
 
     [Fact]
@@ -1210,11 +1318,17 @@ public sealed class TransferTests : IDisposable
     public async Task AFolderThatBecomesALinkAfterCountingIsNotWalked(string folder)
     {
         Doomed();
+        _server.File("/elsewhere/a", Text("a"));
+        _server.File("/elsewhere/b", Text("b"));
         var items = await Picked("/srv/doomed");
         var removal = await FileWork.PrepareDelete(_server, items, None);
         foreach (var path in _server.Nodes.Keys.Where(path => path.StartsWith(folder + "/", StringComparison.Ordinal)).ToArray()) _server.Nodes.Remove(path);
         _server.Link(folder, "/elsewhere");
-        await removal.Delete(None);
+        var report = await removal.Delete(None);
+        Assert.NotEmpty(report.Failed);
+        Assert.DoesNotContain(_server.Changes, change => change.Contains("/elsewhere/", StringComparison.Ordinal));
+        Assert.Equal(Text("a"), _server.Bytes("/elsewhere/a"));
+        Assert.Equal(Text("b"), _server.Bytes("/elsewhere/b"));
         Assert.True(_server.Nodes.ContainsKey("/elsewhere/keep"));
     }
 
@@ -1222,6 +1336,8 @@ public sealed class TransferTests : IDisposable
     public async Task AFolderThatBecomesALinkWhileItIsDeletedIsNotWalked()
     {
         Doomed();
+        _server.File("/elsewhere/a", Text("a"));
+        _server.File("/elsewhere/b", Text("b"));
         var items = await Picked("/srv/doomed");
         var removal = await FileWork.PrepareDelete(_server, items, None);
         _server.Meanwhile = (what, path) =>
@@ -1233,6 +1349,9 @@ public sealed class TransferTests : IDisposable
         var report = await removal.Delete(None);
         Assert.True(_server.Nodes.ContainsKey("/elsewhere/keep"));
         Assert.Contains(report.Failed, failed => failed.Reason == "資料夾變成了連結");
+        Assert.DoesNotContain(_server.Changes, change => change.Contains("/elsewhere/", StringComparison.Ordinal));
+        Assert.Equal(Text("a"), _server.Bytes("/elsewhere/a"));
+        Assert.Equal(Text("b"), _server.Bytes("/elsewhere/b"));
     }
 
     [Fact]
@@ -1317,6 +1436,8 @@ public sealed class TransferTests : IDisposable
     [InlineData("empty", true)]
     [InlineData("one", true)]
     [InlineData("start", true)]
+    [InlineData("long", false)]
+    [InlineData("long", true)]
     public async Task AnUnfinishedFileThatBecomesALinkNeverChangesWhatItLeadsTo(string victim, bool goingOn)
     {
         var content = Some(200_000);
@@ -1326,8 +1447,9 @@ public sealed class TransferTests : IDisposable
             Assert.True(at < 500);
             var server = new FakeFiles();
             server.Folder("/srv");
-            // Too short to be gone on with, although it is the start of the source.
-            var node = server.File("/elsewhere/victim", victim == "empty" ? [] : content[..(victim == "one" ? 1 : 60_000)]);
+            // Include a matching prefix long enough for resuming.
+            var size = victim switch { "empty" => 0, "one" => 1, "start" => 60_000, _ => 65_536 };
+            var node = server.File("/elsewhere/victim", content[..size]);
             (node.Mode, node.Owner, node.Group) = (416, 7, 8);
             var data = node.Data.ToArray();
             var transfer = new Transfer(await TransferPlan.Upload(server, [At("f")], "/srv", None));

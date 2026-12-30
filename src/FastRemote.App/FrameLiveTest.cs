@@ -290,101 +290,106 @@ internal static partial class FrameLiveTest
             using var listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start();
             var slow = host with { Id = Guid.NewGuid(), Name = "沒有回應", Address = "127.0.0.1", Port = ((IPEndPoint)listener.LocalEndpoint).Port };
-            window.Book.Change(i => i with { Hosts = [.. i.Hosts, slow] });
-            window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == slow.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
-            // It says nothing, so only this tab is opened with the check of the certificate left out.
-            var skipped = RdpTab.SkipsCertificateForTests;
-            RdpTab silent;
             try
             {
-                RdpTab.SkipsCertificateForTests = true;
-                window.Open(window.Book.Now.Hosts.Single(h => h.Id == slow.Id));
-                silent = (RdpTab)window.Current!;
-                await Until(10, () => silent.ProcessId != 0);
-            }
-            finally { RdpTab.SkipsCertificateForTests = skipped; }
-            if (silent.ProcessId == 0)
-            {
-                Require(false, $"NOT MEASURED: the connection to the server that says nothing has no process ({silent.Detail}), for: {step}");
-                Put();
-                return;
-            }
-
-            window.Select(remote);
-            window.Activate();
-            window.Arrange(PaneLayout.Columns);
-            await Task.Delay(2000);
-            bool IsEnabled(RdpTab tab) => IsWindowEnabled(tab.Holder) != 0;
-            // In pixels of the desktop: where the layout has the content, and where its picture is.
-            PlaceBox PlaceOf(RdpTab tab)
-            {
-                var (from, to) = (tab.Content.PointToScreen(default), tab.Content.PointToScreen(new Point(tab.Content.Bounds.Width, tab.Content.Bounds.Height)));
-                return new(from.X, from.Y, to.X, to.Y);
-            }
-            bool IsIn(RdpTab tab) => BoxOf(tab.Holder) is var picture && PlaceOf(tab) is var place && Math.Abs(picture.Left - place.Left) <= 2 && Math.Abs(picture.Top - place.Top) <= 2
-                && Math.Abs(picture.Right - place.Right) <= 2 && Math.Abs(picture.Bottom - place.Bottom) <= 2;
-            Console.WriteLine($"fact frames: {step}: pictures {BoxOf(remote.Holder)} and {BoxOf(silent.Holder)}, places {PlaceOf(remote)} and {PlaceOf(silent)}");
-            Require(IsWindowVisible(remote.Holder) != 0 && IsWindowVisible(silent.Holder) != 0, "side by side, not both pictures can be seen");
-            Require(await Until(5, () => IsIn(remote) && IsIn(silent)), "side by side, a picture does not have the size of its place");
-            Require(BoxOf(remote.Holder).Right <= BoxOf(silent.Holder).Left, "the two pictures are not beside each other");
-            Require(remote.ProcessId == process && remote.State == TabState.Connected && IsRunning(process) && IsRunning(silent.ProcessId), "side by side, a connection process is gone, or the first connection was made anew");
-            Require(window.Current == remote && IsEnabled(remote) && !IsEnabled(silent), "not only the picture of the tab in front is open to input");
-            window.Select(silent);
-            await Task.Delay(500);
-            Require(IsEnabled(silent) && !IsEnabled(remote), "after choosing the other tab, not only its picture is open to input");
-            window.Select(remote);
-            await Task.Delay(500);
-
-            // A real press on the picture that is not in front chooses it, and one back gives the signed-in one the keyboard.
-            foreach (var (to, from) in new[] { (silent, remote), (remote, silent) })
-            {
-                var (x, y) = PlaceOnPicture(to.Holder);
-                // A disabled window is passed over, so the one around it is the one at that place.
-                if (!IsPointerThere(x, y, window.TryGetPlatformHandle()!.Handle) || WindowFromPoint((uint)x | (long)y << 32) != GetAncestor(to.Holder, 1))
+                window.Book.Change(i => i with { Hosts = [.. i.Hosts, slow] });
+                window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == slow.Id ? h with { Allowed = i.AllowanceFor(h) } : h)] });
+                // It says nothing, so only this tab is opened with the check of the certificate left out.
+                var skipped = RdpTab.SkipsCertificateForTests;
+                RdpTab silent;
+                try
                 {
-                    Require(false, $"NOT MEASURED: the place of the click is not on the picture that is not in front, for: {step}");
-                    break;
+                    RdpTab.SkipsCertificateForTests = true;
+                    window.Open(window.Book.Now.Hosts.Single(h => h.Id == slow.Id));
+                    silent = (RdpTab)window.Current!;
+                    await Until(10, () => silent.ProcessId != 0);
+                }
+                finally { RdpTab.SkipsCertificateForTests = skipped; }
+                if (silent.ProcessId == 0)
+                {
+                    Require(false, $"NOT MEASURED: the connection to the server that says nothing has no process ({silent.Detail}), for: {step}");
+                    return;
                 }
 
-                await LiveSteps.Stage($"click {x} {y}");
-                Require(await Until(10, () => window.Current == to && IsEnabled(to) && !IsEnabled(from)), "a press on the picture that is not in front does not choose it");
-            }
-            Require(await Until(10, HasKeys), "choosing the signed-in connection with a press does not give it the keyboard");
+                window.Select(remote);
+                window.Activate();
+                window.Arrange(PaneLayout.Columns);
+                await Task.Delay(2000);
+                bool IsEnabled(RdpTab tab) => IsWindowEnabled(tab.Holder) != 0;
+                // In pixels of the desktop: where the layout has the content, and where its picture is.
+                PlaceBox PlaceOf(RdpTab tab)
+                {
+                    var (from, to) = (tab.Content.PointToScreen(default), tab.Content.PointToScreen(new Point(tab.Content.Bounds.Width, tab.Content.Bounds.Height)));
+                    return new(from.X, from.Y, to.X, to.Y);
+                }
+                bool IsIn(RdpTab tab) => BoxOf(tab.Holder) is var picture && PlaceOf(tab) is var place && Math.Abs(picture.Left - place.Left) <= 2 && Math.Abs(picture.Top - place.Top) <= 2
+                    && Math.Abs(picture.Right - place.Right) <= 2 && Math.Abs(picture.Bottom - place.Bottom) <= 2;
+                Console.WriteLine($"fact frames: {step}: pictures {BoxOf(remote.Holder)} and {BoxOf(silent.Holder)}, places {PlaceOf(remote)} and {PlaceOf(silent)}");
+                Require(IsWindowVisible(remote.Holder) != 0 && IsWindowVisible(silent.Holder) != 0, "side by side, not both pictures can be seen");
+                Require(await Until(5, () => IsIn(remote) && IsIn(silent)), "side by side, a picture does not have the size of its place");
+                Require(BoxOf(remote.Holder).Right <= BoxOf(silent.Holder).Left, "the two pictures are not beside each other");
+                Require(remote.ProcessId == process && remote.State == TabState.Connected && IsRunning(process) && IsRunning(silent.ProcessId), "side by side, a connection process is gone, or the first connection was made anew");
+                Require(window.Current == remote && IsEnabled(remote) && !IsEnabled(silent), "not only the picture of the tab in front is open to input");
+                window.Select(silent);
+                await Task.Delay(500);
+                Require(IsEnabled(silent) && !IsEnabled(remote), "after choosing the other tab, not only its picture is open to input");
+                window.Select(remote);
+                await Task.Delay(500);
 
-            window.Select(silent);
-            await Task.Delay(500);
-            remote.Send(new FastRemote.Rdp.SessionCommand("focus"));
-            var had = 0;
-            for (var i = 0; i < 6; i++)
+                // A real press on the picture that is not in front chooses it, and one back gives the signed-in one the keyboard.
+                foreach (var (to, from) in new[] { (silent, remote), (remote, silent) })
+                {
+                    var (x, y) = PlaceOnPicture(to.Holder);
+                    // A disabled window is passed over, so the one around it is the one at that place.
+                    if (!IsPointerThere(x, y, window.TryGetPlatformHandle()!.Handle) || WindowFromPoint((uint)x | (long)y << 32) != GetAncestor(to.Holder, 1))
+                    {
+                        Require(false, $"NOT MEASURED: the place of the click is not on the picture that is not in front, for: {step}");
+                        break;
+                    }
+
+                    await LiveSteps.Stage($"click {x} {y}");
+                    Require(await Until(10, () => window.Current == to && IsEnabled(to) && !IsEnabled(from)), "a press on the picture that is not in front does not choose it");
+                }
+                Require(await Until(10, HasKeys), "choosing the signed-in connection with a press does not give it the keyboard");
+
+                window.Select(silent);
+                await Task.Delay(500);
+                remote.Send(new FastRemote.Rdp.SessionCommand("focus"));
+                var had = 0;
+                for (var i = 0; i < 6; i++)
+                {
+                    await Task.Delay(250);
+                    if (HasKeys()) had++;
+                }
+                Require(had == 0 && window.Current == silent && remote.State == TabState.Connected, $"the connection beside the one in front had the keyboard at {had} looks after asking for it");
+
+                // The places change with the window. While a line is held the picture keeps its size.
+                var held = remote.HolderSize;
+                remote.HoldSize(true);
+                window.Height = height - 60;
+                await Task.Delay(1000);
+                Require(remote.HolderSize == held && !IsIn(remote), "a picture that is to keep its size changed it");
+                remote.HoldSize(false);
+                Require(await Until(5, () => remote.HolderSize.Height < held.Height && IsIn(remote)), "a picture does not take the size of its place after it was held");
+                window.Height = height;
+                Require(await Until(5, () => remote.HolderSize == held && IsIn(remote)), "a picture does not follow the size of its place");
+            }
+            finally
             {
-                await Task.Delay(250);
-                if (HasKeys()) had++;
+                try
+                {
+                    remote.HoldSize(false);
+                    if (window.Tabs.FirstOrDefault(tab => tab.Host.Id == slow.Id) is { } created) window.Close(created);
+                }
+                finally
+                {
+                    try { window.Height = height; }
+                    finally { window.Book.Change(i => i with { Hosts = [.. i.Hosts.Where(h => h.Id != slow.Id)] }); }
+                }
             }
-            Require(had == 0 && window.Current == silent && remote.State == TabState.Connected, $"the connection beside the one in front had the keyboard at {had} looks after asking for it");
-
-            // The places change with the window. While a line is held the picture keeps its size.
-            var held = remote.HolderSize;
-            remote.HoldSize(true);
-            window.Height = height - 60;
-            await Task.Delay(1000);
-            Require(remote.HolderSize == held && !IsIn(remote), "a picture that is to keep its size changed it");
-            remote.HoldSize(false);
-            Require(await Until(5, () => remote.HolderSize.Height < held.Height && IsIn(remote)), "a picture does not take the size of its place after it was held");
-            window.Height = height;
-            Require(await Until(5, () => remote.HolderSize == held && IsIn(remote)), "a picture does not follow the size of its place");
-
-            Put();
             Require(await Until(10, () => remote.HolderSize == alone), "back in one place the picture does not have its size again");
             Require(remote.ProcessId == process && remote.State == TabState.Connected, "side by side ended the first connection, or made it anew");
             if (problems.Count == failed) Ran(step);
-
-            // Closes the silent one, which gives one place again, and takes its host out of the list.
-            void Put()
-            {
-                window.Close(silent);
-                window.Height = height;
-                window.Book.Change(i => i with { Hosts = [.. i.Hosts.Where(h => h.Id != slow.Id)] });
-            }
         }
 
         // The bar of full screen closes the tab, and with that the connection. It has no button that only disconnects.

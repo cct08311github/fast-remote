@@ -163,16 +163,41 @@ public sealed class EdgeRuleTests
         Assert.Equal(kept, (snippet with { Text = written }).Text);
     }
 
+    [Theory]
+    [InlineData(0, false, false, null)]
+    [InlineData(0, true, false, "資源回收筒")]
+    [InlineData(-1, false, false, "資源回收筒")]
+    [InlineData(0, false, true, "沒有刪除")]
+    [InlineData(-1, true, true, "沒有刪除")]
+    public void TheReportDistinguishesAnAbsentItemFromOneThatRemains(int result, bool aborted, bool isThere, string? words)
+    {
+        var answer = FileWork.RecycleResult(result, aborted, isThere);
+        if (words is null) Assert.Null(answer);
+        else Assert.Contains(words, answer);
+    }
+
     [Fact]
     public void APathThroughALinkedFolderIsFound()
     {
-        var root = Path.Combine(AppContext.BaseDirectory, "linked-" + Guid.NewGuid().ToString("N"));
+        var location = new DirectoryInfo(AppContext.BaseDirectory);
+        var path = location.Root.FullName;
+        foreach (var name in location.FullName[path.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var next = new DirectoryInfo(Path.Combine(path, name));
+            path = next.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? next.FullName;
+        }
+        var root = Path.Combine(path, "linked-" + Guid.NewGuid().ToString("N"));
         try
         {
             var real = Directory.CreateDirectory(Path.Combine(root, "real", "sub")).FullName;
             File.WriteAllText(Path.Combine(real, "file"), "made up");
             var link = Path.Combine(root, "link");
-            Directory.CreateSymbolicLink(link, Path.Combine(root, "real"));
+            try { Directory.CreateSymbolicLink(link, Path.Combine(root, "real")); }
+            catch (Exception problem) when (OperatingSystem.IsWindows() &&
+                problem is UnauthorizedAccessException or IOException { HResult: unchecked((int)0x80070522) })
+            {
+                Assert.Fail("Windows did not allow this account to create a link. The link check could not run.");
+            }
             Assert.False(FileWork.IsThroughLink(Path.Combine(real, "file")));
             Assert.True(FileWork.IsThroughLink(Path.Combine(link, "sub")));
             Assert.True(FileWork.IsThroughLink(Path.Combine(link, "sub", "file")));
