@@ -50,7 +50,7 @@ public interface ICommandLink : IDisposable
     Task<CommandOutput> Run(string command, TimeSpan limit, CancellationToken stop);
 }
 
-public enum CommandProblem { WrongSignIn, ServerUnknown, ServerChanged, Unreachable, NoCommonSecurity, KeyFile, KeyFileLocked, Other }
+public enum CommandProblem { WrongSignIn, AnotherStep, ServerUnknown, ServerChanged, Unreachable, NoCommonSecurity, KeyFile, KeyFileLocked, Other }
 
 /// <summary>No connection was made.</summary>
 public sealed class CommandConnectFailure(CommandProblem problem, bool signInBegan, Exception? inner = null) : Exception($"No connection: {problem}.", inner)
@@ -286,7 +286,7 @@ public sealed class CommandRun
         {
             // Nothing that fails here may leave the others waiting.
             try { link?.Dispose(); }
-            catch (Exception problem) when (problem is not OutOfMemoryException) { _world.Failed(problem); }
+            catch (Exception problem) when (problem is not OutOfMemoryException) { Report(problem); }
             stop.Dispose();
             host.Cancel = null;
             Pump();
@@ -298,10 +298,15 @@ public sealed class CommandRun
     {
         // Nothing to say when the result of the sign-in has been told already.
         _world.SignIns.Over(host, !mayBeSent);
-        _world.Failed(problem);
+        Report(problem);
         if (host.State == CommandState.Done) return;
-        try { NotRun(host, "沒有執行：未預期的錯誤"); }
-        catch (Exception again) when (again is not OutOfMemoryException) { /* The result is set; only showing it failed. */ }
+        NotRun(host, "沒有執行：未預期的錯誤");
+    }
+
+    private void Report(Exception problem)
+    {
+        try { _world.Failed(problem); }
+        catch (Exception again) when (again is not OutOfMemoryException) { /* A notification must not prevent cleanup. */ }
     }
 
     private void NotConnected(CommandHost host, Exception problem, bool isFirst)
@@ -312,10 +317,13 @@ public sealed class CommandRun
         if (failure?.Problem == CommandProblem.WrongSignIn && target.WithPassword && passwordSent)
         {
             // Marked first, so that nothing starts with it in between.
-            _world.Refused(target.Account);
-            _world.SignIns.Over(host, false);
-            NotRun(host, $"登入被拒絕：主機不接受帳號「{target.Account.Name}」的密碼。密碼只送出一次，沒有重試");
-            StopRefused(target.Account);
+            try
+            {
+                _world.Refused(target.Account);
+                _world.SignIns.Over(host, false);
+                NotRun(host, $"登入被拒絕：主機不接受帳號「{target.Account.Name}」的密碼。密碼只送出一次，沒有重試");
+            }
+            finally { StopRefused(target.Account); }
             return;
         }
         // When nobody knows, for example after a cancel, the password counts as sent.
@@ -327,6 +335,7 @@ public sealed class CommandRun
             CommandProblem.WrongSignIn => "登入被拒絕，沒有重試",
             CommandProblem.ServerUnknown => "沒有執行：主機身分還沒確認，請先連線一次",
             CommandProblem.ServerChanged => "沒有執行：主機身分和之前不同",
+            CommandProblem.AnotherStep => "主機要求額外的登入步驟，沒有執行",
             CommandProblem.Unreachable => "主機沒有回應，沒有執行",
             CommandProblem.NoCommonSecurity => "主機的加密方式太舊，沒有連線",
             CommandProblem.KeyFile => "金鑰檔無法使用",
@@ -382,6 +391,7 @@ public sealed class CommandRun
     private void Finish(CommandHost host, CommandResult result)
     {
         (host.State, host.Result, host.Turn) = (CommandState.Done, result, null);
-        Updated?.Invoke();
+        try { Updated?.Invoke(); }
+        catch (Exception problem) when (problem is not OutOfMemoryException) { Report(problem); }
     }
 }

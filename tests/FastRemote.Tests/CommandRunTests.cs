@@ -44,7 +44,7 @@ public sealed class CommandRunTests
         public List<Account> RefusedOnes { get; } = [];
         public List<string> Log { get; } = [];
         public List<Exception> Failures { get; } = [];
-        public bool FailsToMark;
+        public bool FailsToMark, FailsToReport;
         public CommandRun? Run;
         private readonly Queue<long> _starts = new();
 
@@ -58,7 +58,11 @@ public sealed class CommandRunTests
             Now = Now with { Accounts = [.. Now.Accounts.Select(a => a.Id == tried.Id ? a with { Refused = true } : a)] };
         }
 
-        public void Failed(Exception problem) => Failures.Add(problem);
+        public void Failed(Exception problem)
+        {
+            Failures.Add(problem);
+            if (FailsToReport) throw new IOException("reporting");
+        }
 
         public Task<ICommandLink> Connect(CommandTarget target, CancellationToken stop)
         {
@@ -131,6 +135,21 @@ public sealed class CommandRunTests
     }
 
     [Fact]
+    public async Task AnotherSignInStepDoesNotMarkTheAccountOrLetOthersThrough()
+    {
+        var world = new World();
+        var account = world.Add("a", 3);
+        var run = world.Start();
+        world.Of("a0").Connected.SetException(new CommandConnectFailure(CommandProblem.AnotherStep, signInBegan: true));
+        await Until(() => run.IsOver);
+        world.Later();
+        Assert.Empty(world.RefusedOnes);
+        Assert.False(world.SignIns.IsRefused(account.Id));
+        Assert.Single(world.Attempts);
+        Assert.Contains("額外", Host(run, "a0").Result!.Why);
+    }
+
+    [Fact]
     public async Task ARefusedPasswordThatWasSentStopsTheOthers()
     {
         var world = new World();
@@ -191,6 +210,40 @@ public sealed class CommandRunTests
         Assert.Single(world.Attempts);
         Assert.Single(world.Failures);
         Assert.Equal("沒有執行：未預期的錯誤", Host(run, "a0").Result!.Why);
+    }
+
+    [Fact]
+    public async Task AFailureToMarkAfterAnEarlierSuccessStillStopsOnlyTheRefusedVersion()
+    {
+        var world = new World { FailsToMark = true };
+        var account = world.Add("a", 4);
+        world.SignIns.Worked(account.Id);
+        var run = world.Start();
+        Assert.Equal(2, world.Attempts.Count);
+        run.StopRefused(account with { Secret = [7] });
+        Assert.All(world.Attempts, a => Assert.False(a.Stop.IsCancellationRequested));
+        world.Of("a0").Connected.SetException(new CommandConnectFailure(CommandProblem.WrongSignIn, signInBegan: true));
+        await Until(() => run.IsOver);
+        world.Later();
+        Assert.True(world.Of("a1").Stop.IsCancellationRequested);
+        Assert.Equal(2, world.Attempts.Count);
+        Assert.Single(world.Failures);
+        Assert.All(run.Hosts, h => Assert.Equal(CommandEnd.NotRun, h.Result!.End));
+    }
+
+    [Fact]
+    public async Task ResultsAndCancellationSurviveDisplayAndReportingFailures()
+    {
+        var world = new World { FailsToReport = true };
+        world.Add("a", 4, keyFile: "key.test", secret: false);
+        var fail = false;
+        var run = world.Start(updated: () => { if (fail) throw new IOException("display"); });
+        fail = true;
+        run.StopAll();
+        await Until(() => run.IsOver);
+        Assert.All(world.Attempts, a => Assert.True(a.Stop.IsCancellationRequested));
+        Assert.Equal(4, world.Failures.Count);
+        Assert.Equal(2, world.Attempts.Count);
     }
 
     [Fact]
@@ -442,10 +495,24 @@ public sealed class CommandRunTests
         var world = new World();
         world.Add("a", 1);
         var host = world.Now.Hosts[0];
-        string? Why(Inventory now, Host of, KeyFileState key = KeyFileState.Fine, bool refused = false) => CommandRun.WhyNot(now, of, _ => refused, key);
+        string? Why(Inventory now, Host of, KeyFileState key = KeyFileState.Fine, bool refused = false)
+        {
+            var reason = CommandRun.WhyNot(now, of, _ => refused, key);
+            var indexed = new HostLookup(now).For(of);
+            Assert.Equal(reason, CommandRun.WhyNot(indexed, of, _ => refused, key));
+            if (reason is null) Assert.Equal(CommandRun.TargetOf(now, of), CommandRun.TargetOf(indexed, of));
+            return reason;
+        }
         Assert.Contains("身分還沒確認", Why(world.Now, host));
         var known = world.Now with { Servers = [new("a0.test", 22, "ssh-ed25519", "f")] };
         Assert.Null(Why(known, host));
+        var group = known.Groups[0] with { Account = host.Account };
+        var other = known.Accounts[0] with { Id = Guid.NewGuid() };
+        Assert.Null(Why(known with
+        {
+            Groups = [group], Accounts = [other, .. known.Accounts],
+            Servers = [new("A0.TEST", 22, "ssh-ed25519", "f"), new("a0.test", 2222, "ssh-ed25519", "g")],
+        }, host with { Account = null }));
         Assert.Contains("兩個不同", Why(known with { Servers = [.. known.Servers, new("a0.test", 22, "ssh-ed25519", "g")] }, host));
         Assert.Contains("拒絕", Why(known, host, refused: true));
         Assert.Contains("沒有同意", Why(known with { Hosts = [host with { Allowed = null }] }, host with { Allowed = null })?.Replace("還沒有", "沒有"));

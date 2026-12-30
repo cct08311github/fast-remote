@@ -43,6 +43,7 @@ public sealed class TerminalFindTests(ITestOutputHelper output)
     [InlineData("abcdef\e[1;1H\e[P", "0000")]
     [InlineData("abcdef\e[1;1H\e[@", "0000")]
     [InlineData("abcdef\e[2J", "0000")]
+    [InlineData("abcdef\e[2;1H\e[Jxy", "0000")]
     [InlineData("abcdef\ec", "0000")]
     // The lines under it change places.
     [InlineData("abcdef\e[2;1H\e[L", "0000")]
@@ -246,14 +247,124 @@ public sealed class TerminalFindTests(ITestOutputHelper output)
     // The cursor of the first screen is low, so that lines at its top are dropped, or high, so that none is.
     [InlineData("", false)]
     [InlineData("\e[H", true)]
-    public void Lines_dropped_under_the_other_screen_end_the_line_in_the_history(string move, bool goesOn)
+    public void Lines_dropped_under_the_other_screen_stay_in_the_history(string move, bool goesOn)
     {
         var (screen, parser) = New(5, 4);
         Take(parser, "abcdefg\r\n\r\n\r\n" + move + "\e[?1049h");
         screen.Resize(5, 3);
         Take(parser, "\e[?1049l");
-        Assert.Equal(1, screen.HistoryCount);
+        Assert.Equal(goesOn ? 1 : 2, screen.HistoryCount);
         Assert.Equal(goesOn, screen.IsWrapped(-1));
+        Assert.True(screen.IsWrapped(-screen.HistoryCount));
+        Assert.Single(Search(screen, "abcdefg").Matches);
+    }
+
+    [Fact]
+    public void The_right_edge_comes_back_unless_the_line_was_edited()
+    {
+        var (screen, parser) = New(12, 4);
+        Take(parser, "a中tail\r\nb中tail\r\nc中tail");
+        screen.Resize(2, 4);
+        Assert.Empty(Search(screen, "tail").Matches);
+        Assert.Equal(' ', screen.Line(0)[1].Text);
+        Take(parser, "\e[2;1Hq\e[3;1H\e[K");
+        screen.Resize(1, 4);
+        screen.Resize(4, 4);
+        screen.Resize(12, 4);
+        Assert.Single(Search(screen, "a中tail").Matches);
+        Assert.Single(Search(screen, "tail").Matches);
+        Assert.Equal('q', screen.Line(1)[0].Text);
+        Assert.Empty(Search(screen, "c中").Matches);
+    }
+
+    [Theory]
+    [InlineData(12, false)]
+    [InlineData(6, false)]
+    [InlineData(6, true)]
+    [InlineData(12, true)]
+    public void An_untouched_line_keeps_the_insertion_point(int columns, bool other)
+    {
+        var (screen, parser) = New(columns, 3);
+        Take(parser, "abcdef");
+        screen.Resize(3, 3);
+        Assert.Equal(2, screen.CursorColumn);
+        if (other) Take(parser, "\e[?1049h");
+        screen.Resize(4, 3);
+        if (other) Take(parser, "\e[?1049l");
+        screen.Resize(12, 3);
+        Assert.Equal(6, screen.CursorColumn);
+        Take(parser, "g");
+        Assert.Single(Search(screen, "abcdefg").Matches);
+    }
+
+    [Theory]
+    [InlineData("\r", 0)]
+    [InlineData("\n", 2)]
+    [InlineData("\e[K", 2)]
+    [InlineData("\e[2G", 1)]
+    public void Moving_or_editing_while_narrow_retires_the_original_column(string change, int column)
+    {
+        var (screen, parser) = New(12, 3);
+        Take(parser, "abcdef");
+        screen.Resize(3, 3);
+        Take(parser, change);
+        screen.Resize(12, 3);
+        Assert.Equal(column, screen.CursorColumn);
+    }
+
+    [Fact]
+    public void History_is_searchable_only_while_in_view_including_both_cells_of_a_wide_character()
+    {
+        var (screen, parser) = New(12, 2);
+        Take(parser, "ab中secret\r\n");
+        screen.Resize(3, 2);
+        Take(parser, "\r\n");
+        Assert.Equal(1, screen.HistoryCount);
+        Assert.Equal(2, screen.Line(-1).Length);
+        Assert.Single(Search(screen, "ab").Matches);
+        Assert.Empty(Search(screen, "中").Matches);
+        Assert.Empty(Search(screen, "secret").Matches);
+        screen.Resize(4, 2);
+        Assert.Single(Search(screen, "中").Matches);
+        Assert.Empty(Search(screen, "secret").Matches);
+        screen.Resize(12, 2);
+        Assert.Single(Search(screen, "ab中secret").Matches);
+    }
+
+    [Fact]
+    public void The_main_screen_keeps_the_width_and_the_output_above_it()
+    {
+        var (screen, parser) = New(12, 4);
+        Take(parser, "one-right\r\ntwo-right\r\nthree-right\r\nfour-right\e[?1049hother");
+        screen.Resize(3, 3);
+        screen.Resize(2, 2);
+        screen.Resize(12, 4);
+        Take(parser, "\e[?1049l");
+        Assert.Equal(2, screen.HistoryCount);
+        Assert.Equal(4, Search(screen, "-right").Matches.Count);
+        Assert.Empty(Search(screen, "other").Matches);
+    }
+
+    [Fact]
+    public void Erasing_from_the_start_of_a_row_ends_the_previous_one()
+    {
+        var screen = Show("abcdef\e[2;1H\e[Jxy");
+        Assert.False(screen.IsWrapped(0));
+        Assert.Empty(Search(screen, "exy").Matches);
+        Assert.Single(Search(screen, "xy").Matches);
+    }
+
+    [Theory]
+    [InlineData(true, "abcd x")]
+    [InlineData(false, "bcd x")]
+    public void A_filler_moved_into_the_middle_counts_as_a_space(bool widen, string expected)
+    {
+        var (screen, parser) = New(5, 3);
+        Take(parser, "abcd主");
+        if (widen) screen.Resize(6, 3);
+        Take(parser, widen ? "\e[1;6Hx" : "\e[H\e[P\e[1;5Hx");
+        Assert.Single(Search(screen, expected).Matches);
+        Assert.Empty(Search(screen, "dx").Matches);
     }
 
     [Fact]

@@ -95,6 +95,7 @@ internal sealed class CommandWindow : Window, ICommandWorld
     /// <summary>For the self-test: stands in for the connection and the servers.</summary>
     public Func<CommandTarget, CancellationToken, Task<ICommandLink>>? Connector { get; set; }
     public CommandRun? Run => _run;
+    internal bool CheckingKeys => _keys.Values.Contains(KeyFileState.Unknown);
     public TextBox CommandBox => _command;
     public IReadOnlyCollection<Guid> Checked => _checked;
 #endif
@@ -137,6 +138,7 @@ internal sealed class CommandWindow : Window, ICommandWorld
             var problem = failure.Problem switch
             {
                 SshProblem.WrongSignIn => CommandProblem.WrongSignIn,
+                SshProblem.AnotherStep => CommandProblem.AnotherStep,
                 SshProblem.ServerNotAccepted => CommandProblem.ServerUnknown,
                 SshProblem.ServerChanged => CommandProblem.ServerChanged,
                 SshProblem.Unreachable => CommandProblem.Unreachable,

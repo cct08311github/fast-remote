@@ -5,6 +5,7 @@ public sealed partial class Transfer
     private const int Private = 6 * 64; // 0600
     // Less than this is sent again: a match of so little says too little about what was opened.
     private const int LeastContinued = 64 * 1024;
+    private const string VerifyRename = "連線在改名時中斷，請確認主機上的檔案";
     private const string Appeared = "同名檔案剛剛出現", NotReplaced = "原本的檔案已經改變，沒有覆寫", Owner = "會改變這個檔案的擁有者，所以沒有覆寫";
 
     private async Task<string?> UploadFile(IRemoteFiles remote, TransferFile file, CancellationToken stop)
@@ -26,12 +27,13 @@ public sealed partial class Transfer
             {
                 await Remove(remote, file, stop).ConfigureAwait(false);
                 Progress(file, length);
-                return null;
+                file.Naming = false;
+                return file.Part is null ? null : "檔案內容相符，但暫存檔未能移除";
             }
             if (file.Part is not null && await remote.Find(file.Part, stop).ConfigureAwait(false) is null)
             {
                 file.Part = null;
-                throw new Failed("連線在改名時中斷，請確認主機上的檔案");
+                throw new Failed(VerifyRename);
             }
             file.Naming = false;
         }
@@ -75,10 +77,13 @@ public sealed partial class Transfer
                 await part.SetMode(there.Mode, stop).ConfigureAwait(false);
             }
             else await part.SetMode(file.UsualMode!.Value, stop).ConfigureAwait(false);
+            await part.Complete(stop).ConfigureAwait(false);
         }
 
         // The rename goes by path, so what is at the path now must still be a file like the one that was written.
-        if (await remote.Find(file.Part!, stop).ConfigureAwait(false) is not { Kind: RemoteKind.File } last || last.Size != length) throw new Failed(Changed);
+        await RequireRemoteFolder(remote, folder, stop).ConfigureAwait(false);
+        if (await remote.Find(file.Part!, stop).ConfigureAwait(false) is not { Kind: RemoteKind.File } last ||
+            last.Path != file.Part || last.Size != length) throw new Failed(Changed);
         if (file.Plan.Replaces)
         {
             // Looked at again, as close to the step as can be.
@@ -93,6 +98,7 @@ public sealed partial class Transfer
             try { await remote.MoveNew(file.Part!, to, stop).ConfigureAwait(false); }
             catch (RemoteFault fault) when (fault.Problem == RemoteProblem.Exists) { throw new Failed(Appeared); }
         }
+        file.Part = null;
         file.Naming = false;
         return null;
     }
@@ -156,11 +162,14 @@ public sealed partial class Transfer
             var keep = false;
             try
             {
+                if (await remote.Find(path, stop).ConfigureAwait(false) is not { Kind: RemoteKind.File } before || before.Path != path)
+                    throw new RemoteFault(RemoteProblem.Gone, "The unfinished file changed.");
                 part = await remote.Reopen(path, stop).ConfigureAwait(false);
                 // Only what the open file says and holds counts, since the path can lead elsewhere by now.
                 var there = await part.Look(stop).ConfigureAwait(false);
                 if (there.Kind == RemoteKind.File && there.Size >= LeastContinued && there.Size <= length
-                    && await SameEnd(part.Read, source, there.Size, UnderWay, stop).ConfigureAwait(false))
+                    && await SameEnd(part.Read, source, there.Size, UnderWay, stop).ConfigureAwait(false)
+                    && await remote.Find(path, stop).ConfigureAwait(false) == before)
                 {
                     // It may have had its last mode already.
                     await part.SetMode(Private, stop).ConfigureAwait(false);
@@ -175,7 +184,12 @@ public sealed partial class Transfer
                 if (!keep && part is not null) await part.DisposeAsync().ConfigureAwait(false);
             }
         }
-        if (await remote.Find(path, stop).ConfigureAwait(false) is { } old && old.Kind != RemoteKind.Folder) await remote.Delete(old, stop).ConfigureAwait(false);
+        if (await remote.Find(path, stop).ConfigureAwait(false) is { } old)
+        {
+            if (old.Path != path || old.Kind == RemoteKind.Folder) throw new Failed(Changed);
+            await remote.Delete(old, stop).ConfigureAwait(false);
+        }
+        await RequireRemoteFolder(remote, RemotePath.Parent(path), stop).ConfigureAwait(false);
         file.Part = null;
         Progress(file, 0);
         return (null, 0);

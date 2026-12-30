@@ -154,8 +154,21 @@ public sealed class FileListTests : IDisposable
     {
         var home = At("home");
         Assert.Equal(home, FileList.LocalTyped("~", _folder, home));
-        Assert.Equal(At("home" + Path.DirectorySeparatorChar + "x"), FileList.LocalTyped(" ~/x ", _folder, home));
+        Assert.Equal(At("home" + Path.DirectorySeparatorChar + "x"), FileList.LocalTyped(" ~/x", _folder, home));
         Assert.Equal(At("sub"), FileList.LocalTyped("sub", _folder, home));
+        Assert.Equal(At("sub"), FileList.LocalTyped("sub" + Path.DirectorySeparatorChar, _folder, home));
+        var root = Path.GetPathRoot(_folder)!;
+        Assert.Equal(root, FileList.LocalTyped(root, _folder, home));
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (var name in new[] { "sub.", "sub ", @"sub.\inner", @"sub \inner" })
+            {
+                Assert.Null(FileList.LocalTyped(name, _folder, home));
+                Assert.Throws<PlanRefused>(() => FileList.ReadLocal(At(name), None));
+            }
+            Assert.Equal(Path.GetPathRoot(@"\\server\share\"), FileList.LocalTyped(@"\\server\share\", _folder, home));
+        }
+        else Assert.Equal(At("home/x"), FileList.LocalTyped(" ~/x ", _folder, home));
         Assert.Null(FileList.LocalTyped("  ", _folder, home));
         Assert.Null(FileList.LocalTyped("a\0b", _folder, home));
     }

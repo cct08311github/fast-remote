@@ -78,6 +78,25 @@ public sealed class DataReviewTests : IDisposable
         Assert.Equal(shares, FastRemote.Rdp.ProtocolJson.ReadCommand(line)!.Settings!.Clipboard);
     }
 
+    [Fact]
+    public void SavedNamesAreReadableWithoutChangingSignInFields()
+    {
+        var wide = new string('g', 300);
+        var before = new Inventory
+        {
+            Groups = [new() { Id = Guid.NewGuid(), Name = wide + "\u200b" }],
+            SmartGroups = [new() { Id = Guid.NewGuid(), Name = "a\u202eb" }],
+            Accounts = [new() { Id = Guid.NewGuid(), Name = "\u200b", User = "u", Domain = "d" }],
+        };
+        Store().Save(before);
+        var after = Store().Load().Inventory;
+        Assert.Equal(wide, Assert.Single(after.Groups).Name);
+        Assert.Equal("ab", Assert.Single(after.SmartGroups).Name);
+        Assert.Equal(before.Accounts[0] with { Name = "未命名帳號" }, Assert.Single(after.Accounts));
+        Assert.Equal("echo hi", Snippet.Title("\u200b", " \necho hi\nnext"));
+        Assert.Equal("keep", Snippet.Title("keep", "other"));
+    }
+
     // M2
     [Fact]
     public void AChangedFileLosesApprovalsAndKeyFiles()

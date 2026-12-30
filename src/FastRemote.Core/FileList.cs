@@ -49,6 +49,8 @@ public static class FileList
     /// <exception cref="UnauthorizedAccessException">The folder may not be read.</exception>
     public static FolderList ReadLocal(string folder, CancellationToken stop)
     {
+        if (OperatingSystem.IsWindows() && FileNames.AnyLosesItsEnd(folder))
+            throw new PlanRefused("資料夾名稱結尾有點或空白，Windows 可能開啟另一個資料夾。");
         var items = new List<FileEntry>();
         var cut = false;
         foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos("*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false }))
@@ -110,11 +112,12 @@ public static class FileList
     {
         var text = typed.Trim();
         if (text.Length == 0 || text.Contains('\0')) return null;
+        if (OperatingSystem.IsWindows() && FileNames.AnyLosesItsEnd(typed)) return null;
         if (text == "~" || text.StartsWith("~/", StringComparison.Ordinal) || text.StartsWith("~" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             text = Path.Join(home, text[1..]);
         // "C:" alone would be the folder that the program was last in on that drive.
         if (OperatingSystem.IsWindows() && text is [_, ':']) text += Path.DirectorySeparatorChar;
-        try { return Path.GetFullPath(text, current); }
+        try { return Path.TrimEndingDirectorySeparator(Path.GetFullPath(text, current)); }
         catch (Exception problem) when (problem is ArgumentException or PathTooLongException or NotSupportedException) { return null; }
     }
 

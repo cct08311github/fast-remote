@@ -215,7 +215,17 @@ public sealed partial class Store(string folder, IProtection protection)
     private static Inventory WithCleanNames(Inventory inventory)
     {
         static string Name(Host host) => Core.Clean.Text(host.Name) is { Length: > 0 } name ? name : Core.Clean.Text(host.Address);
-        return inventory.Hosts.All(h => Name(h) == h.Name) ? inventory : inventory with { Hosts = [.. inventory.Hosts.Select(h => h with { Name = Name(h) })] };
+        static string Display(string text, string fallback) => Core.Clean.Text(text, text.Length) is { Length: > 0 } shown ? shown : fallback;
+        var result = inventory;
+        if (inventory.Hosts.Any(h => Name(h) != h.Name))
+            result = result with { Hosts = [.. inventory.Hosts.Select(h => h with { Name = Name(h) })] };
+        if (inventory.Groups.Any(g => Display(g.Name, "未命名群組") != g.Name))
+            result = result with { Groups = [.. inventory.Groups.Select(g => g with { Name = Display(g.Name, "未命名群組") })] };
+        if (inventory.Accounts.Any(a => Display(a.Name, "未命名帳號") != a.Name))
+            result = result with { Accounts = [.. inventory.Accounts.Select(a => a with { Name = Display(a.Name, "未命名帳號") })] };
+        if (inventory.SmartGroups.Any(g => Display(g.Name, "未命名群組") != g.Name))
+            result = result with { SmartGroups = [.. inventory.SmartGroups.Select(g => g with { Name = Display(g.Name, "未命名群組") })] };
+        return result;
     }
 
     // JSON can put null where the program never does.

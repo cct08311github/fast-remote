@@ -186,7 +186,7 @@ internal static partial class RecycleBin
                 return destroyed ? null : "沒有刪除完；裡面有些項目已刪除，但沒有進資源回收筒";
             }
             if (sink.Refused) return "放不進資源回收筒，沒有刪除";
-            return result < 0 || aborted || isThere ? "沒有刪除（已取消、使用中，或沒有權限）" : null;
+            return FileWork.RecycleResult(result, aborted, isThere);
         }
         finally
         {

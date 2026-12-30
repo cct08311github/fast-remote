@@ -39,9 +39,8 @@ internal static class MarkedCopy
         return box;
     }
 
-    public static async Task<bool> Put(Control from, string text)
+    internal static DataTransferItem ForClipboard(string text)
     {
-        if (text.Length == 0 || TopLevel.GetTopLevel(from)?.Clipboard is not { } clipboard) return false;
         var item = DataTransferItem.CreateText(text);
         if (OperatingSystem.IsWindows())
         {
@@ -49,8 +48,17 @@ internal static class MarkedCopy
             foreach (var name in new[] { "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard" })
                 item.Set(DataFormat.CreateBytesPlatformFormat(name), new byte[4]);
         }
+        return item;
+    }
+
+    public static async Task<bool> Put(Control from, string text)
+    {
+#if FASTREMOTE_CHECKS
+        if (Program.IsSelfTest) return false;
+#endif
+        if (text.Length == 0 || TopLevel.GetTopLevel(from)?.Clipboard is not { } clipboard) return false;
         var data = new DataTransfer();
-        data.Add(item);
+        data.Add(ForClipboard(text));
         try { await clipboard.SetDataAsync(data); }
         catch (Exception problem) when (problem is System.Runtime.InteropServices.COMException or TimeoutException) { return false; }
         return true;
