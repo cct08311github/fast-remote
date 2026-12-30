@@ -123,8 +123,10 @@ internal sealed class SnippetList : Border
         else _edit();
     }
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test.</summary>
     public TextBox Box => _filter;
     public IReadOnlyList<Snippet?> Shown => _shown;
     public int Chosen => _list.SelectedIndex;
+#endif
 }

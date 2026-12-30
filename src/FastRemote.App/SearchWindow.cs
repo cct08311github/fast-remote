@@ -73,8 +73,10 @@ internal sealed class SearchWindow : Window
     /// <summary>How often it moved off a prompt since it was opened.</summary>
     public int Moved { get; set; }
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test.</summary>
     public string Typed => _text.Text ?? "";
+#endif
 
     public void Open(string start)
     {

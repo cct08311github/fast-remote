@@ -8,8 +8,10 @@ internal sealed partial class MainWindow
 {
     private CommandWindow? _commands;
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test.</summary>
     public CommandWindow? Commands => _commands;
+#endif
 
     /// <summary>
     /// Opens the window that runs a command, or brings it up. There is one at a time.

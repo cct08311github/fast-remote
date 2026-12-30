@@ -4,6 +4,12 @@ using System.Runtime.InteropServices;
 using FastRemote.Rdp;
 using FastRemote.WindowsCheck;
 
+if (args is ["--record-pair" or "--verify-pair", var artifacts, var commit, var run])
+{
+    ReleasePair.Check(artifacts, commit, run, record: args[0] == "--record-pair", log: Console.WriteLine);
+    return 0;
+}
+
 // Started by these checks as a connection process is, to try from the inside what one may do, see Probe.cs.
 if (args is ["--probe", .. var targets]) return Probe.Run(targets);
 // Runs the program against this computer itself. Arguments: the program, and a folder for pictures and measurements.
@@ -78,6 +84,41 @@ SessionEvent SignIn(Session session, double seconds = 90, SessionCommand? then =
     if (dialogs.Length > 0) Fact($"dialogs during the sign-in: {string.Join(", ", dialogs.Select(d => $"{d.Kind} at {d.At}"))}");
     Require(end.Kind == "signed in", $"The sign-in ended with \"{end.Kind}\" {end.Code}/{end.Extended}: {end.Text}");
     return end;
+}
+
+void WrongPassword(bool forTests)
+{
+    using var session = new Session(program, "wrong password", signsIn: true, forTests: forTests);
+    session.Ready();
+    var since = DateTime.Now;
+    session.Send(new SessionCommand("connect") { Settings = Settings("Wrong-" + Guid.NewGuid()) });
+    var end = session.Wait(40, "disconnected", "signed in");
+    // Windows writes its log a little later.
+    Thread.Sleep(4000);
+    var attempts = FailedSignIns(since);
+    Fact($"a wrong password ended with \"{end.Kind}\" {end.Code}/{end.Extended} \"{end.Text}\", {attempts} failed sign-ins in the Windows log");
+    Require(attempts == 1, $"{attempts} attempts instead of 1.");
+    Require(end.Kind == "disconnected", $"Ended with \"{end.Kind}\".");
+}
+
+if (args is [_, _, "--release", var checks])
+{
+    // Only the disposable runner and its existing sign-in fixture. No connection to a workstation.
+    ReleaseCheck.RequireFixture(host, user.Length != 0 && password.Length != 0);
+    ReleaseCheck.Verify(program, Path.GetFullPath(checks), results, Fact);
+    // Windows does not accept its own low-integrity client for a sign-in to itself.
+    using (var session = new Session(program, "release sign-in", signsIn: true, forTests: false))
+    {
+        session.Ready();
+        SignIn(session);
+        session.Send("disconnect");
+        session.Wait(15, "disconnected");
+    }
+    Fact("Release signed in to the runner and disconnected at ordinary integrity.");
+    WrongPassword(forTests: false);
+    Fact("Release reported the single rejected sign-in at ordinary integrity.");
+    File.WriteAllLines($"{results}/release.txt", facts);
+    return 0;
 }
 
 Check("The members of the control are where this program expects them", () =>
@@ -179,20 +220,7 @@ Check("A small start gets the size of the window after a slow sign-in", () =>
     session.Wait(15, "disconnected");
 });
 
-Check("A wrong password is sent once and reported", () =>
-{
-    using var session = new Session(program, "wrong password", signsIn: true);
-    session.Ready();
-    var since = DateTime.Now;
-    session.Send(new SessionCommand("connect") { Settings = Settings("Wrong-" + Guid.NewGuid()) });
-    var end = session.Wait(40, "disconnected", "signed in");
-    // Windows writes its log a little later.
-    Thread.Sleep(4000);
-    var attempts = FailedSignIns(since);
-    Fact($"a wrong password ended with \"{end.Kind}\" {end.Code}/{end.Extended} \"{end.Text}\", {attempts} failed sign-ins in the Windows log");
-    Require(attempts == 1, $"{attempts} attempts instead of 1.");
-    Require(end.Kind == "disconnected", $"Ended with \"{end.Kind}\".");
-});
+Check("A wrong password is sent once and reported", () => WrongPassword(forTests: true));
 
 Check("A server cannot talk the control out of CredSSP when there is a saved password", () =>
 {

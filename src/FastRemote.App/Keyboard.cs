@@ -124,6 +124,7 @@ internal static unsafe partial class Keyboard
     /// <summary>How often a connection had the keyboard that should not have had it. For the page with the results.</summary>
     public static int TakenBack { get; private set; }
 
+#if FASTREMOTE_CHECKS
     /// <summary>The highest count of grabs that any connection has reached, see <see cref="GrabRule{T}"/>. For the self-test.</summary>
     public static int MostGrabs => Grabs.Highest;
 
@@ -132,6 +133,7 @@ internal static unsafe partial class Keyboard
 
     /// <summary>Whether this process has undone a take-back once while the person typed here. For the self-test.</summary>
     public static bool HasUndone(int process) => Watchdog.Find(process) is { } connection && Grabs.HasUndone(connection, Environment.TickCount64);
+#endif
 
     /// <summary>The person chose the tab of this process, or clicked on its picture or its prompt.</summary>
     public static void PersonChose(int process)
@@ -382,6 +384,7 @@ internal static unsafe partial class Keyboard
         return DwmGetWindowAttribute(window, cloaked, &why, sizeof(int)) == 0 && why != 0;
     }
 
+#if FASTREMOTE_CHECKS
     private static long _traceStart;
     private static List<string>? _trace;
     private static string _noted = "";
@@ -428,6 +431,10 @@ internal static unsafe partial class Keyboard
         var name = stackalloc char[100];
         return new string(name, 0, GetClassNameW(window, name, 100));
     }
+#else
+    [System.Diagnostics.Conditional("FASTREMOTE_CHECKS")]
+    public static void Note(string what) { }
+#endif
 
     /// <summary>The keyboard is for a window of this program.</summary>
     public static void Here(TopLevel window)
@@ -573,7 +580,13 @@ internal static unsafe partial class Keyboard
                     if (isOvertaken()) break;
                 }
             },
-            () => open?.MayHaveKeyboard(true), () => Usable(shell), Note, (moved, wasRetried) =>
+            () => open?.MayHaveKeyboard(true), () => Usable(shell),
+#if FASTREMOTE_CHECKS
+            Note,
+#else
+            null,
+#endif
+            (moved, wasRetried) =>
             {
                 if (wasRetried) Retried++;
                 // Before anything below asks a connection to take it.
@@ -1091,12 +1104,14 @@ internal static unsafe partial class Keyboard
         return 1;
     }
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: how many windows count as lying over this one.</summary>
     public static int WindowsOver(nint window)
     {
         var area = stackalloc int[4];
         return GetWindowRect(window, area) == 0 ? -1 : Over(window, area).Windows.Count;
     }
+#endif
 
     /// <summary>
     /// Which windows lie over a part of this one, and whether those of this program leave nothing of it. A window of

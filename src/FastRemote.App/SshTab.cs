@@ -106,9 +106,11 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
     /// <summary>With another account the file tab is one too, and asks with the same name.</summary>
     public void OpenFiles() => Window.OpenFiles(Listed, Another, Typed);
     public bool ShowsTerminal => _screen.IsVisible;
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test.</summary>
     public FindBar Finder => _find;
     public SnippetList Snippets => _snippets;
+#endif
 
     private void Appearance()
     {
@@ -195,6 +197,7 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
     protected override Control Screen => _screen;
     public TerminalView View => _view;
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: shows output that no server sent.</summary>
     public void Pretend(string output)
     {
@@ -204,6 +207,7 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
         Set(TabState.Connected, "已連線");
         _view.Redraw();
     }
+#endif
 
     // The open connection
 
@@ -239,12 +243,14 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
         }
     }
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: a server that sends the same thing as fast as it can.</summary>
     public Task Flood(string what, CancellationToken stop)
     {
         var bytes = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(what, 32 * 1024 / what.Length)));
         return Task.Run(() => { while (!stop.IsCancellationRequested) Show(bytes); }, CancellationToken.None);
     }
+#endif
 
     private void ReadAll(Link link)
     {

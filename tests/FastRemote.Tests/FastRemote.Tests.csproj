@@ -3,10 +3,11 @@
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <NoWarn>$(NoWarn);xUnit1051</NoWarn>
+    <DefineConstants>$(DefineConstants);FASTREMOTE_CHECKS</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="xunit.v3" Version="4.0.4" />
-    <ProjectReference Include="../../src/FastRemote.Core/FastRemote.Core.csproj" />
+    <ProjectReference Include="../../src/FastRemote.Core/FastRemote.Core.csproj" AdditionalProperties="FastRemoteChecks=true" />
     <ProjectReference Include="../../src/FastRemote.Terminal/FastRemote.Terminal.csproj" />
   </ItemGroup>
   <ItemGroup>
@@ -19,5 +20,7 @@
     <Compile Include="../../src/FastRemote.Rdp/AppContainer.cs" />
     <!-- What the Windows checks decide about containers from what they read, without Windows. -->
     <Compile Include="../FastRemote.WindowsCheck/ContainerVerdict.cs" />
+    <Compile Include="../FastRemote.WindowsCheck/ReleaseVerdict.cs" />
+    <Compile Include="../FastRemote.WindowsCheck/ReleasePair.cs" />
   </ItemGroup>
 </Project>

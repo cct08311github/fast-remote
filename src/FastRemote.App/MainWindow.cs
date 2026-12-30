@@ -132,12 +132,14 @@ internal sealed partial class MainWindow : Window
     public FirstSignIns SignIns { get; } = new();
     public event Action? TabsChanged;
 
+#if FASTREMOTE_CHECKS
     /// <summary>What shows this tab in the strip, for the self-tests. Null when there is none.</summary>
     public Control? HeadOf(Tab tab) => _tabs.IndexOf(tab) is >= 0 and var at && at < _heads.Children.Count ? _heads.Children[at] : null;
 
     /// <summary>For the self-tests, which click where a press does nothing.</summary>
     public Control StatusLine => _foot;
     public Control Side => _sidebar;
+#endif
 
     public Tab? TabOf(Host host) => _tabs.FirstOrDefault(t => t.Host.Id == host.Id && !t.IsFiles);
     /// <summary>The tab for the files of this host, which can be there beside the other one.</summary>
@@ -567,8 +569,10 @@ internal sealed partial class MainWindow : Window
         }
         var open = Keyboard.MayOpen() ? Current : null;
         Keyboard.Allow(_tabs, open);
+#if FASTREMOTE_CHECKS
         if (Keyboard.Trace is not null)
             Keyboard.Note($"AllowKeyboard: {string.Join(", ", _tabs.Select((tab, i) => $"tab {i} {(tab == open ? "open" : "closed")}"))}");
+#endif
     }
 
     /// <summary>What is typed goes to this window itself, not to a terminal in it.</summary>

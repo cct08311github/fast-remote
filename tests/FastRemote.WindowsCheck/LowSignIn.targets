@@ -3,7 +3,7 @@
        TLS, which the product leaves out. This file is in no build unless a command names it:
 
          dotnet publish src/FastRemote.App ... -p:CustomAfterMicrosoftCommonTargets=(full path of this file)
-             -p:LowSignInChanged=true (and a folder of its own for what is built, with the artifacts-path switch)
+             -p:FastRemoteChecks=true -p:LowSignInChanged=true (and a folder of its own for what is built, with the artifacts-path switch)
 
        Then a copy of RdpControl.cs that differs in one value is compiled in the place of the product's file, and the
        program says so when the check runs it. The build stops if the line is not found. -->
@@ -14,6 +14,7 @@
     <Compile Remove="RdpControl.cs" />
   </ItemGroup>
   <Target Name="LowSignInNegotiate" BeforeTargets="CoreCompile" Condition="'$(MSBuildProjectName)' == 'FastRemote.Rdp' And '$(LowSignInChanged)' == 'true'">
+    <Error Condition="'$(FastRemoteChecks)' != 'true'" Text="Only the checks build may use LowSignInChanged." />
     <PropertyGroup>
       <NegotiateFrom>Set(target, PutNegotiateSecurity, false)</NegotiateFrom>
       <NegotiateTo>Set(target, PutNegotiateSecurity, true)</NegotiateTo>

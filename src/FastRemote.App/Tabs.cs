@@ -40,16 +40,20 @@ internal abstract class Tab : ISigningIn
     public bool Another { get; set; }
     /// <summary>In such a tab, the user name that was typed last, for the tab and for the next question. Never a password.</summary>
     public string? Typed { get; protected set; }
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: whether the attempt under way is one with a saved password.</summary>
     public bool UsesSavedPassword => _sent is not null;
+#endif
     public string HostName => Host.Name;
     public Panel Content { get; } = new() { Background = Look.Desk };
     public TabState State { get; private set; }
     public string Detail { get; private set; } = "";
     /// <summary>What the connection was given of this computer, as it was when the attempt began.</summary>
     public string Sharing { get; protected set; } = "";
+#if FASTREMOTE_CHECKS
     /// <summary>Title and text of the last card, for the self-test.</summary>
     public string CardText { get; private set; } = "";
+#endif
     private const string Waiting = "需要您回答";
     public virtual bool IsWaitingForAnswer => State == TabState.Connecting && Detail == Waiting;
     /// <summary>A tab for the files of a host, which can be there beside the usual one.</summary>
@@ -195,7 +199,9 @@ internal abstract class Tab : ISigningIn
     /// <summary>The remote screen is a window of its own that covers everything, so it goes away while there is a card.</summary>
     protected void ShowCard(string title, string text, params Control[] buttons)
     {
+#if FASTREMOTE_CHECKS
         CardText = $"{title}\n{text}";
+#endif
         Screen.IsVisible = false;
         var row = Look.Row(8, buttons);
         row.Margin = new Thickness(0, 10, 0, 0);

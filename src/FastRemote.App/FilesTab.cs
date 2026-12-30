@@ -147,6 +147,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
     public override bool IsBusy => _active is not null || _again is not null || _queue.Count > 0 || _work is not null || !_tidying.IsCompleted;
     protected override Control Screen => _screen;
 
+#if FASTREMOTE_CHECKS
     // For the self-test.
     public FilePane Local => _local;
     public FilePane Remote => _remote;
@@ -154,6 +155,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
     public bool IsTransferring => _timer.IsEnabled;
     public Button UploadButton => _upload;
     public Button DownloadButton => _download;
+#endif
 
     protected override void AfterListChanged() => _remote.Title.Text = Listed.Name;
 
@@ -355,6 +357,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         if (files.IsLost) LostConnection(link);
     }
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: a server in memory, and a made-up folder of this computer.</summary>
     public void Pretend(IRemoteFiles files, string? localFolder = null, string user = "demo")
     {
@@ -372,6 +375,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
     {
         if (_link is { } link) LostConnection(link);
     }
+#endif
 
     private Link Attach(IRemoteFiles files, IDisposable? owner)
     {

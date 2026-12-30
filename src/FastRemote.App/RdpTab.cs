@@ -275,15 +275,19 @@ internal sealed partial class RdpTab : Tab
         Set(TabState.Ended, ConnectLimit.Title);
     }
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: how the attempt ended, as the trial says it.</summary>
     public string? TrialEnd => _trial?.End;
 
     /// <summary>For the self-test: sees each report before the tab acts on it.</summary>
     public Action<SessionEvent>? Reported { get; set; }
+#endif
 
     private void Happened(SessionEvent report)
     {
+#if FASTREMOTE_CHECKS
         Reported?.Invoke(report);
+#endif
         _limit.Report(report.Kind);
         switch (report.Kind)
         {
@@ -317,10 +321,12 @@ internal sealed partial class RdpTab : Tab
                 IsAsking = false;
                 Set(State, State == TabState.Connected ? "已連線" : "連線中");
                 break;
+#if FASTREMOTE_CHECKS
             // Only a connection of a self-test sends these; from another one they are not kept.
             case "prompt shown" or "prompt answered" or "prompt closed" or "prompt keys" or "ime window" or "fronted" or "bar window":
                 if (RdpProcess.ForTests) TestPrompt = report;
                 break;
+#endif
             case "focus":
                 if (OperatingSystem.IsWindows() && _process is { } asked) Keyboard.FocusReported(asked, report.Code != 0, report.Text);
                 break;
@@ -342,7 +348,10 @@ internal sealed partial class RdpTab : Tab
                 NothingSent = !_wasIn && report.Code is (260 or 520 or 516);
                 var (title, text, wrongPassword) = RdpReasons.Explain(report.Code, report.Extended, _wasIn, _savedPassword,
                     // Asked only for the one code that it can explain.
-                    !RdpProcess.SignsInHere && report is { Code: 2308, Extended: 7 } && ThisComputer.Is(Host.Address));
+#if FASTREMOTE_CHECKS
+                    !RdpProcess.SignsInHere &&
+#endif
+                    report is { Code: 2308, Extended: 7 } && ThisComputer.Is(Host.Address));
                 if (RdpReasons.ShouldLog(report.Code, report.Extended, wrongPassword))
                 {
                     ErrorLog.Error(Stage.RdpDisconnected, report.Code);
@@ -428,6 +437,7 @@ internal sealed partial class RdpTab : Tab
     /// <summary>The open question for a user name and a password, for the self-test.</summary>
     public CredentialCard? Asking => _asking;
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: what the made-up prompt of the connection said last.</summary>
     public SessionEvent? TestPrompt { get; private set; }
 
@@ -436,6 +446,7 @@ internal sealed partial class RdpTab : Tab
 
     /// <summary>For the self-test.</summary>
     public void Send(SessionCommand command) => _process?.Send(command);
+#endif
 
     private void EndProcess()
     {

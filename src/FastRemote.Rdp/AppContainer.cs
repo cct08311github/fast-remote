@@ -60,6 +60,7 @@ public sealed unsafe partial class AppContainer : IDisposable
     public static AppContainer Create(Containers containers, string name, Func<string, bool>? withdraw = null) =>
         Create(containers, name, new WindowsProfiles(), withdraw);
 
+#if FASTREMOTE_CHECKS
     /// <summary>
     /// For the self-tests that reach their own servers on this computer: under the first of the fixed names whose record
     /// can be taken and has no profile. Where there is one, another self-test may be using it: no record of this attempt
@@ -79,6 +80,7 @@ public sealed unsafe partial class AppContainer : IDisposable
                 && number < Containers.TestNames) { }
         }
     }
+#endif
 
     /// <param name="recordIfThere">Whether the record stays when the profile was there already.</param>
     internal static AppContainer Create(Containers containers, string name, IContainerProfiles profiles, Func<string, bool>? withdraw = null,

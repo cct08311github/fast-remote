@@ -1,11 +1,12 @@
 name: low-sign-in
 
-# Before every release, started by hand: the published program with its whole main window signs in at low integrity
+# Before every release, the checks build with its whole main window signs in at low integrity
 # against a server in WSL that does not share the accounts of the computer. The first step reaches it through a relay on
 # the computer, so there the containers have test names and a loopback exemption, unlike a person's. The step of an
 # ordinary user goes straight to the server with the product's own containers, when it runs the changed build. The
 # program is the one that windows.yml built and checked for the same head commit and uploaded as FastRemote-trial; it is
-# not built again. So all jobs of windows.yml (label check-release) have to be green first. See
+# not built again. Check both downloaded packages against that build before using the checks build.
+# All jobs of windows.yml (label check-release) have to be green first. See
 # tests/FastRemote.WindowsCheck/LowSignIn.cs. It can be started by hand on a branch (workflow_dispatch with a ref), or
 # with the label on a pull request. Take the label off and put it on again for another run. GitHub starts nothing while
 # the head commit's message has [skip ci].
@@ -68,10 +69,12 @@ jobs:
           if ($LASTEXITCODE) { Stop-Here "the program of run $run could not be downloaded." }
           $found = @(Get-ChildItem artifacts/trial -Recurse -File -Filter FastRemote.exe)
           if ($found.Count -ne 1) { Stop-Here "run $run uploaded $($found.Count) files FastRemote.exe instead of one." }
-          New-Item artifacts/FastRemote -ItemType Directory | Out-Null
-          Copy-Item "$($found[0].DirectoryName)/*" artifacts/FastRemote -Recurse
+          gh run download $run -R $env:GITHUB_REPOSITORY -n FastRemote-release -D artifacts/release
+          if ($LASTEXITCODE) { Stop-Here "the release of run $run could not be downloaded." }
+          "WINDOWS_BUILD=$run" >> $env:GITHUB_ENV
+          "WINDOWS_COMMIT=$env:HEAD_SHA" >> $env:GITHUB_ENV
           "from run $run of the Windows build for commit $env:HEAD_SHA"
-          "FastRemote.exe sha256 $((Get-FileHash artifacts/FastRemote/FastRemote.exe -Algorithm SHA256).Hash)"
+          "FastRemote.exe sha256 $((Get-FileHash artifacts/trial/FastRemote/FastRemote.exe -Algorithm SHA256).Hash)"
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           global-json-file: global.json
@@ -79,6 +82,9 @@ jobs:
       - name: Build the check
         id: build
         run: dotnet build tests/FastRemote.WindowsCheck -c Release -o artifacts/check
+      - name: Verify the two packages from the same commit and Windows build
+        shell: pwsh
+        run: artifacts/check/FastRemote.WindowsCheck.exe --verify-pair artifacts $env:WINDOWS_COMMIT $env:WINDOWS_BUILD
       - name: Set up the server
         id: server
         shell: pwsh
@@ -90,7 +96,7 @@ jobs:
         run: |
           # The sentence of the last step says which program passed.
           function Say($sentence) { "LOW_SIGN_IN_RESULT=$sentence" >> $env:GITHUB_ENV }
-          artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote/FastRemote.exe artifacts/results/unchanged --low-sign-in
+          artifacts/check/FastRemote.WindowsCheck.exe artifacts/trial/FastRemote/FastRemote.exe artifacts/results/unchanged --low-sign-in
           if ($LASTEXITCODE -eq 0) { Say 'PASSED: the unchanged product (behind a relay: test container names, loopback exemption).'; exit 0 }
           $unchanged = $LASTEXITCODE
           # 3: this server's known refusal of a client that did not negotiate; the product that differs in one value then
@@ -102,7 +108,7 @@ jobs:
             '==== the product with one value changed, for information'
           }
           dotnet publish src/FastRemote.App -c Release -r win-x64 -o artifacts/FastRemote-changed --artifacts-path artifacts/build-changed `
-            "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/FastRemote.WindowsCheck/LowSignIn.targets" -p:LowSignInChanged=true
+            "-p:CustomAfterMicrosoftCommonTargets=$PWD/tests/FastRemote.WindowsCheck/LowSignIn.targets" -p:FastRemoteChecks=true -p:LowSignInChanged=true
           $changed = $LASTEXITCODE
           if (-not $changed) {
             artifacts/check/FastRemote.WindowsCheck.exe artifacts/FastRemote-changed/FastRemote.exe artifacts/results/changed --low-sign-in --changed
@@ -131,7 +137,7 @@ jobs:
           $changed = $env:LOW_SIGN_IN_BINARY -eq 'changed'
           $which = $changed ? 'the product with one value changed' : 'the unchanged product'
           $how = $changed ? 'straight to the server with its own containers' : 'through a relay, with test container names and a loopback exemption'
-          $folder = (Resolve-Path ($changed ? 'artifacts/FastRemote-changed' : 'artifacts/FastRemote')).Path
+          $folder = (Resolve-Path ($changed ? 'artifacts/FastRemote-changed' : 'artifacts/trial/FastRemote')).Path
           "the program for the ordinary user: $which"
           $results = (New-Item artifacts/results/standard-user/app -ItemType Directory -Force).Parent.FullName
           $name = 'frstandard'

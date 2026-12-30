@@ -15,4 +15,14 @@
     <NuGetAuditLevel>low</NuGetAuditLevel>
     <Version>0.1.2</Version>
   </PropertyGroup>
+  <!-- The product is the default. Only the checks opt in, including the projects they reference.
+       Keep their generated sources and binaries separate even in a mixed solution build. -->
+  <PropertyGroup Condition="'$(FastRemoteChecks)' == 'true'">
+    <DefineConstants>$(DefineConstants);FASTREMOTE_CHECKS</DefineConstants>
+    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
+    <ArtifactsPivots Condition="'$(ArtifactsPath)' != ''">$(Configuration.ToLowerInvariant())_checks</ArtifactsPivots>
+    <ArtifactsPivots Condition="'$(ArtifactsPath)' != '' And '$(RuntimeIdentifier)' != ''">$(ArtifactsPivots)_$(RuntimeIdentifier)</ArtifactsPivots>
+    <OutputPath Condition="'$(ArtifactsPath)' == ''">bin/$(Configuration)/checks/</OutputPath>
+    <IntermediateOutputPath Condition="'$(ArtifactsPath)' == ''">obj/$(Configuration)/checks/</IntermediateOutputPath>
+  </PropertyGroup>
 </Project>

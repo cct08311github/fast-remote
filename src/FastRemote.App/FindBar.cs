@@ -192,8 +192,10 @@ internal sealed class FindBar : Border
         VerticalAlignment = area.Y < height && area.Right > _view.Bounds.Width - width ? VerticalAlignment.Bottom : VerticalAlignment.Top;
     }
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test.</summary>
     public string Counted => _count.Text ?? "";
     public bool IsSearching => _running is { IsCompleted: false };
     public TextBox Box => _query;
+#endif
 }

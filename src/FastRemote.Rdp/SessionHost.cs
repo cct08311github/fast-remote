@@ -11,7 +11,7 @@ namespace FastRemote.Rdp;
 /// </summary>
 public static unsafe class SessionHost
 {
-    private const nint ResizeTimer = 1, SignInTimer = 2, CoverTimer = 3;
+    private const nint ResizeTimer = 1;
     private const uint ResizeDelay = 250, AgainDelay = 1000;
 
     private static readonly ConcurrentQueue<SessionCommand> Commands = new();
@@ -19,19 +19,24 @@ public static unsafe class SessionHost
     private static readonly HashSet<uint> Heard = [];
     private static readonly DateTime Started = StartOfProcess();
     private static StreamWriter _reports = StreamWriter.Null;
-    private static bool _forTests;
-    private static nint _window, _dialogs, _prompt, _imeLike, _cling, _clingNext, _unfocused, _cover, _onBar;
+    private static nint _window, _dialogs;
+#if FASTREMOTE_CHECKS
+    private const nint SignInTimer = 2, CoverTimer = 3;
+    private static bool _forTests, _keepSize, _refuseSize;
+    private static int _lateSignIn;
+    private static nint _prompt, _imeLike, _cling, _clingNext, _unfocused, _cover, _onBar;
     private static SessionCommand? _covers;
     private static int _coverClicks;
     private static bool _staysActive;
     private static int _keys;
     private static bool _promptRegistered;
+#endif
     private static RdpControl? _control;
-    private static int _width, _height, _scale, _lateSignIn;
+    private static int _width, _height, _scale;
     // What the settings say about the size, kept without the password.
     private static ConnectionSettings? _shape;
     private static readonly Resizes Resizes = new();
-    private static bool _signedIn, _keepSize, _refuseSize;
+    private static bool _signedIn;
 
     /// <summary>
     /// Asked through the handle that stands for the own process, which no label or access list is checked against.
@@ -44,11 +49,13 @@ public static unsafe class SessionHost
     }
 
     /// <summary>Runs until the main window says so or goes away. Must be called on an STA thread.</summary>
-    public static int Run(Stream commands, Stream reports, bool forTests)
+    public static int Run(Stream commands, Stream reports, bool forTests = false)
     {
+#if FASTREMOTE_CHECKS
         _forTests = forTests;
         // Not otherwise: the line is for the checks, and the person's program is better without code that sees each exception.
         if (forTests) DelayLoadReport.Register();
+#endif
         _reports = new StreamWriter(reports, new UTF8Encoding(false)) { AutoFlush = true };
         Marshal.ThrowExceptionForHR(Win32.OleInitialize(0));
         fixed (char* name = ConnectionWindow.ClassName)
@@ -76,10 +83,12 @@ public static unsafe class SessionHost
         Win32.Message message;
         while (Win32.GetMessage(&message, 0, 0, 0) > 0)
         {
+#if FASTREMOTE_CHECKS
             // Counted before anything can use them up: WM_KEYDOWN and WM_SYSKEYDOWN.
             if (_forTests && message.Id is (0x100 or 0x104)) _keys++;
             // Enter presses the button of the made-up prompt, as in a prompt of Windows.
             if (_prompt != 0 && Win32.IsDialogMessage(_prompt, &message) != 0) continue;
+#endif
             Win32.TranslateMessage(&message);
             Win32.DispatchMessage(&message);
         }
@@ -129,7 +138,9 @@ public static unsafe class SessionHost
                 var size = Wanted();
                 Resizes.Connecting(size);
                 PlaceDialogs();
+#if FASTREMOTE_CHECKS
                 if (_forTests) Console.Error.WriteLine($"the key for remembered certificates opens for writing with error {RememberedKeyError()}");
+#endif
                 _control!.Connect(settings, size, _dialogs);
                 Report("asked");
                 break;
@@ -150,6 +161,7 @@ public static unsafe class SessionHost
             case "ping": Report("pong"); break;
             case "disconnect" when _control!.State != 0: _control.Disconnect(); break;
             case "exit": Win32.DestroyWindow(_window); break;
+#if FASTREMOTE_CHECKS
             // To try out a sign-in that takes longer than a new size needs to settle.
             case "late" when _forTests: _lateSignIn = command.Width; break;
             // To see the size that the connection starts with: it is not corrected afterwards.
@@ -195,6 +207,7 @@ public static unsafe class SessionHost
             // A small window that stays on top, at a place that the command names, to see that it does not stay on the bar.
             case "bar-window" when _forTests && _onBar == 0: ShowOnBar(command); break;
             case "close-bar-window" when _forTests && _onBar != 0: Win32.DestroyWindow(_onBar); _onBar = 0; break;
+#endif
         }
     }
 
@@ -216,6 +229,7 @@ public static unsafe class SessionHost
             Win32.SetWindowPos(_dialogs, 0, area[0], area[1], area[2] - area[0], area[3] - area[1], noOrder | noActivate);
     }
 
+#if FASTREMOTE_CHECKS
     /// <summary>
     /// For the checks: what Windows says when this process asks to write where the control remembers certificates that the
     /// person accepted for good. Nothing is written.
@@ -229,6 +243,7 @@ public static unsafe class SessionHost
         if (error == 0) Win32.RegCloseKey(key);
         return error;
     }
+#endif
 
     /// <summary>
     /// Null when the certificate that the control will find for this host is the expected one. Else what Windows said when
@@ -269,6 +284,7 @@ public static unsafe class SessionHost
             $"SetFocus returned {(was == 0 ? "0" : "the window before")}, holder {(holder == 0 || Win32.IsWindowEnabled(holder) != 0 ? "enabled" : "disabled")}");
     }
 
+#if FASTREMOTE_CHECKS
     private static void RegisterPrompt()
     {
         if (_promptRegistered) return;
@@ -416,6 +432,7 @@ public static unsafe class SessionHost
         ClosePrompt("prompt answered");
         return 0;
     }
+#endif
 
     /// <summary>The control reports by number. The numbers are the members of IMsTscAxEvents.</summary>
     private static void Happened(int member, int value, int second)
@@ -424,7 +441,9 @@ public static unsafe class SessionHost
         {
             case 1: Report("connecting"); break;
             case 2: ListenForShortcuts(); Report("connected"); break;
+#if FASTREMOTE_CHECKS
             case 3 when _lateSignIn > 0: Win32.SetTimer(_window, SignInTimer, (uint)_lateSignIn, 0); break;
+#endif
             case 3: SignedIn(); break;
             case 4:
                 _signedIn = false;
@@ -460,13 +479,18 @@ public static unsafe class SessionHost
     /// <summary>Gives the remote desktop the size of the window, if it does not have it.</summary>
     private static void Follow()
     {
-        if (_keepSize || Resizes.Next(Wanted()) is not { } size) return;
+#if FASTREMOTE_CHECKS
+        if (_keepSize) return;
+#endif
+        if (Resizes.Next(Wanted()) is not { } size) return;
         // Right after the sign-in the control can refuse, or take it and do nothing. So look again a little later.
         Win32.SetTimer(_window, ResizeTimer, AgainDelay, 0);
         try
         {
             // One of the kinds that a refusal can come as.
+#if FASTREMOTE_CHECKS
             if (_refuseSize) throw new NotImplementedException();
+#endif
             _control!.Resize(size);
             Resizes.Accepted();
         }
@@ -484,7 +508,9 @@ public static unsafe class SessionHost
     {
         Listen(Win32.GetCurrentThreadId());
         Win32.EnumChildWindows(_window, &ListenToWindow, 0);
+#if FASTREMOTE_CHECKS
         if (_forTests) Report("listening", Heard.Count);
+#endif
     }
 
     private static void Listen(uint thread)
@@ -546,6 +572,7 @@ public static unsafe class SessionHost
                     Win32.KillTimer(window, ResizeTimer);
                     if (_signedIn) Follow();
                     return 0;
+#if FASTREMOTE_CHECKS
                 case Win32.WM_TIMER when w == SignInTimer:
                     Win32.KillTimer(window, SignInTimer);
                     SignedIn();
@@ -553,6 +580,7 @@ public static unsafe class SessionHost
                 case Win32.WM_TIMER when w == CoverTimer:
                     MoveCover();
                     return 0;
+#endif
                 case Win32.WM_SETFOCUS when _control is not null:
                     Win32.SetFocus(_control.Window);
                     return 0;

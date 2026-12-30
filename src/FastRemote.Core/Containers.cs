@@ -12,12 +12,17 @@ namespace FastRemote.Core;
 public sealed class Containers
 {
     private const string Prefix = "fastremote.conn.";
+#if FASTREMOTE_CHECKS
     private const string TestPrefix = "fastremote.test.loopback.";
+#endif
     private const int RandomBytes = 16;
+#if FASTREMOTE_CHECKS
     /// <summary>How many fixed names there are for the self-tests.</summary>
     public const int TestNames = 8;
+#endif
 
     private readonly string _folder;
+#if FASTREMOTE_CHECKS
     private readonly bool _isSelfTest;
 
     /// <param name="dataFolder">The program's own folder, %LOCALAPPDATA%\FastRemote.</param>
@@ -27,6 +32,9 @@ public sealed class Containers
         _folder = Path.Combine(dataFolder, "containers");
         _isSelfTest = isSelfTest;
     }
+#else
+    public Containers(string dataFolder) => _folder = Path.Combine(dataFolder, "containers");
+#endif
 
     /// <summary>
     /// Whether this is the SID of an AppContainer: more than one number after "S-1-15-2-". One number is a group of many
@@ -45,6 +53,7 @@ public sealed class Containers
     /// <summary>A name of its own for one connection, too long to be guessed or to come twice. Windows takes up to 64 characters.</summary>
     public static string NewName() => Prefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomBytes));
 
+#if FASTREMOTE_CHECKS
     /// <summary>One of the fixed names of the self-tests, 1 to <see cref="TestNames"/>.</summary>
     public string TestName(int number)
     {
@@ -53,6 +62,7 @@ public sealed class Containers
         ArgumentOutOfRangeException.ThrowIfGreaterThan(number, TestNames);
         return TestPrefix + number.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
+#endif
 
     /// <summary>Whether this is exactly a name that this program makes. No name with a part of a path passes.</summary>
     public bool IsName(string name)
@@ -62,8 +72,12 @@ public sealed class Containers
             var random = name.AsSpan(Prefix.Length);
             return random.Length == 2 * RandomBytes && !random.ContainsAnyExcept("0123456789abcdef");
         }
+#if FASTREMOTE_CHECKS
         return _isSelfTest && name.Length == TestPrefix.Length + 1 && name.StartsWith(TestPrefix, StringComparison.Ordinal)
             && name[^1] >= '1' && name[^1] <= '0' + TestNames;
+#else
+        return false;
+#endif
     }
 
     /// <summary>

@@ -1,9 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <!-- Reference the checks build of Core explicitly, including on the path through Rdp. -->
+    <DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
     <ApplicationManifest>../../src/FastRemote.App/app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/FastRemote.Rdp/FastRemote.Rdp.csproj" />
+    <ProjectReference Include="../../src/FastRemote.Core/FastRemote.Core.csproj" AdditionalProperties="FastRemoteChecks=true" />
+    <ProjectReference Include="../../src/FastRemote.Rdp/FastRemote.Rdp.csproj" AdditionalProperties="FastRemoteChecks=true" />
   </ItemGroup>
 </Project>

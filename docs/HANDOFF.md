@@ -1,12 +1,13 @@
 # FastRemote 交接
 
-**接力棒：** 進行中，Codex，2026-12-30 11:28（UTC+8）接手 #35。目前在 `codex/22-keyboard-focus`（#22），基底為 `codex/35-log-candidate` 的 `a063396`。#37 已併入 #35，#31 仍是草稿，內容已包含在 #35。
+**接力棒：** 進行中，Codex，2026-12-30 11:28（UTC+8）接手 #35。目前在 `codex/38-release-builds`，接續 `codex/22-keyboard-focus` 的 `b5d2b1a`。#37 已併入 #35，#31 仍是草稿，內容已包含在 #35。
 
 **1.0 待審，不可發佈。** 全版審查通過前不合併到 `main`。合併與發佈各自先問。見 [AGENTS.md](../AGENTS.md)、[接力規則](relay.md)、[工作順序](release-1.0.md)與[歷程](handover/README.md)。
 
 ## 現況
 
-- #22 [鍵盤焦點](design/input-and-builds.md) 已整合。SDK 10.0.116，接棒時 1,584 項通過。調整後 Release 建置與 1,598 項測試通過，含新增 14 項。Windows 驗收與正式審查待做。
+- #22 [鍵盤焦點](design/input-and-builds.md) 已整合。SDK 10.0.116，接棒時 1,584 項通過，調整後 1,598 項通過。
+- #38 檢查版與正式版分開編譯。本機 Release 1,609 項通過。Windows x64 受控組件建置成功，原生程式驗收與正式審查待做。
 - #35 錯誤日誌已整合。fast-common 固定 `f60e38acaaefc259b5db16d2c0125065ba5cc706`，複製後執行 `git submodule update --init`。
 - 舊版 `fc6418b` 的 [Windows](https://github.com/cct08311github/fast-remote/actions/runs/52567543023) 和[低權限登入](https://github.com/cct08311github/fast-remote/actions/runs/52571751104)工作成功，但 IME 無法判定。另一版 `04f2c74` 的 [IME](https://github.com/cct08311github/fast-remote/actions/runs/52575927000) 才有主程式欄位輸入成功的證據。
 - 0.1.2 已交付（`5b354be`）。[連線隔離](handover/isolation.md)、[SSH](handover/ssh.md)、[分割畫面](handover/split-view.md) 的歷史證據不能代替新版驗收。
@@ -21,7 +22,7 @@
 
 ## 下一步
 
-接續 [release-1.0.md](release-1.0.md) 第 2、3 項。檢查版與正式版分開建置，保留全部檢查並實測同一提交的兩份成品，再補齊驗收說明。第三輪送審前核對非公開清單。
+接續 [release-1.0.md](release-1.0.md) 第 2 項。先跑同一提交的 Windows 與低權限檢查，核對兩份成品後才更新雜湊規則。第三輪送審前核對非公開清單。
 
 ## 不可以做
 

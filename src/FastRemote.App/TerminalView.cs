@@ -87,8 +87,10 @@ internal sealed class TerminalView : Control
     /// <summary>Whether this is the terminal that the person types into; null means yes. In a split others can be seen beside it.</summary>
     public Func<bool>? IsInFront { get; init; }
     public event Action? SizeInTextChanged, Scrolled;
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: what an input method has not finished yet.</summary>
     public string Composing => _composing;
+#endif
 
     public TerminalView(Action<string> answer)
     {
@@ -593,11 +595,13 @@ internal sealed class TerminalView : Control
     private ((int Row, int Column) From, (int Row, int Column) To)? Selected() =>
         _from is not { } a || _to is not { } b || a == b ? null : a.CompareTo(b) < 0 ? (a, b) : (b, a);
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: chooses whole lines of the screen.</summary>
     public void SelectLines(int first, int last)
     {
         using (Enter()) (_from, _to) = ((Text.HistoryCount + first, 0), (Text.HistoryCount + last, Text.Columns));
     }
+#endif
 
     public void SelectNothing()
     {

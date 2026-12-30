@@ -19,7 +19,7 @@ internal sealed partial class MainWindow
 
     public void ForgetHeldKey() => _held = Key.None;
 
-    /// <summary>For the Windows checks: whether Windows did not let the key of full screen be registered.</summary>
+    /// <summary>Whether the full-screen bar needs to show the fallback hint.</summary>
     public bool IsHotKeyRefused => _isHotKeyRefused;
 
     private void WireKeys(Window frame)

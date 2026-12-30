@@ -20,4 +20,15 @@
 
 ## 檢查版與正式版
 
-建置分流及正式版驗收尚待完成。交付規則仍依 [AGENTS.md](../../AGENTS.md)。
+從同一份原始碼執行 [Windows build](../../.github/workflows/windows.yml)，使用相同的 SDK、鎖定套件、Native AOT 發佈與打包步驟，兩版的中間檔與成品分開存放。
+
+| 成品 | 驗收範圍 |
+|---|---|
+| `FastRemote-trial` 檢查版 | 僅 `-p:FastRemoteChecks=true` 編入自我測試。保留全部原有檢查，含輸入法、SSH 與後續低權限登入。 |
+| `FastRemote-release` 正式版候選 | 預設建置。打包後實際開關主視窗、驗證 RDP 子程序在低完整性與獨立容器內回應。另用測試機的臨時帳號，檢查正常登入、斷線和密碼錯誤只嘗試一次。 |
+
+[正式版檢查](../../tests/FastRemote.WindowsCheck/ReleaseCheck.cs)同時掃描兩份執行檔的 UTF-8 與 UTF-16 字串。檢查版必須找得到 `--selftest` 與 `--for-tests`，正式版必須找不到。正式版只接受一般啟動及單一的 `--rdp-session` 子程序參數。傳入測試參數須以代碼 2 結束，不得建立測試目錄。
+
+[配對紀錄](../../tests/FastRemote.WindowsCheck/ReleasePair.cs)包含提交、Windows 執行編號及兩份套件中每個檔案的 SHA-256。測試前記錄、上傳前重算，[低權限檢查](../../.github/workflows/low-sign-in.yml)下載後再核對。核對失敗就停止。發佈前仍須依 [AGENTS.md](../../AGENTS.md) 完成驗收與審查。
+
+**限制**　Windows 不接受低完整性程序登入同一台電腦，故正式版的本機登入以一般完整性測試。這項結果和容器啟動的結果分開記錄。檢查版如須改動協商設定才登入，也不能代替原設定下由正式版低完整性容器登入另一台 Windows 的驗證。
