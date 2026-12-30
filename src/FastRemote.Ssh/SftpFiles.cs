@@ -450,10 +450,26 @@ public sealed class SftpFiles : IRemoteFiles, IDisposable
 
         public Task<int> Read(long offset, Memory<byte> into, CancellationToken stop) => files.Do(async () =>
         {
-            // Setting the position, even to where it is, drops what was read ahead.
-            if (_wrote || stream.Position != offset) stream.Position = offset;
-            _wrote = false;
-            return await stream.ReadAsync(into, stop).ConfigureAwait(false);
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
+            if (into.IsEmpty) return 0;
+            if (!_wrote)
+            {
+                if (stream.Position != offset) stream.Position = offset;
+                return await stream.ReadAsync(into, stop).ConfigureAwait(false);
+            }
+
+            // The stream can keep old bytes even after a seek. Raw writes go straight to the handle,
+            // so all subsequent reads must go to that same handle too, never back through the buffer.
+            var session = SftpRaw.Of(files._client);
+            var handle = stream.Handle;
+            var length = Math.Min((uint)into.Length, SftpRaw.CalculateOptimalReadLength(session, files._client.BufferSize));
+            var reading = Task.Run(() => SftpRaw.RequestRead(session, handle, (ulong)offset, length), stop);
+            await files.Bounded(reading, stop).ConfigureAwait(false);
+            var bytes = await reading.ConfigureAwait(false);
+            stop.ThrowIfCancellationRequested();
+            if (bytes.Length > length) throw new IOException("The server sent more than was requested.");
+            bytes.AsMemory().CopyTo(into);
+            return bytes.Length;
         }, stop);
 
         public Task Write(Stream source, long offset, IProgress<long> arrived, CancellationToken stop) => files.Do(async () =>

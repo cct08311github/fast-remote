@@ -188,8 +188,20 @@ internal static class FileChecks
                 Require(await part.Read(0, buffer.AsMemory(0, 1), None) == 1, "Not read from the start.");
                 await part.Write(new MemoryStream(Encoding.UTF8.GetBytes("O")), 1, new Nothing(), None);
                 Require(Encoding.UTF8.GetString(buffer, 0, await part.Read(1, buffer, None)) == "Ontent", "Earlier content read after a write.");
+                Require(await part.Read(1, buffer.AsMemory(0, 1), None) == 1 && buffer[0] == (byte)'O', "A later read reused old content.");
+                Require(await part.Read(0, Memory<byte>.Empty, None) == 0 && await part.Read(7, buffer, None) == 0, "Unexpected data past the end.");
                 await part.Complete(None);
             }
+            await using (var reopened = await files.Reopen(At("held/moved"), None))
+            {
+                var buffer = new byte[7];
+                Require(await reopened.Read(0, buffer.AsMemory(0, 1), None) == 1 && buffer[0] == (byte)'c', "Not read before writing.");
+                await reopened.Write(new MemoryStream(Encoding.UTF8.GetBytes("oN")), 1, new Nothing(), None);
+                Require(await reopened.Read(1, buffer.AsMemory(0, 1), None) == 1 && buffer[0] == (byte)'o', "Wrong byte after writing.");
+                Require(await reopened.Read(2, buffer.AsMemory(0, 1), None) == 1 && buffer[0] == (byte)'N', "Read ahead survived the write.");
+                await reopened.Complete(None);
+            }
+            Require(Encoding.UTF8.GetString(await Read(At("held/moved"))) == "coNtent", "Changed bytes were not saved.");
             Require(await files.Find(At("held/was-private"), None) is not null, "It was not private before the content.");
             Require(Encoding.UTF8.GetString(await Read(At("held/victim"))) == "victim" && (await Item(At("held/victim"))).Mode == 416, "The target was changed.");
             Require((await Item(At("held/moved"))) is { Size: 7, Mode: 511 }, "Not on the open file.");

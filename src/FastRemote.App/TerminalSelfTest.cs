@@ -306,8 +306,11 @@ internal static class TerminalSelfTest
         await settle(300);
         require(!editor.IsVisible, "The editor does not close.");
 
-        // The size of the letters.
+        // Start with scrollback so the scrollbar takes the same space before and after changing the font.
         window.Select(tab);
+        tab.Pretend("\ec\e[3J" + string.Concat(Enumerable.Repeat("history\r\n", Size().Rows + 3)) + "\ec$ ");
+        await settle(300);
+        using (view.Enter()) require(view.Text.HistoryCount > 0, "There is no history for the font check.");
         sent = "";
         size = Size();
         for (var i = 0; i < 3; i++) Key(view, Avalonia.Input.Key.OemPlus, KeyModifiers.Control);
@@ -355,7 +358,8 @@ internal static class TerminalSelfTest
 
         window.Book.Change(_ => before);
         await settle(200);
-        require(view.Scheme.Name == "default" && Size() == size, "The terminal does not go back to the usual look.");
+        require(view.Scheme.Name == "default" && view.FontSize == 14 && Size() == size,
+            $"The terminal does not go back to the usual look: {view.Scheme.Name}, {view.FontSize}, {Size()} instead of {size}.");
         tab.Pretend("\ec$ ");
     }
 }
