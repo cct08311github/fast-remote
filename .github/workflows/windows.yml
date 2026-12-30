@@ -56,6 +56,9 @@ jobs:
             $checks = "-p:FastRemoteChecks=$($kind -eq 'trial')"
             dotnet restore src/FastRemote.App --locked-mode --artifacts-path $build $checks
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            # Resolve the Native AOT pack for the app only. The libraries have platform-neutral lock files.
+            dotnet restore src/FastRemote.App --locked-mode --artifacts-path $build $checks --no-dependencies -p:RuntimeIdentifier=win-x64
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
             dotnet publish src/FastRemote.App -c Release -r win-x64 -o $program --artifacts-path $build $checks --no-restore
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             ./tools/pack.ps1 -Program $program -Output "artifacts/$kind"
@@ -114,7 +117,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
       - name: Show the pictures in the log
-        if: always()
+        if: ${{ always() && steps.loopback.outcome == 'success' }}
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Drawing
@@ -122,7 +125,7 @@ jobs:
           Get-ChildItem artifacts/results/*.png, artifacts/results/app*/terminal.png, artifacts/results/app*/search.png, artifacts/results/app*/host.png | ForEach-Object { $p = [Drawing.Image]::FromFile($_.FullName); Show-Picture $_.BaseName $p; $p.Dispose() }
           Get-ChildItem artifacts/results/app*/selftest.txt | ForEach-Object { "== $($_.Directory.Name)"; Get-Content $_.FullName }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
+        if: ${{ always() && steps.loopback.outcome == 'success' }}
         with:
           name: check-results
           path: artifacts/results
