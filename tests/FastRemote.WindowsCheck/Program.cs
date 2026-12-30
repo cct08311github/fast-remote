@@ -4,6 +4,12 @@ using System.Runtime.InteropServices;
 using FastRemote.Rdp;
 using FastRemote.WindowsCheck;
 
+if (args is ["--record-pair" or "--verify-pair", var artifacts, var commit, var run])
+{
+    ReleasePair.Check(artifacts, commit, run, record: args[0] == "--record-pair", log: Console.WriteLine);
+    return 0;
+}
+
 // Started by these checks as a connection process is, to try from the inside what one may do, see Probe.cs.
 if (args is ["--probe", .. var targets]) return Probe.Run(targets);
 // Runs the program against this computer itself. Arguments: the program, and a folder for pictures and measurements.
@@ -80,12 +86,56 @@ SessionEvent SignIn(Session session, double seconds = 90, SessionCommand? then =
     return end;
 }
 
+void WrongPassword(bool forTests)
+{
+    using var session = new Session(program, "wrong password", signsIn: true, forTests: forTests);
+    session.Ready();
+    var since = DateTime.Now;
+    session.Send(new SessionCommand("connect") { Settings = Settings("Wrong-" + Guid.NewGuid()) });
+    var end = session.Wait(40, "disconnected", "signed in");
+    // Windows writes its log a little later.
+    Thread.Sleep(4000);
+    var attempts = FailedSignIns(since);
+    Fact($"a wrong password ended with \"{end.Kind}\" {end.Code}/{end.Extended} \"{end.Text}\", {attempts} failed sign-ins in the Windows log");
+    Require(attempts == 1, $"{attempts} attempts instead of 1.");
+    Require(end.Kind == "disconnected", $"Ended with \"{end.Kind}\".");
+}
+
+if (args is [_, _, "--release", var checks])
+{
+    // Only the disposable runner and its existing sign-in fixture. No connection to a workstation.
+    ReleaseCheck.RequireFixture(host, user.Length != 0 && password.Length != 0);
+    ReleaseCheck.Verify(program, Path.GetFullPath(checks), results, Fact);
+    // Windows does not accept its own low-integrity client for a sign-in to itself.
+    using (var session = new Session(program, "release sign-in", signsIn: true, forTests: false))
+    {
+        session.Ready();
+        SignIn(session);
+        session.Send("disconnect");
+        session.Wait(15, "disconnected");
+    }
+    Fact("Release signed in to the runner and disconnected at ordinary integrity.");
+    WrongPassword(forTests: false);
+    Fact("Release reported the single rejected sign-in at ordinary integrity.");
+    File.WriteAllLines($"{results}/release.txt", facts);
+    return 0;
+}
+
+var driveSlotsChecked = false;
 Check("The members of the control are where this program expects them", () =>
 {
     var slots = TypeLibrary.Slots("mstscax.dll", RdpControl.NonScriptable);
     Require(slots["put_ClearTextPassword"] == RdpControl.PutPassword && slots["put_UIParentWindowHandle"] == RdpControl.PutParentWindow && slots["put_PromptForCredentials"] == RdpControl.PutPromptForCredentials
         && slots["SendKeys"] == RdpControl.SendKeys && slots["put_NegotiateSecurityLayer"] == RdpControl.PutNegotiateSecurity && slots["put_AllowPromptingForCredentials"] == RdpControl.PutAllowPrompting
         && TypeLibrary.Slots("mstscax.dll", RdpControl.Extended)["put_Property"] == RdpControl.PutProperty, "A member is somewhere else.");
+    var drives = TypeLibrary.Slots("mstscax.dll", RdpDrives.CollectionId);
+    var drive = TypeLibrary.Slots("mstscax.dll", RdpDrives.DriveId);
+    Require(slots["put_RedirectDynamicDrives"] == RdpDrives.PutDynamic && slots["get_RedirectDynamicDrives"] == RdpDrives.GetDynamic
+        && slots["get_DriveCollection"] == RdpDrives.GetCollection && drives["RescanDrives"] == RdpDrives.Rescan
+        && drives["get_DriveByIndex"] == RdpDrives.ByIndex && drives["get_DriveCount"] == RdpDrives.GetCount
+        && drive["get_Name"] == RdpDrives.GetName && drive["put_RedirectionState"] == RdpDrives.PutState
+        && drive["get_RedirectionState"] == RdpDrives.GetState, "A drive member is somewhere else.");
+    driveSlotsChecked = true;
 });
 
 Check("The published program asks for version 6 of the common controls", () =>
@@ -118,6 +168,16 @@ Check("What a connection process can open of another is told", () => Probe.Sibli
 // The same in a container as the program starts each connection: under a new name of the product, made and removed as the
 // product does it. The keys, hooks and other attacks that are not measured are left out.
 var containers = new Containers(Path.Combine(results, "check-containers"));
+
+Check("One drive can be selected and cleared in a contained control before any connection", () =>
+{
+    Require(driveSlotsChecked, "Drive member positions were not confirmed.");
+    using var session = new Session(program, "drive selection", container: AppContainer.Create(containers, Containers.NewName()));
+    session.Ready();
+    session.Send("check-drives");
+    var answer = session.Wait(15, "drives checked", "problem", "fatal", "asked");
+    Require(answer.Kind == "drives checked", "The selection did not match the request.");
+});
 
 Check("In a container, a connection process gets no handle of this program but its pipes", () => Isolation.Handles(program, Fact, containers));
 
@@ -179,20 +239,7 @@ Check("A small start gets the size of the window after a slow sign-in", () =>
     session.Wait(15, "disconnected");
 });
 
-Check("A wrong password is sent once and reported", () =>
-{
-    using var session = new Session(program, "wrong password", signsIn: true);
-    session.Ready();
-    var since = DateTime.Now;
-    session.Send(new SessionCommand("connect") { Settings = Settings("Wrong-" + Guid.NewGuid()) });
-    var end = session.Wait(40, "disconnected", "signed in");
-    // Windows writes its log a little later.
-    Thread.Sleep(4000);
-    var attempts = FailedSignIns(since);
-    Fact($"a wrong password ended with \"{end.Kind}\" {end.Code}/{end.Extended} \"{end.Text}\", {attempts} failed sign-ins in the Windows log");
-    Require(attempts == 1, $"{attempts} attempts instead of 1.");
-    Require(end.Kind == "disconnected", $"Ended with \"{end.Kind}\".");
-});
+Check("A wrong password is sent once and reported", () => WrongPassword(forTests: true));
 
 Check("A server cannot talk the control out of CredSSP when there is a saved password", () =>
 {
@@ -418,6 +465,14 @@ void WholeProgram(string part, string at)
         }
         else if (line == "stage escape") MainWindow.Press(0x1B);
         else if (line == "stage next-tab") MainWindow.PressNextTab();
+        else if (line.Split(' ') is ["stage", "full-search", var target])
+        {
+            if (part == "frames" && uint.TryParse(target, out var child) && child != 0 && MainWindow.Focus().Process == child)
+            {
+                MainWindow.PressFullSearch();
+                ran.Add("frames: Ctrl+Alt+Space sent with RDP in front");
+            }
+        }
         else if (line == "stage press-break") MainWindow.PressBreak();
         else if (line == "stage other-program") other = MainWindow.ShowOther(600, 500);
         else if (line.Split(' ') is ["stage", "other-at", var fromLeft, var fromTop]) other = MainWindow.ShowOther(int.Parse(fromLeft), int.Parse(fromTop));

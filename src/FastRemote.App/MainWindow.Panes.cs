@@ -24,7 +24,7 @@ internal sealed partial class MainWindow
     private PaneLine LineOf(Tab tab)
     {
         var listed = Book.Now.Hosts.FirstOrDefault(h => h.Id == tab.Host.Id);
-        var user = tab.Typed ?? (tab.Another ? "其他帳號" : listed is null ? "" : Book.Now.AccountOf(listed)?.User ?? "");
+        var user = tab.SignedInUser ?? tab.Typed ?? (tab.Another ? "其他帳號" : listed is null ? "" : Book.Now.AccountOf(listed)?.User ?? "");
         return new(PlaceOf(tab), tab.Host.Name, user, tab.IsFiles, tab.IsWaitingForAnswer);
     }
 

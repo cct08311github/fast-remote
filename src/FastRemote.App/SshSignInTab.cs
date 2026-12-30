@@ -1,20 +1,35 @@
 using Avalonia.Controls;
+using Fast.Log;
 using FastRemote.Core;
 using FastRemote.Ssh;
 
 namespace FastRemote.App;
-
-/// <summary>The server that a connection is with and who is signed in there, to see whether a later one is the same.</summary>
-internal sealed record SshDestination(string Address, int Port, string User, string Keys);
 
 /// <summary>Signing in over SSH, which is exactly the same for a terminal and for files: the same questions and the same checks.</summary>
 internal abstract class SshSignInTab<T>(MainWindow window, Host host) : Tab(window, host) where T : class, IDisposable
 {
     private CancellationTokenSource? _stop;
     private Trial.Connection? _trial;
-    // What the host was when the tab was made, and the place of the host when the last sign-in ended.
-    private readonly Host _made = host;
+    // A group's place can itself change, so keep the value, not a reference back into the list.
+    private readonly Place _made = window.Book.Now.PlaceOf(host);
     private Place _signedIn;
+    private (Guid? Id, string? User) _requested = DefaultAccount(window.Book.Now, host);
+
+    private static (Guid? Id, string? User) DefaultAccount(Inventory inventory, Host host) =>
+        inventory.AccountOf(host) is { } account ? (account.Id, account.User) : default;
+
+    // Keep Destination for interrupted transfers, but never show it as the identity of a new request.
+    private bool _requesting;
+    public override string? SignedInUser => _requesting ? null : Destination?.User;
+
+    public bool Matches(Host requested, bool another, string? typed)
+    {
+        if (Host.Id != requested.Id || !TabRule.IsSameSignIn(Another, Typed, another, typed)) return false;
+        var account = DefaultAccount(Book.Now, requested);
+        if (!_requesting && Destination is { } at) return at.Matches(requested, another ? null : account.Id, another ? typed : account.User);
+        // When the question is still open there is no session yet. Reuse only the same request.
+        return Host.Address == requested.Address && Host.RealPort == requested.RealPort && (another || account == _requested);
+    }
 
     /// <summary>Of the connection that was made last.</summary>
     protected SshDestination? Destination
@@ -23,6 +38,7 @@ internal abstract class SshSignInTab<T>(MainWindow window, Host host) : Tab(wind
         set
         {
             field = value;
+            _requesting = false;
             _signedIn = Book.Now.PlaceOf(Listed);
         }
     }
@@ -35,7 +51,7 @@ internal abstract class SshSignInTab<T>(MainWindow window, Host host) : Tab(wind
     /// sign-in: a session does not move when a host is moved in the list.
     /// </summary>
     public override bool IsProduction =>
-        _signedIn == Place.Production || Book.Now.PlaceOf(Listed) == Place.Production || Book.Now.PlaceOf(_made) == Place.Production;
+        _signedIn == Place.Production || Book.Now.PlaceOf(Listed) == Place.Production || _made == Place.Production;
 
     private static string Fingerprints(Inventory now, string host, int port) => string.Join(' ', now.Servers
         .Where(s => s.Kind != CertificateRule.Kind && s.Port == port && string.Equals(s.Host, host, StringComparison.OrdinalIgnoreCase)).Select(s => s.Fingerprint).Order(StringComparer.Ordinal));
@@ -58,6 +74,8 @@ internal abstract class SshSignInTab<T>(MainWindow window, Host host) : Tab(wind
     protected override async void ConnectNow()
     {
         End();
+        _requesting = true;
+        _requested = DefaultAccount(Book.Now, Host);
         var stop = _stop = new CancellationTokenSource();
         try { await SignIn(stop.Token); }
         catch (OperationCanceledException) { /* The tab was closed. */ }
@@ -66,6 +84,7 @@ internal abstract class SshSignInTab<T>(MainWindow window, Host host) : Tab(wind
         catch (Exception problem) when (problem is not OutOfMemoryException)
         {
             if (stop.IsCancellationRequested) return;
+            ErrorLog.Error(Stage.StartSsh, problem);
             ShowCard("無法連線", problem.Message, Again());
             Set(TabState.Ended, "無法連線");
         }
@@ -132,7 +151,7 @@ internal abstract class SshSignInTab<T>(MainWindow window, Host host) : Tab(wind
                     // Saying goodbye can wait for the server, so not on the thread of the window.
                     if (stop.IsCancellationRequested) { _ = Task.Run(connection.Dispose, CancellationToken.None); return; }
                     _trial.SignedIn = _trial.Clock.ElapsedMilliseconds;
-                    Destination = new(settings.Host, settings.Port, settings.User, trusted);
+                    Destination = new(settings.Host, settings.Port, settings.User, trusted, Another ? null : account?.Id);
                     Begin(connection);
                     return;
                 }
@@ -196,8 +215,11 @@ internal abstract class SshSignInTab<T>(MainWindow window, Host host) : Tab(wind
 
     private void ShowFailure(SshFailure failure)
     {
+        if (failure.Problem is not (SshProblem.WrongSignIn or SshProblem.AnotherStep or SshProblem.ServerNotAccepted or SshProblem.KeyFileLocked))
+            ErrorLog.Error(Stage.StartSsh, failure);
         var (title, text) = failure.Problem switch
         {
+            SshProblem.AnotherStep => ("需要其他登入步驟", "主機還要求另一項驗證，FastRemote 目前不支援。已停止登入，不會重試。"),
             SshProblem.WrongSignIn when !failure.PasswordSent => ("登入被拒絕", Host.KeyFile is null || Another ? "主機不接受這種登入方式，沒有送出密碼。" : "主機不接受這把金鑰，沒有送出密碼。"),
             SshProblem.WrongSignIn => ("登入被拒絕", "主機不接受這組帳號、密碼或金鑰。密碼只送出一次，不會自動重試。"),
             SshProblem.ServerChanged => ("主機身分和上次不同，已停止連線", "可能是主機重灌過，也可能有人冒充這台主機。沒有送出帳號或密碼。請先向主機管理員確認。"),

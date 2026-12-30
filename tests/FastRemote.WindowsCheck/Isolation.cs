@@ -128,6 +128,16 @@ internal static unsafe partial class Isolation
 
     public static void Jobs(string program, Action<string> fact)
     {
+        // The main window may close during startup, before it has assigned any tab or sent "open".
+        using (var starting = ConnectionProcess.Start(program, ["--rdp-session"]))
+        {
+            int assigned;
+            Require(IsProcessInJob(starting.Process.DangerousGetHandle(), starting.Job.DangerousGetHandle(), &assigned) != 0
+                && assigned != 0, "A starting connection is not in its Job.");
+            starting.Job.Dispose();
+            Require(starting.WaitForExit(3000), "A starting connection stayed after its Job closed.");
+            fact("the process was in its own Job before open and ended on Job close within three seconds");
+        }
         using var first = new Session(program, "first job");
         using var second = new Session(program, "second job");
         first.Ready();

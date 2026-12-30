@@ -40,16 +40,22 @@ internal abstract class Tab : ISigningIn
     public bool Another { get; set; }
     /// <summary>In such a tab, the user name that was typed last, for the tab and for the next question. Never a password.</summary>
     public string? Typed { get; protected set; }
+    /// <summary>The user of an established session, independent of later edits to the list.</summary>
+    public virtual string? SignedInUser => null;
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: whether the attempt under way is one with a saved password.</summary>
     public bool UsesSavedPassword => _sent is not null;
+#endif
     public string HostName => Host.Name;
     public Panel Content { get; } = new() { Background = Look.Desk };
     public TabState State { get; private set; }
     public string Detail { get; private set; } = "";
     /// <summary>What the connection was given of this computer, as it was when the attempt began.</summary>
     public string Sharing { get; protected set; } = "";
+#if FASTREMOTE_CHECKS
     /// <summary>Title and text of the last card, for the self-test.</summary>
     public string CardText { get; private set; } = "";
+#endif
     private const string Waiting = "需要您回答";
     public virtual bool IsWaitingForAnswer => State == TabState.Connecting && Detail == Waiting;
     /// <summary>A tab for the files of a host, which can be there beside the usual one.</summary>
@@ -70,13 +76,24 @@ internal abstract class Tab : ISigningIn
     /// <summary>Signs in, also a second time. Uses the host as it is in the list now.</summary>
     public void Connect()
     {
+        if (PrepareAttempt()) ConnectNow();
+    }
+
+    protected bool PrepareAttempt()
+    {
         var now = Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) ?? Host;
         // A tab speaks one protocol, and so does an account.
-        if (now.Protocol != Host.Protocol) { Window.Close(this); if (!Another && !IsFiles) Window.Open(now, byPerson: false); return; }
+        if (now.Protocol != Host.Protocol)
+        {
+            Window.Close(this);
+            // An old VNC transport choice never authorizes a saved sign-in using another protocol.
+            if (Host.Protocol != Protocol.Vnc && !Another && !IsFiles) Window.Open(now, byPerson: false);
+            return false;
+        }
         Host = now;
         NothingSent = true;
         (_sent, _proving, _attempt, _dontWait) = (null, false, null, false);
-        ConnectNow();
+        return true;
     }
 
     /// <summary>After each change of the list. A tab that is signed in already stays as it is.</summary>
@@ -94,6 +111,7 @@ internal abstract class Tab : ISigningIn
     protected void RaiseChanged() => Changed?.Invoke();
 
     protected virtual void AfterListChanged() { }
+    protected virtual void RestartAfterChange() => Connect();
     /// <summary>Stops what is under way. Nothing is shown here.</summary>
     protected virtual void CancelAttempt() { }
     protected abstract void ConnectNow();
@@ -161,7 +179,7 @@ internal abstract class Tab : ISigningIn
             case SavedSend.StartAgain:
                 // Other tabs must not wait for a turn that this attempt gives up.
                 Window.SignIns.Over(this, true);
-                Connect();
+                RestartAfterChange();
                 return false;
             default:
                 return MayStillSend(account);
@@ -195,7 +213,9 @@ internal abstract class Tab : ISigningIn
     /// <summary>The remote screen is a window of its own that covers everything, so it goes away while there is a card.</summary>
     protected void ShowCard(string title, string text, params Control[] buttons)
     {
+#if FASTREMOTE_CHECKS
         CardText = $"{title}\n{text}";
+#endif
         Screen.IsVisible = false;
         var row = Look.Row(8, buttons);
         row.Margin = new Thickness(0, 10, 0, 0);
@@ -219,7 +239,7 @@ internal abstract class Tab : ISigningIn
         // The host as it is now: it can have been changed since the attempt began. The caller says that it was deleted.
         if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } listed) return null;
         // A tab speaks one protocol, so another one takes its place.
-        if (listed.Protocol != Host.Protocol) { Connect(); return null; }
+        if (listed.Protocol != Host.Protocol) { RestartAfterChange(); return null; }
         Host = listed;
         if (Another) return (null, false);
         var account = Book.Now.AccountOf(Host);
@@ -281,7 +301,7 @@ internal abstract class Tab : ISigningIn
             // What would be asked is about the host and the account as they were.
             if (now.Protocol != Host.Protocol || now.Address != Host.Address || now.RealPort != Host.RealPort || now.KeyFile != Host.KeyFile || !Another && !ReferenceEquals(Book.Now.AccountOf(now), account))
             {
-                Connect();
+                RestartAfterChange();
                 return false;
             }
             Host = now;
@@ -294,7 +314,7 @@ internal abstract class Tab : ISigningIn
     /// Waits while another tab finds out whether the saved password is right. False when this tab should not go on; then
     /// there is a card that says why, or the tab has something newer to do.
     /// </summary>
-    protected async Task<bool> MayTry(Account account, Func<bool> isWanted)
+    protected async Task<bool> MayTry(Account account, Func<bool> isWanted, bool waitingForProcess = false)
     {
         var skip = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         while (!_dontWait && Window.SignIns.Before(account.Id, this) is { } other)
@@ -316,7 +336,7 @@ internal abstract class Tab : ISigningIn
                 else NotSent($"另一台主機的登入沒有明確結果，不能確定帳號「{account.Name}」的密碼是否正確。為了避免連續失敗而鎖住帳號，這台沒有自動連線。", Again("連線"));
                 return false;
             }
-            if (Book.Now.AllowanceFor(host) != Book.Now.AllowanceFor(Host) || !Book.Now.MaySendPassword(host)) { Connect(); return false; }
+            if (Book.Now.AllowanceFor(host) != Book.Now.AllowanceFor(Host) || !Book.Now.MaySendPassword(host)) { RestartAfterChange(); return false; }
             var now = Book.Now.AccountOf(Host);
             if (now?.Refused == true || Window.SignIns.IsRefused(account.Id))
             {
@@ -324,27 +344,28 @@ internal abstract class Tab : ISigningIn
                 return false;
             }
             // The account was edited in the meantime.
-            if (!ReferenceEquals(now, account)) { Connect(); return false; }
+            if (!ReferenceEquals(now, account)) { RestartAfterChange(); return false; }
         }
         // The list can have changed, and another tab can have heard a refusal, since the question about the password.
         if (!MayStillSendHere(account)) return false;
         // A sign-in with a key file says nothing about the password.
         (_sent, _proving) = ((account.Id, account.Secret!), Host.KeyFile is null);
-        NothingSent = false;
+        // RDP still has to acquire a process. Until the connect command is queued, cancelling releases the turn.
+        NothingSent = waitingForProcess;
         _attempt = (Host, account);
         return true;
     }
 }
 
-/// <summary>VNC comes in a later step.</summary>
+/// <summary>The desktop control is only available on Windows.</summary>
 internal sealed class LaterTab : Tab
 {
     public LaterTab(MainWindow window, Host host) : base(window, host) => Content.Children.Insert(0, Screen);
     protected override Control Screen { get; } = new Panel();
     protected override void ConnectNow()
     {
-        ShowCard("VNC 還沒有做好", "試用版先支援 RDP 與 SSH，VNC 會在第 3 步加入。這台主機的設定會保留。");
-        Set(TabState.Ended, "尚未支援");
+        ShowCard("需要 Windows", "請在 Windows 上使用遠端桌面。");
+        Set(TabState.Ended, "需要 Windows");
     }
     public override void TakeKeyboard() { }
     public override void Close() { }

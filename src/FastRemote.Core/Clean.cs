@@ -14,7 +14,7 @@ internal static class Clean
     {
         var result = new StringBuilder(Math.Min(text.Length, most));
         // Only so much is looked at, or a long run of unseen characters would be walked through again for every host.
-        var look = text.AsSpan(0, Math.Min(text.Length, most * 8));
+        var look = text.AsSpan(0, (int)Math.Min(text.Length, (long)most * 8));
         // A half of a character pair that stands alone comes out of the runes as the replacement sign.
         foreach (var rune in look.EnumerateRunes())
         {

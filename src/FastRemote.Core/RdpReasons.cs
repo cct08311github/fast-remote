@@ -3,6 +3,10 @@ namespace FastRemote.Core;
 /// <summary>Says in words why a connection ended. The numbers are from Microsoft's page about ExtendedDisconnectReasonCode and OnDisconnected.</summary>
 public static class RdpReasons
 {
+    /// <summary>An explicit disconnect or logoff can also arrive with a general network code.</summary>
+    public static bool ShouldLog(int code, int extended, bool wrongPassword) =>
+        !wrongPassword && extended is not (1 or 2 or 11 or 12) && (extended != 0 || code is not (1 or 2 or 3));
+
     /// <param name="isThisComputer">The address is this computer, and the connection part runs with few rights.</param>
     public static (string Title, string Text, bool WrongPassword) Explain(int code, int extended, bool wasIn, bool saved, bool isThisComputer = false) => (code, extended) switch
     {
@@ -23,8 +27,12 @@ public static class RdpReasons
         (_, 3) => ("閒置太久", "遠端主機因為閒置而中斷。", false),
         (_, 4) => ("登入時間超過限制", "遠端主機中斷了這條連線。", false),
         (_, 11 or 12) => ("已登出", "遠端主機上的工作階段已結束。", false),
+        (2822 or 3078, _) => ("連線加密失敗", "Windows 無法加密或解密遠端桌面的資料，已停止連線。", false),
+        (3080, _) => ("畫面資料錯誤", "Windows 無法解壓縮遠端桌面的資料，已停止連線。", false),
+        (_, 25) when wasIn => ("主機正在關機", "遠端主機正在關機。", false),
+        (_, 26) when wasIn => ("主機正在重新開機", "遠端主機正在重新開機。", false),
         (1 or 2 or 3, _) when wasIn => ("連線已結束", "連線正常結束。", false),
-        (2308 or 2822 or 3080, _) => ("連線中斷", "網路中斷，或主機正在重新開機。", false),
+        (2308 or 1028 or 772, _) => ("連線中斷", "網路中斷，或主機正在重新開機。", false),
         // Windows documents no code for a host without Network Level Authentication, so this is said for every code that is not
         // known. It is true whatever the code means, and only where the sign-in was not finished.
         _ => (wasIn ? "連線中斷" : "無法連線", $"Windows 回報的代碼是 {code}／{extended}。" + (wasIn ? "" : WithoutNla), false),

@@ -91,11 +91,14 @@ internal sealed class CommandWindow : Window, ICommandWorld
     /// <summary>Hosts of the run that is under way which have no result yet.</summary>
     public int Unfinished => _run?.Hosts.Count(h => h.State != CommandState.Done) ?? 0;
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: stands in for the connection and the servers.</summary>
     public Func<CommandTarget, CancellationToken, Task<ICommandLink>>? Connector { get; set; }
     public CommandRun? Run => _run;
+    internal bool CheckingKeys => _keys.Values.Contains(KeyFileState.Unknown);
     public TextBox CommandBox => _command;
     public IReadOnlyCollection<Guid> Checked => _checked;
+#endif
 
     public void StopRefused(Account refused) => _run?.StopRefused(refused);
 
@@ -104,7 +107,11 @@ internal sealed class CommandWindow : Window, ICommandWorld
     void ICommandWorld.Refused(Account tried) => _main.RefuseEverywhere(tried, null);
     // To where any unexpected error of the window goes, which says so and lets the program go on.
     void ICommandWorld.Failed(Exception problem) => Dispatcher.UIThread.Post(() => System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(problem));
+#if FASTREMOTE_CHECKS
     Task<ICommandLink> ICommandWorld.Connect(CommandTarget target, CancellationToken stop) => Connector?.Invoke(target, stop) ?? Connect(target, stop);
+#else
+    Task<ICommandLink> ICommandWorld.Connect(CommandTarget target, CancellationToken stop) => Connect(target, stop);
+#endif
 
     /// <summary>The password is read here, at once, which is directly after the last look at the list.</summary>
     private async Task<ICommandLink> Connect(CommandTarget target, CancellationToken stop)
@@ -131,6 +138,7 @@ internal sealed class CommandWindow : Window, ICommandWorld
             var problem = failure.Problem switch
             {
                 SshProblem.WrongSignIn => CommandProblem.WrongSignIn,
+                SshProblem.AnotherStep => CommandProblem.AnotherStep,
                 SshProblem.ServerNotAccepted => CommandProblem.ServerUnknown,
                 SshProblem.ServerChanged => CommandProblem.ServerChanged,
                 SshProblem.Unreachable => CommandProblem.Unreachable,
@@ -281,7 +289,11 @@ internal sealed class CommandWindow : Window, ICommandWorld
     }
 
     private string? WhyNot(Inventory own, Host host) => CommandRun.WhyNot(own, host, _main.SignIns.IsRefused,
+#if FASTREMOTE_CHECKS
         host.KeyFile is { } path && Connector is null ? KeyState(path) : KeyFileState.Fine);
+#else
+        host.KeyFile is { } path ? KeyState(path) : KeyFileState.Fine);
+#endif
 
     // Reading a key file can take a moment, so it happens beside the window, once for each file.
     private KeyFileState KeyState(string path)
@@ -400,7 +412,11 @@ internal sealed class CommandWindow : Window, ICommandWorld
         try
         {
             // A key file can have changed since it was looked at.
-            var files = Connector is null ? Listed().Where(h => _checked.Contains(h.Id)).Select(h => h.KeyFile).OfType<string>().Distinct(StringComparer.Ordinal).ToArray() : [];
+            var files =
+#if FASTREMOTE_CHECKS
+                Connector is not null ? [] :
+#endif
+                Listed().Where(h => _checked.Contains(h.Id)).Select(h => h.KeyFile).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
             if (files.Length > 0)
             {
                 var states = await Task.Run(() => files.Select(path => (path, state: SshOneCommand.StateOfKeyFile(path))).ToArray());

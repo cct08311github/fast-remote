@@ -37,6 +37,9 @@ internal static class SftpRaw
     [UnsafeAccessor(UnsafeAccessorKind.Method)]
     public static extern void RequestFSetStat([UnsafeAccessorType(Session)] object session, byte[] handle, SftpFileAttributes attributes);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Method)]
+    public static extern byte[] RequestRead([UnsafeAccessorType(Session)] object session, byte[] handle, ulong offset, uint length);
+
     /// <summary>Copies the data before it returns. Returns only when the request is on its way, which can block.</summary>
     [UnsafeAccessor(UnsafeAccessorKind.Method)]
     public static extern Task RequestWriteAsync([UnsafeAccessorType(Session)] object session, byte[] handle, ulong serverOffset, byte[] data, int offset, int length, CancellationToken stop);

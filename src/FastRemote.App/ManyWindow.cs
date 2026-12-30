@@ -7,6 +7,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
+using Fast.Log;
 using FastRemote.Core;
 
 namespace FastRemote.App;
@@ -32,7 +33,7 @@ internal sealed class ManyWindow : SmallWindow
     private readonly TextBox _port = new() { MaxLength = 5, PlaceholderText = "預設" };
     private readonly ComboBox _group, _protocol;
     private readonly (string Name, Guid? Value)[] _groups;
-    private static readonly (string Name, Protocol Value)[] Protocols = [("RDP", Protocol.Rdp), ("SSH", Protocol.Ssh), ("VNC（之後支援）", Protocol.Vnc)];
+    private static readonly (string Name, Protocol Value)[] Protocols = [("RDP", Protocol.Rdp), ("SSH", Protocol.Ssh), ("VNC", Protocol.Vnc)];
     private readonly ListBox _list = new() { Height = 240, Background = Look.Card, BorderBrush = Look.Line, BorderThickness = new Thickness(1) };
     private readonly TextBlock _sum = Look.Text("", weight: FontWeight.SemiBold), _file = Look.Text("還沒有選擇檔案。", Look.Quiet);
     private readonly TextBlock _note = new() { Foreground = Look.Quiet, FontSize = 12, TextWrapping = TextWrapping.Wrap };
@@ -285,6 +286,7 @@ internal sealed class ManyWindow : SmallWindow
         // The message of the system can have the path in it, so it is not shown.
         catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or TooLarge)
         {
+            if (problem is not TooLarge) ErrorLog.Error(Stage.ReadImport, problem);
             if (_work?.Token == cancel) (_reading, _file.Text, _stop.IsVisible) = (false, problem is TooLarge ? problem.Message : "無法讀取這個檔案。", false);
         }
     }

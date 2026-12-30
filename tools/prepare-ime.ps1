@@ -1,17 +1,27 @@
-# Makes Traditional Chinese with Microsoft Bopomofo usable for the current user. Only for the throwaway machines of GitHub.
-# A part that is missing is not an error here: the check then says that it could not test.
+# Only the disposable windows-2025 worker of the GitHub Actions input method job.
 $ErrorActionPreference = 'Stop'
-if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This changes the settings of the computer. It only runs on GitHub.' }
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:FASTREMOTE_IME_RUNNER -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
+    throw 'Input method setup requires a GitHub-hosted Windows runner.'
+}
+$caption = (Get-CimInstance Win32_OperatingSystem).Caption
+if ($caption -notmatch '\bWindows Server 2025\b') { throw 'Expected the Windows Server 2025 runner.' }
 
 $clsid = '{B115690A-EA02-48D5-A231-E3578D2FDF80}'
 $tip = "0404:$clsid{B2F9C502-1742-11D4-9790-0080C882687E}"
 
-# Nothing is installed: in run 51571997308 installing Language.Basic for zh-TW took about 20 minutes, the feature stayed
-# "Staged", and a plain edit box still got only letters. Its state is told to the check, which puts it in its answer.
-"Windows: $([Environment]::OSVersion.Version), $((Get-CimInstance Win32_OperatingSystem).Caption)"
+"Windows: $([Environment]::OSVersion.Version), $caption"
 $feature = 'Language.Basic~~~zh-TW~0.0.1.0'
-try { $state = "$((Get-WindowsCapability -Online -Name $feature).State)" } catch { $state = "unknown: $($_.Exception.Message -replace '\s+', ' ')" }
+$before = (Get-WindowsCapability -Online -Name $feature -ErrorAction Stop).State
+"Before $($feature): $before"
+if ($before -ne 'Installed') {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $result = Add-WindowsCapability -Online -Name $feature -ErrorAction Stop
+    "Time taken: $([int]$clock.Elapsed.TotalSeconds) s"
+    if ($result.RestartNeeded) { throw 'Language.Basic would require a restart.' }
+}
+$state = (Get-WindowsCapability -Online -Name $feature -ErrorAction Stop).State
 "Feature $($feature): $state"
+if ($state -ne 'Installed') { throw 'Traditional Chinese is not installed on this worker.' }
 "IME_FEATURE=$($feature): $state" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
 try {

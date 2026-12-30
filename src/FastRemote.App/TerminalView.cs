@@ -32,6 +32,7 @@ internal sealed class TerminalView : Control
     private double _width, _height, _wheel;
     private (int Row, int Column)? _from, _to;
     private bool _selecting;
+    private (long Gone, bool Other) _selectionOrigin;
     private readonly object _gate = new();
     private int _waiting, _drawWaiting, _pressed = -1;
     // When the last drawing began and how long it took. Only the thread of the window uses these.
@@ -48,6 +49,12 @@ internal sealed class TerminalView : Control
         Interlocked.Increment(ref _waiting);
         Monitor.Enter(_gate);
         Interlocked.Decrement(ref _waiting);
+        // A selection must never silently move onto other lines when the history is trimmed.
+        if (_from is not null && _selectionOrigin != (Text.Gone, Text.OtherScreen))
+        {
+            _from = _to = null;
+            _selecting = false;
+        }
         // The history can have become shorter since the person scrolled back.
         if (ScrolledBack > 0) ScrolledBack = Math.Min(ScrolledBack, Text.OtherScreen ? 0 : Text.HistoryCount);
         return new Hold(_gate);
@@ -87,8 +94,10 @@ internal sealed class TerminalView : Control
     /// <summary>Whether this is the terminal that the person types into; null means yes. In a split others can be seen beside it.</summary>
     public Func<bool>? IsInFront { get; init; }
     public event Action? SizeInTextChanged, Scrolled;
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: what an input method has not finished yet.</summary>
     public string Composing => _composing;
+#endif
 
     public TerminalView(Action<string> answer)
     {
@@ -517,6 +526,7 @@ internal sealed class TerminalView : Control
         {
             var (row, column) = At(point.Position);
             row += Text.HistoryCount - ScrolledBack;
+            _selectionOrigin = (Text.Gone, Text.OtherScreen);
             (_from, _to) = e.ClickCount switch
             {
                 2 => Word(row, column),
@@ -593,11 +603,17 @@ internal sealed class TerminalView : Control
     private ((int Row, int Column) From, (int Row, int Column) To)? Selected() =>
         _from is not { } a || _to is not { } b || a == b ? null : a.CompareTo(b) < 0 ? (a, b) : (b, a);
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: chooses whole lines of the screen.</summary>
     public void SelectLines(int first, int last)
     {
-        using (Enter()) (_from, _to) = ((Text.HistoryCount + first, 0), (Text.HistoryCount + last, Text.Columns));
+        using (Enter())
+        {
+            _selectionOrigin = (Text.Gone, Text.OtherScreen);
+            (_from, _to) = ((Text.HistoryCount + first, 0), (Text.HistoryCount + last, Text.Columns));
+        }
     }
+#endif
 
     public void SelectNothing()
     {
@@ -607,10 +623,10 @@ internal sealed class TerminalView : Control
 
     public string SelectedText()
     {
-        if (Selected() is not { } area) return "";
         var all = new System.Text.StringBuilder();
         using (Enter())
         {
+            if (Selected() is not { } area) return "";
             for (var row = area.From.Row; row <= area.To.Row; row++)
             {
                 if (row - Text.HistoryCount is var at && (at < -Text.HistoryCount || at >= Text.Rows)) continue;
@@ -637,10 +653,22 @@ internal sealed class TerminalView : Control
         InvalidateVisual();
     }
 
+#if FASTREMOTE_CHECKS
+    // Each simulated terminal has its own input. A missing test value never falls back to the desktop.
+    internal string? TestPaste { get; set; }
+#endif
+
     private async void PasteFromClipboard()
     {
         string? text;
-        try { text = TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard ? await clipboard.TryGetTextAsync() : null; }
+        try
+        {
+#if FASTREMOTE_CHECKS
+            if (Program.IsSelfTest) text = TestPaste;
+            else
+#endif
+                text = TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard ? await clipboard.TryGetTextAsync() : null;
+        }
         catch (Exception problem) when (problem is System.Runtime.InteropServices.COMException or TimeoutException) { return; }
         if (text is not { Length: > 0 and <= 5_000_000 }) return;
         bool bracketed;

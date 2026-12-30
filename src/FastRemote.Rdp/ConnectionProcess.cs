@@ -60,7 +60,7 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
     {
         // Detached: a console program, like the probe of the checks, does not have to reach the console of this one.
         const uint detached = 0x8, suspended = 0x4, extendedStartup = 0x00080000, useStandardHandles = 0x100;
-        const nuint handleList = 0x00020002, childProcessPolicy = 0x0002000E, securityCapabilities = 0x00020009;
+        const nuint handleList = 0x00020002, jobList = 0x0002000D, childProcessPolicy = 0x0002000E, securityCapabilities = 0x00020009;
         const uint noChildProcesses = 1, inherit = 1;
         var pipes = errors ? 3 : 2;
         var ours = stackalloc nint[3];
@@ -70,16 +70,17 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
         var policy = noChildProcesses;
         nint job = 0, attributes = 0, token = 0;
         var made = default(ProcessInformation);
-        var attributeCount = container is null ? 2 : 3;
+        var attributeCount = container is null ? 3 : 4;
         // The attribute list points to these until it is deleted.
         var capabilities = stackalloc SidAndAttributes[AppContainer.Capabilities.Length];
         new Span<SidAndAttributes>(capabilities, AppContainer.Capabilities.Length).Clear();
         var security = default(SecurityCapabilities);
+        nint jobToJoin;
         try
         {
             if (container is not null && level != ConnectionLevel.Low) throw new ArgumentException("A process in a container runs at low integrity.", nameof(level));
             token = ConnectionToken.Make(level);
-            job = MakeJob();
+            jobToJoin = job = MakeJob();
             for (var i = 0; i < pipes; i++)
             {
                 // Neither end is inherited as it is made. Only the process's own end is changed.
@@ -99,6 +100,9 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
                 throw Failed("InitializeProcThreadAttributeList", error);
             }
             attributes = list;
+            // PROC_THREAD_ATTRIBUTE_JOB_LIST assigns the Job as part of creation, even if the main program
+            // exits while the background thread is still inside CreateProcessAsUserW. Its handle is not inherited.
+            Require(UpdateProcThreadAttribute(attributes, 0, jobList, &jobToJoin, (nuint)sizeof(nint), 0, 0) != 0, "job list");
             // Only these handles go to the new process, whatever else in this one can be inherited.
             Require(UpdateProcThreadAttribute(attributes, 0, handleList, theirs, (nuint)(pipes * sizeof(nint)), 0, 0) != 0, "handle list");
             Require(UpdateProcThreadAttribute(attributes, 0, childProcessPolicy, &policy, sizeof(uint), 0, 0) != 0, "child process policy");
@@ -123,7 +127,9 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
             // Suspended, so that not one instruction of it runs outside the Job.
             fixed (char* application = program, commandLine = line, directory = Environment.SystemDirectory)
                 Require(CreateProcessAsUserW(token, application, commandLine, 0, 0, 1, detached | suspended | extendedStartup, 0, directory, &startup, &made) != 0, "CreateProcessAsUser");
-            Require(AssignProcessToJobObject(job, made.Process) != 0, "AssignProcessToJobObject");
+            int assigned;
+            Require(IsProcessInJob(made.Process, job, &assigned) != 0, "IsProcessInJob");
+            if (assigned == 0) throw new InvalidOperationException("連線程序不在指定的工作物件內。");
             // Before its first instruction: what it got is what was asked for.
             container?.Require(made.Process);
             Require(ResumeThread(made.Thread) != uint.MaxValue, "ResumeThread");
@@ -157,9 +163,8 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
             {
                 if (capabilities[i].Sid != 0) LocalFree(capabilities[i].Sid);
             }
-            // Last, when this end has closed what it held. Not waited for: this is the thread of the main window, and the
-            // end of a process and what is withdrawn from a container take their time. A program that ends before that is
-            // done leaves the record, for the clean-up at the next start.
+            // The end of a process and the cleanup of a container take time. If this program ends first,
+            // the record remains for the next start.
             if (container is not null) _ = EndContainer(made.Process, container);
             else if (made.Process != 0) CloseHandle(made.Process);
         }
@@ -289,7 +294,7 @@ public sealed unsafe partial class ConnectionProcess : IDisposable
     private static partial int CreateProcessAsUserW(nint token, char* application, char* commandLine, nint process, nint thread, int inheritHandles, uint flags, nint environment, char* directory, StartupInfoEx* startup, ProcessInformation* information);
     [LibraryImport("kernel32", SetLastError = true)] private static partial nint CreateJobObjectW(nint security, nint name);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int SetInformationJobObject(nint job, int kind, void* data, uint size);
-    [LibraryImport("kernel32", SetLastError = true)] private static partial int AssignProcessToJobObject(nint job, nint process);
+    [LibraryImport("kernel32", SetLastError = true)] private static partial int IsProcessInJob(nint process, nint job, int* result);
     [LibraryImport("kernel32", SetLastError = true)] private static partial uint ResumeThread(nint thread);
     [LibraryImport("kernel32")] private static partial int TerminateProcess(nint process, uint code);
     [LibraryImport("kernel32")] private static partial uint WaitForSingleObject(nint handle, uint milliseconds);

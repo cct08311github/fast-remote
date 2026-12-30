@@ -73,8 +73,10 @@ internal sealed class SearchWindow : Window
     /// <summary>How often it moved off a prompt since it was opened.</summary>
     public int Moved { get; set; }
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test.</summary>
     public string Typed => _text.Text ?? "";
+#endif
 
     public void Open(string start)
     {
@@ -143,8 +145,11 @@ internal sealed class SearchWindow : Window
                     Keyboard.Note("Hide of the search, called for Escape");
                     Keyboard.Release();
                 }
+                var frame = Owner as Window;
                 Hide();
-                _main.Activate();
+                // Return to the window that opened this search, including a detached full-screen tab.
+                if (frame is { IsVisible: true } && frame == _main.Front && !_main.HasOtherWindow
+                    && !(OperatingSystem.IsWindows() && Keyboard.HasPrompt())) frame.Activate();
                 break;
             case Key.Enter: Go(); break;
             case Key.Down: Move(1); break;

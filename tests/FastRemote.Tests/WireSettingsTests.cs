@@ -34,6 +34,7 @@ public sealed class WireSettingsTests
         Assert.Equal((null, null), (wire.FixedWidth, wire.FixedHeight));
         Assert.Null(wire.Refusal());
         Assert.Equal("", new Inventory().SettingsInside(null, null).Drives.Value);
+        Assert.Equal("", wire.Drives);
     }
 
     public static TheoryData<HostOptions> NotAsIn012 => new()
@@ -41,7 +42,7 @@ public sealed class WireSettingsTests
         new HostOptions() { AdminSession = true }, new HostOptions() { ColorDepth = 16 }, new HostOptions() { Sound = Sound.Off }, new HostOptions() { SmartSizing = true },
         new HostOptions() { Wallpaper = false }, new HostOptions() { Themes = false }, new HostOptions() { DragContents = false }, new HostOptions() { MenuAnimation = false },
         new HostOptions() { Screen = ScreenMode.Fixed }, new HostOptions() { Scaling = 150 }, new HostOptions() { Clipboard = false }, new HostOptions() { Printers = true },
-        new HostOptions() { SerialPorts = true }, new HostOptions() { SmartCards = true },
+        new HostOptions() { SerialPorts = true }, new HostOptions() { SmartCards = true }, new HostOptions() { Drives = "CZ" },
     };
 
     // The reverse check: each of these is seen on the wire.
@@ -55,7 +56,7 @@ public sealed class WireSettingsTests
     {
         var sent = Wire(new()
         {
-            Clipboard = false, Printers = true, SerialPorts = true, SmartCards = true, Sound = Sound.Here,
+            Clipboard = false, Printers = true, SerialPorts = true, SmartCards = true, Drives = "DE", Sound = Sound.Here,
             ColorDepth = 32, AdminSession = false, SmartSizing = false, Wallpaper = true, Themes = true, DragContents = true, MenuAnimation = true,
             Screen = ScreenMode.Fixed, Size = new(1600, 900), Scaling = 150,
         });
@@ -86,6 +87,11 @@ public sealed class WireSettingsTests
     public static TheoryData<string, ConnectionSettings> CannotBe => new()
     {
         { "Host", Plain with { Host = "" } },
+        { "Drives", Plain with { Drives = "*" } },
+        { "Drives", Plain with { Drives = "D:" } },
+        { "Drives", Plain with { Drives = "ACB" } },
+        { "Drives", Plain with { Drives = "dc" } },
+        { "Drives", Plain with { Drives = "CDDD" } },
         { "Port", Plain with { Port = 0 } },
         { "Port", Plain with { Port = 65536 } },
         { "Sound", Plain with { Sound = (Sound)3 } },

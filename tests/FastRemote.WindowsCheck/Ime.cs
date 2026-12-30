@@ -9,9 +9,8 @@ namespace FastRemote.WindowsCheck;
 /// program. The edit box says whether the input method works on this computer at all: where it does not, the answer is
 /// "cannot be decided", see ImeVerdict.cs. The language is set by tools/prepare-ime.ps1.
 ///
-/// The computers of GitHub are such a computer. In run 51571997308 the Bopomofo profile was active and IMTCTIP and
-/// IMTCCORE were loaded, Language.Basic for zh-TW stayed "Staged" after about 20 minutes of installing, and a plain edit
-/// box still got only letters. So nothing is installed here any more.
+/// An active profile and loaded libraries alone did not suffice in run 51571997308. Even with Language.Basic installed,
+/// require Chinese in the Windows control before counting the result as a pass.
 /// </summary>
 internal static unsafe partial class Ime
 {
@@ -115,7 +114,7 @@ internal static unsafe partial class Ime
         // One line each, an annotation ends at the first line break.
         if (verdict != Verdict.Passed) Console.WriteLine($"::{(verdict == Verdict.Failed ? "error" : "warning")}::{answer} {string.Join(" | ", reasons)}".ReplaceLineEndings(" "));
         Console.WriteLine($"CONCLUSION: {answer}");
-        return verdict == Verdict.Failed ? 1 : 0;
+        return ImeVerdict.ExitCode(verdict);
     }
 
     private static uint Policy(Process process)

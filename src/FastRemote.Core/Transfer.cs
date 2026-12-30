@@ -68,6 +68,8 @@ public sealed partial class Transfer
     public bool HasUnfinished => _files.Any(file => file.Part is not null);
     /// <summary>Folders that could not be made.</summary>
     public IReadOnlyList<LeftOut> FailedFolders { get; private set; } = [];
+    /// <summary>Destinations that were made or confirmed to be folders during the latest run.</summary>
+    public int CompletedFolders { get; private set; }
 
     /// <summary>Stands in for the mark that says where a file came from, so that the tests can see when it is written.</summary>
     internal Action<string> MarkDownloaded { get; init; } = Mark;
@@ -106,13 +108,13 @@ public sealed partial class Transfer
                     return;
                 }
                 _current = file;
+                var checkingRename = file.Naming;
                 file.Status = new(FileState.Running);
                 try
                 {
                     var note = _plan.Direction == Direction.Download
                         ? await DownloadFile(remote, file, stop).ConfigureAwait(false)
                         : await UploadFile(remote, file, stop).ConfigureAwait(false);
-                    file.Part = null;
                     file.Status = new(FileState.Done, note);
                 }
                 catch (Exception problem) when (IsInterruption(problem, stop))
@@ -134,6 +136,7 @@ public sealed partial class Transfer
                         IOException => "本機檔案讀寫失敗",
                         _ => $"發生未預期的錯誤（{problem.GetType().Name}）",
                     };
+                    if (checkingRename && file.Naming && reason != VerifyRename) reason += "。" + VerifyRename;
                     await Remove(remote, file, stop).ConfigureAwait(false);
                     file.Status = new(FileState.Failed, reason);
                     if (!full) continue;
@@ -180,6 +183,7 @@ public sealed partial class Transfer
 
     private async Task MakeFolders(IRemoteFiles remote, List<LeftOut> broken, CancellationToken stop)
     {
+        CompletedFolders = 0;
         foreach (var folder in _plan.Folders)
         {
             stop.ThrowIfCancellationRequested();
@@ -198,6 +202,7 @@ public sealed partial class Transfer
                     if (there is null) await remote.MakeFolder(folder.To, stop).ConfigureAwait(false);
                     else if (there.Kind != RemoteKind.Folder) throw new Failed("主機上的同名項目不是資料夾");
                 }
+                CompletedFolders++;
             }
             catch (Exception problem) when (problem is Failed or IOException or UnauthorizedAccessException || (problem is RemoteFault fault && fault.Problem != RemoteProblem.Lost))
             {
@@ -245,15 +250,18 @@ public sealed partial class Transfer
             else
             {
                 if (remote is null) return;
-                if (await remote.Find(part, stop).ConfigureAwait(false) is { } there && there.Kind != RemoteKind.Folder)
+                if (await remote.Find(part, stop).ConfigureAwait(false) is { } there)
+                {
+                    if (there.Path != part || there.Kind == RemoteKind.Folder) return;
                     await remote.Delete(there, stop).ConfigureAwait(false);
+                }
             }
-            file.Part = null;
-            file.Naming = false;
-            Progress(file, 0);
         }
-        catch (DirectoryNotFoundException) { file.Part = null; }
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or RemoteFault or OperationCanceledException) { }
+        catch (DirectoryNotFoundException) when (_plan.Direction == Direction.Download) { /* Already gone. */ }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or RemoteFault or OperationCanceledException) { return; }
+        file.Part = null;
+        file.Naming = false;
+        if (file.Status.State != FileState.Done) Progress(file, 0);
     }
 
     /// <summary>For when the person gives up: removes the unfinished files, those on the server only with a connection.</summary>

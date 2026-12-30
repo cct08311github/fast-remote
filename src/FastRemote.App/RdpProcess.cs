@@ -30,6 +30,7 @@ internal sealed partial class RdpProcess : IDisposable
     private readonly TaskCompletionSource<bool> _in = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _moved, _isEnded;
 
+#if FASTREMOTE_CHECKS
     /// <summary>Lets the self-test make a connection hang or crash.</summary>
     public static bool ForTests { get => field && Program.IsSelfTest; set; }
 
@@ -41,9 +42,11 @@ internal sealed partial class RdpProcess : IDisposable
     /// process of low integrity do that. Nothing that works with the person's list sets it.
     /// </summary>
     public static bool SignsInHere { get => field && Program.IsSelfTest; set; }
+#endif
 
     /// <summary>How many questions in a row had no answer. Written by the watchdog and the reader.</summary>
     public int Unanswered;
+#if FASTREMOTE_CHECKS
     /// <summary>
     /// For a self-test that runs a connection as the person gets it, without <see cref="ForTests"/>: what the process writes
     /// to its standard error, as when it crashes, is written out here.
@@ -52,49 +55,35 @@ internal sealed partial class RdpProcess : IDisposable
 
     /// <summary>For the checks: how long the last container took to make, with the read entry for it.</summary>
     public static long LastContainerMilliseconds { get; private set; }
+#endif
 
     public int Id { get; }
 
-    /// <param name="open">Where the window goes.</param>
-    /// <param name="recordedHost">The host whose certificate was written for this start, or null when none was.</param>
-    /// <param name="happened">Called on the thread of the main window. The last report is always "ended" or "misbehaved".</param>
-    /// <exception cref="ContainerException">No container for it. Nothing is started with less.</exception>
-    public RdpProcess(SessionCommand open, string? recordedHost, Action<SessionEvent> happened)
+    // A process belongs to exactly one connection from here on. Queue "open" before the watchdog can ask anything.
+    private RdpProcess(Start start, ConnectionProcess process, SessionCommand open, Action<SessionEvent> happened)
     {
-        (_happened, _open) = (happened, open);
-        // A process of low integrity runs in a container of its own, always. Start takes the container over.
-        var container = SignsInHere ? null : Contain(recordedHost);
-        var name = container?.Name;
-        _process = ConnectionProcess.Start(Environment.ProcessPath!, ForTests ? ["--rdp-session", "--for-tests"] : ["--rdp-session"],
-            errors: ForTests || ShowsErrors, level: container is null ? ConnectionLevel.Medium : ConnectionLevel.Low, container: container);
-        Id = _process.Id;
-        if (name is not null && (ForTests || ShowsErrors)) Console.WriteLine($"container {name} made in {LastContainerMilliseconds} ms for process {Id}");
+        (_process, Id, _happened, _open) = (process, process.Id, happened, open);
         Send(open);
-        if (ForTests && AlsoSend is { } also) Send(also);
-        _ = Task.Run(WriteCommands);
-        new Thread(ReadReports) { IsBackground = true, Name = "Reports of a connection" }.Start();
-        if (ForTests || ShowsErrors) new Thread(PassErrorsOn) { IsBackground = true, Name = "Errors of a connection" }.Start();
-        Watchdog.Watch(this);
-    }
-
-    private static AppContainer Contain(string? recordedHost)
-    {
-        var clock = Stopwatch.StartNew();
-        // A new name is given to one key at most, the one below. A fixed name of the self-tests can have entries from before.
-        var container = Program.LoopbackContainers ? AppContainer.CreateForLoopbackTest(Program.Containers, ControlRecord.Withdraw)
-            : AppContainer.Create(Program.Containers, Containers.NewName(), sid => recordedHost is null || ControlRecord.Withdraw(sid, recordedHost));
+#if FASTREMOTE_CHECKS
+        if (start.FirstCommand is { } also) Send(also);
+#endif
         try
         {
-            if (recordedHost is not null) ControlRecord.Allow(recordedHost, container.SidText);
+            Watchdog.Watch(this);
+            _ = Task.Run(WriteCommands);
+            new Thread(ReadReports) { IsBackground = true, Name = "Reports of a connection" }.Start();
+#if FASTREMOTE_CHECKS
+            if (start.WithErrors) new Thread(PassErrorsOn) { IsBackground = true, Name = "Errors of a connection" }.Start();
+#endif
         }
         catch
         {
-            // Not waited for on the thread of the main window.
-            _ = Task.Run(container.Dispose);
+            Watchdog.Forget(this);
+            _closed = true;
+            _in.TrySetResult(false);
+            _commands.Writer.TryComplete();
             throw;
         }
-        LastContainerMilliseconds = clock.ElapsedMilliseconds;
-        return container;
     }
 
     public void Send(SessionCommand command) => _commands.Writer.TryWrite(command);
@@ -159,6 +148,7 @@ internal sealed partial class RdpProcess : IDisposable
         Dispatcher.UIThread.Post(() => Tell(end));
     }
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the checks, which read what this program writes.</summary>
     private void PassErrorsOn()
     {
@@ -170,6 +160,7 @@ internal sealed partial class RdpProcess : IDisposable
         }
         catch (Exception problem) when (problem is IOException or ObjectDisposedException or InvalidDataException) { }
     }
+#endif
 
     /// <summary>
     /// The words of the process are cut before anything shows or keeps them. What a "prompt shown" says is a number for
@@ -179,7 +170,9 @@ internal sealed partial class RdpProcess : IDisposable
     {
         "problem" or "fatal" => report with { Text = ReportedText.OnCard(report.Text) },
         "ready" => report with { Text = ReportedText.Line(report.Text, ReportedText.MostOfVersion) },
+#if FASTREMOTE_CHECKS
         "prompt shown" => report,
+#endif
         _ => report with { Text = report.Text is null ? null : ReportedText.Line(report.Text, ReportedText.MostOnCard) },
     };
 

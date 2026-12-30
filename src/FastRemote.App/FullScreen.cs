@@ -26,8 +26,10 @@ internal sealed partial class MainWindow
 
     public FullScreenMode FullScreen { get; private set; }
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the Windows checks: the bar of full screen.</summary>
     public Control FullScreenBar => _bar;
+#endif
 
     /// <summary>What F11 and the button do, in the window that the person is at.</summary>
     public void ToggleFullScreen()
@@ -39,6 +41,7 @@ internal sealed partial class MainWindow
     /// <summary>One large remote desktop over all monitors.</summary>
     public void SpreadOverAll() => Show(FullScreenMode.AllMonitors);
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the Windows checks: the same on a computer with one monitor.</summary>
     public void SpreadForChecks()
     {
@@ -46,6 +49,7 @@ internal sealed partial class MainWindow
         Show(FullScreenMode.AllMonitors);
         _leastMonitors = 2;
     }
+#endif
 
     private static ScreenArea Area(Avalonia.Platform.Screen screen) => new(screen.Bounds.X, screen.Bounds.Y, screen.Bounds.Width, screen.Bounds.Height, screen.Scaling);
 
@@ -208,7 +212,17 @@ internal sealed partial class MainWindow
         ShowBar();
     }
 
-    private FrameBar MakeBar() => new("F11 或 Ctrl+Alt+Break 離開", FrameBar.Action("離開全螢幕", ToggleFullScreen),
+    // A button can be released after another window was activated. Never open over a different
+    // tab, a Windows prompt or an answer already being typed.
+    internal void SearchFromFrame(Window frame)
+    {
+        if (_closing || !FullScreenRule.CanSearch(IsFull(frame), frame == Front && frame.IsActive,
+            IsAsking || OperatingSystem.IsWindows() && Keyboard.HasPrompt(), _search.IsOpen)) return;
+        Find();
+    }
+
+    private FrameBar MakeBar() => new("F11 或 Ctrl+Alt+Break 離開", FrameBar.Action("搜尋", () => SearchFromFrame(this)),
+        FrameBar.Action("離開全螢幕", ToggleFullScreen),
         // The tab that the bar names when it is pressed.
         FrameBar.Action("關閉分頁", () => { if (_shown is { } tab) Close(tab); })) { IsVisible = false };
 

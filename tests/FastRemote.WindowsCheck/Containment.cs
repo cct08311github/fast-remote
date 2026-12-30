@@ -38,6 +38,12 @@ internal sealed unsafe partial class Containment(Action<string> fact, SafeAccess
     {
         if (ContainerVerdict.Made(line) is not var (name, milliseconds, process)) return;
         Times.Enqueue(milliseconds);
+        Observe(name, process);
+    }
+
+    /// <summary>The release writes no test lines. The parent already knows the name and process it started.</summary>
+    public void Observe(string name, int process)
+    {
         lock (_gate)
         {
             const uint queryLimited = 0x1000, synchronize = 0x100000;

@@ -28,6 +28,7 @@ internal static class Necessary
         "A connection process runs at low integrity, without administrator rights",
         "A connection process is refused the list, the key, the program's memory and the person's folders",
         "What a connection process can open of another is told",
+        "One drive can be selected and cleared in a contained control before any connection",
         "In a container, a connection process gets no handle of this program but its pipes",
         "In a container, a connection process cannot start a process",
         "In a container, a connection process is refused the list, the key, the program's memory and the person's folders",
@@ -62,6 +63,8 @@ internal static class Necessary
     private static IEnumerable<string> Connections() => new[]
     {
         "the window without a connection",
+        "VNC viewer without a connection",
+        "the standby RDP process",
         "the remote desktop signs in",
         "the size of the remote desktop",
         "the search over the remote desktop",
@@ -107,6 +110,10 @@ internal static class Necessary
     {
         "full screen",
         "leaving full screen with its key",
+        "Ctrl+Alt+Space sent with RDP in front",
+        "search from the full-screen bar",
+        "search from a key event on the frame",
+        "search from a detached full-screen bar",
         "a window of a connection does not stay on the bar",
         "a window of a connection does not stay on the status line",
         "a window of a connection does not stay on the tab strip",

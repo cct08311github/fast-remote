@@ -1,7 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
-using Avalonia.Input.Platform;
 using Avalonia.VisualTree;
 using FastRemote.Core;
 
@@ -31,10 +30,20 @@ internal static class TerminalSelfTest
         var size = Size();
         Key(view, Avalonia.Input.Key.F, KeyModifiers.Control | KeyModifiers.Shift);
         var find = tab.Finder;
+        async Task WaitForSearch(string count, int milliseconds = 800)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            do
+            {
+                await settle(25);
+                if (!find.IsSearching && find.Counted == count && (count == "找不到" || view.CurrentMatch is not null)) return;
+            }
+            while (watch.ElapsedMilliseconds < milliseconds);
+        }
         await settle(200);
         require(find.IsVisible && Focused(find.Box) && sent.Length == 0, "Ctrl+Shift+F does not open the search.");
         find.Box.Text = "error";
-        await settle(800);
+        await WaitForSearch("3 / 3");
         require(find.Counted == "3 / 3" && view.CurrentMatch == view.Matches[^1], $"The search counts {find.Counted}.");
         Key(find.Box, Avalonia.Input.Key.Enter);
         require(find.Counted == "2 / 3", $"Enter does not go to the older match: {find.Counted}.");
@@ -48,21 +57,21 @@ internal static class TerminalSelfTest
         require(sent.Length == 0 && Focused(find.Box), "What is typed into the search reaches the terminal.");
         require(Size() == size, "The search changes the size of the terminal.");
         find.Box.Text = "NEEDLE";
-        await settle(800);
+        await WaitForSearch("1 / 1");
         require(find.Counted == "1 / 1" && view.ScrolledBack > 0, $"The search does not go to what has scrolled away: {find.Counted}, {view.ScrolledBack}.");
         save(window, "find-back");
         // New output is searched too, and what the person is at stays.
         tab.Pretend("another needle\r\n");
-        await settle(1200);
+        await WaitForSearch("1 / 2", 1200);
         require(find.Counted == "1 / 2", $"New output is not searched: {find.Counted}.");
         find.Box.Text = "沒有這個";
-        await settle(800);
+        await WaitForSearch("找不到");
         require(find.Counted == "找不到", $"Nothing found is not said: {find.Counted}.");
         // An Enter that is quicker than the search for a new word.
         find.Box.Text = "error";
         Key(find.Box, Avalonia.Input.Key.Enter);
         require(find.Counted == "尋找中…", $"Before the search has come back it says: {find.Counted}.");
-        await settle(800);
+        await WaitForSearch("3 / 3");
         // Another tab and back: what was typed into the search still does not go to the server.
         window.Select(other);
         window.Select(tab);
@@ -71,6 +80,36 @@ internal static class TerminalSelfTest
         Key(find.Box, Avalonia.Input.Key.Escape);
         await settle(200);
         require(!find.IsVisible && Focused(view) && view.Matches.Count == 0 && sent.Length == 0, "Escape does not close the search.");
+
+        // Zooming narrows a quiet screen. No new output arrives to start another search.
+        tab.Pretend("\ec\e[3J" + new string('a', Size().Columns - 7) + "at-end");
+        find.Open("at-end");
+        await WaitForSearch("1 / 1");
+        require(find.Counted == "1 / 1", "The match near the edge was missing before the resize.");
+        var wide = Size().Columns;
+        view.Zoom(6);
+        require(Size().Columns < wide - 7 && view.Matches.Count == 0, "The narrower screen kept the old matches.");
+        await WaitForSearch("找不到", 1200);
+        require(find.Counted == "找不到" && view.CurrentMatch is null, $"The search after a resize says {find.Counted}.");
+        view.ZoomBack();
+        await WaitForSearch("1 / 1", 1200);
+        require(find.Counted == "1 / 1" && view.CurrentMatch is not null, "Undoing the zoom did not restore the end of the line.");
+        view.Zoom(6);
+        tab.Pretend("\ec\e[3Jhit\r\nhit\r\nhit");
+        find.Box.Text = "hit";
+        await WaitForSearch("3 / 3");
+        find.Step(-1);
+        find.Step(-1);
+        require(find.Counted == "1 / 3", "The older match could not be selected.");
+        var selected = view.CurrentMatch;
+        var narrow = Size().Columns;
+        view.ZoomBack();
+        find.Step(1);
+        require(Size().Columns > narrow && view.Matches.Count == 0 && view.CurrentMatch is null, "A resize left old matches available.");
+        await WaitForSearch("1 / 3", 1200);
+        require(find.Counted == "1 / 3" && view.CurrentMatch == selected, "Widening the screen lost the selected match.");
+        Key(find.Box, Avalonia.Input.Key.Escape);
+        await settle(200);
 
         // A line that was too long is copied as one.
         view.ScrollTo(0);
@@ -154,18 +193,41 @@ internal static class TerminalSelfTest
         await settle(300);
         require(sent.StartsWith("\e[200~", StringComparison.Ordinal), $"What was asked about is not what was sent: {sent.Length} characters.");
 
+        tab.Pretend("\ec\e[3J" + string.Concat(Enumerable.Repeat("history\r\n", Size().Rows + 3)));
+        view.SelectLines(-1, -1);
+        require(view.SelectedText() == "history", "The history was not selected.");
+        tab.Pretend("\e[3Jfresh text");
+        require(view.SelectedText().Length == 0, "A selection outlived the lines it was made on.");
+        view.SelectNothing();
+
         // One line with its line end runs at once, so production asks about that too.
-        var clipboard = TopLevel.GetTopLevel(window)!.Clipboard!;
         window.Select(tab);
         sent = "";
-        await clipboard.SetTextAsync("uptime\n");
-        Key(view, Avalonia.Input.Key.V, KeyModifiers.Control | KeyModifiers.Shift);
-        await settle(900);
-        var one = window.OwnedWindows.OfType<Ask>().SingleOrDefault();
-        require(one is not null && sent.Length == 0, "One line with a line end is pasted into production without a question.");
-        one?.Close();
-        await settle(300);
-        await clipboard.ClearAsync();
+        view.TestPaste = "uptime\n";
+        try
+        {
+            Key(view, Avalonia.Input.Key.V, KeyModifiers.Control | KeyModifiers.Shift);
+            await settle(900);
+            var one = window.OwnedWindows.OfType<Ask>().SingleOrDefault();
+            require(one is not null && sent.Length == 0, "One line with a line end is pasted into production without a question.");
+            one?.Close();
+            await settle(300);
+        }
+        finally { view.TestPaste = null; }
+
+        // Exercise the same data and the failed cut path without touching the system clipboard.
+        if (OperatingSystem.IsWindows())
+        {
+            var item = MarkedCopy.ForClipboard("sample");
+            foreach (var format in new[] { "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard" })
+                require(item.TryGetRaw(DataFormat.CreateBytesPlatformFormat(format)) is byte[] { Length: 4 } flag && flag.All(b => b == 0),
+                    "A clipboard mark is missing.");
+        }
+        var cut = MarkedCopy.Watch(new TextBox { Text = "keep" });
+        cut.SelectAll();
+        var cutting = new Avalonia.Interactivity.RoutedEventArgs(TextBox.CuttingToClipboardEvent);
+        cut.RaiseEvent(cutting);
+        require(cutting.Handled && cut.Text == "keep" && cut.SelectedText == "keep", "An unsuccessful cut removed the text.");
 
         // A command written with a line end at its end: one that only pastes does not run by it, another runs once.
         Snippet[] ended =
@@ -244,8 +306,11 @@ internal static class TerminalSelfTest
         await settle(300);
         require(!editor.IsVisible, "The editor does not close.");
 
-        // The size of the letters.
+        // Start with scrollback so the scrollbar takes the same space before and after changing the font.
         window.Select(tab);
+        tab.Pretend("\ec\e[3J" + string.Concat(Enumerable.Repeat("history\r\n", Size().Rows + 3)) + "\ec$ ");
+        await settle(300);
+        using (view.Enter()) require(view.Text.HistoryCount > 0, "There is no history for the font check.");
         sent = "";
         size = Size();
         for (var i = 0; i < 3; i++) Key(view, Avalonia.Input.Key.OemPlus, KeyModifiers.Control);
@@ -293,7 +358,8 @@ internal static class TerminalSelfTest
 
         window.Book.Change(_ => before);
         await settle(200);
-        require(view.Scheme.Name == "default" && Size() == size, "The terminal does not go back to the usual look.");
+        require(view.Scheme.Name == "default" && view.FontSize == 14 && Size() == size,
+            $"The terminal does not go back to the usual look: {view.Scheme.Name}, {view.FontSize}, {Size()} instead of {size}.");
         tab.Pretend("\ec$ ");
     }
 }

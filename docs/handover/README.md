@@ -1,8 +1,8 @@
 # FastRemote 接手說明
 
-最後更新：2026-12-27 19:45（台灣時間）。每次停下工作時更新這一頁並推送。
+歷程與細節。現況與接力棒看 [HANDOFF.md](../HANDOFF.md)，剩餘工作看 [release-1.0.md](../release-1.0.md)。下面的分支名稱與「還沒有在 Windows 上執行」是當時的紀錄。
 
-- 開發分支：`claude/project-thread-42tvvt`（PR #1，草稿）。所有工作往前提交，不改寫歷史，不另開遠端分支。
+- 當時的開發分支：`claude/project-thread-42tvvt`（PR #1，已併入 `main`）。
 - 使用者手上的版本：0.1.1（`3448fb9`，Windows build run 51583179795）。
 - 0.1.2 安全版已交付（`5b354be`）。進行中：1.0。
 - **#25 資料層修正：已接上工作分支（`d152225`），717 項單元測試通過，安全審查沒有中或高風險，還沒有在 Windows 上執行。** 已知的兩項低風險：舊的 `hosts.json` 仍保留主機的核准，0.1.2 還能用；`hosts2.nokey-*` 不會清掉後來刪除的密碼。都要寫入 1.0 說明。
@@ -40,6 +40,10 @@
 - 離開「所有螢幕」後視窗沒有回到原位的錯誤已修（`68f78a9`）。未解決：在負載高的 Mac 上，離開單一螢幕全螢幕時出現過一次沒有還原，原因不明。
 - 外部審查（ai-review）：#32 到 `4bfcf89` 已審，`WindowsCheck/Program.cs` 除外（送審工具誤判為含憑證）；`d5212c9`、`c879d62` 未單獨送審。部分由 Gemini、部分由 Claude API 審，**不能代替出版前的全版審查**。
 - 之後：每條連線一個 AppContainer（做法見下面），再合併成一次 Windows 檢查（標籤 `check-release`）。
+- **錯誤日誌（#35，接續 PR #31）**：用 `fast-common/log/csharp`，版本與檢查進度見 [交接](../HANDOFF.md)。格式見 [日誌規格](../../fast-common/log/SPEC.md)。
+  - 只有主程式寫入 `%LOCALAPPDATA%\FastRemote\Logs`。連線程序的代碼由所屬頁籤記下。自我測試與經 UAC 提權執行時不寫。
+  - 用固定的列舉成員表示操作階段，例外交給 `ErrorLog.Error`。不寫連線資料、錯誤訊息或畫面內容，密碼錯誤與使用者取消不記。
+  - Windows 檢查用 `tools/check-log.ps1` 核對檢查版在強制結束與正常關閉後的紀錄。正式版另驗啟動與測試指令隔離。
 - **#24 主程式先核對並記住憑證：已接上工作分支，741 項單元測試通過，安全審查的 5 項已修，還沒有在 Windows 上執行。** 下次 Windows 檢查要看 `CertificateLiveTest`：第一次詢問、第二次不問、憑證改變時不啟動程序也不送出任何內容、不下載憑證裡寫的網址。`RdpCertificate` 的「回答期間記錄已改變」與「核對過的位址和實際連線不同」沒有單元測試。以前由 Windows 遠端桌面記住的值，在這裡接受憑證後會被蓋掉，不會恢復（寫入 1.0 說明）。
 - 審查紀錄：[Gemini](../reviews/gemini-0.1.1.md)、[Fable](../reviews/fable-0.1.md)。
 

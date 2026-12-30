@@ -24,11 +24,12 @@ internal sealed class FakeFiles : IRemoteFiles
     /// <summary>Entries that a listing of a folder has besides the real ones.</summary>
     public readonly Dictionary<string, List<RemoteItem>> Lies = [];
     public readonly HashSet<string> Denied = [];
+    public readonly HashSet<string> Hidden = [];
     public readonly HashSet<string> Cut = [];
     public readonly List<string> Changes = [];
     public Action<string, string>? Meanwhile;
     public int Steps, LoseAt = int.MaxValue;
-    public bool Gone, LoseAfterRename, CannotReplace, CannotChown, SaysChownAndDoesNot, Full, CannotReopen;
+    public bool Gone, LoseAfterRename, CannotReplace, CannotChown, SaysChownAndDoesNot, Full, CannotReopen, FailClose;
     /// <summary>The mode that a new file gets by the rules of this server, before it is made private.</summary>
     public int MadeOwner = 1000, UsualMode = 420;
     /// <summary>Files that are open now, and every file that content was written into.</summary>
@@ -99,7 +100,7 @@ internal sealed class FakeFiles : IRemoteFiles
         var real = Real(path) ?? throw new RemoteFault(RemoteProblem.Gone, "gone");
         var items = Nodes.Where(node => node.Key != "/" && RemotePath.Parent(node.Key) == real)
             .Select(node => Item(node.Key, node.Value)).Concat(Lies.GetValueOrDefault(real) ?? []).ToArray();
-        return Task.FromResult(new RemoteList(real, items, 0, Cut.Contains(real)));
+        return Task.FromResult(new RemoteList(real, items, Hidden.Contains(real) ? 1 : 0, Cut.Contains(real)));
     }
 
     public Task<RemoteItem?> Find(string path, CancellationToken stop)
@@ -134,10 +135,10 @@ internal sealed class FakeFiles : IRemoteFiles
     public Task Delete(RemoteItem item, CancellationToken stop)
     {
         Step("delete", item.Path, stop);
-        if (!Nodes.ContainsKey(item.Path)) throw new RemoteFault(RemoteProblem.Gone, "gone");
-        if (Nodes.Keys.Any(path => path.StartsWith(item.Path + "/", StringComparison.Ordinal))) throw new RemoteFault(RemoteProblem.Other, "not empty");
-        Nodes.Remove(item.Path);
-        Change("delete", item.Path);
+        if (Place(item.Path) is not { } actual || !Nodes.ContainsKey(actual)) throw new RemoteFault(RemoteProblem.Gone, "gone");
+        if (Nodes.Keys.Any(path => path.StartsWith(actual + "/", StringComparison.Ordinal))) throw new RemoteFault(RemoteProblem.Other, "not empty");
+        Nodes.Remove(actual);
+        Change("delete", actual);
         return Task.CompletedTask;
     }
 
@@ -146,7 +147,9 @@ internal sealed class FakeFiles : IRemoteFiles
     public Task<Stream> OpenRead(string path, CancellationToken stop)
     {
         Step("open", path, stop);
-        return Task.FromResult<Stream>(new Content(this, path, Existing(path)));
+        var node = Existing(path);
+        Open++;
+        return Task.FromResult<Stream>(new Content(this, path, node, counted: true));
     }
 
     public Task<IRemotePart> Create(string path, CancellationToken stop)
@@ -179,14 +182,13 @@ internal sealed class FakeFiles : IRemoteFiles
     {
         Step("replace", to, stop);
         if (CannotReplace) throw new RemoteFault(RemoteProblem.Unsupported, "no");
-        Move(from, Place(to)!);
+        Move(from, Place(to) ?? throw new RemoteFault(RemoteProblem.Gone, "gone"));
         return Task.CompletedTask;
     }
 
     private void Move(string from, string to)
     {
-        var node = Nodes[from];
-        Nodes.Remove(from);
+        if (Place(from) is not { } actual || !Nodes.Remove(actual, out var node)) throw new RemoteFault(RemoteProblem.Gone, "gone");
         Nodes[to] = node;
         Change("move", to);
         if (!LoseAfterRename) return;
@@ -259,16 +261,34 @@ internal sealed class FakeFiles : IRemoteFiles
             }
         }
 
+        private bool _closed;
+
+        public Task Complete(CancellationToken stop)
+        {
+            _files.Step("close", _path, stop);
+            if (_files.FailClose) throw new RemoteFault(RemoteProblem.Other, "close failed");
+            return DisposeAsync().AsTask();
+        }
+
         public ValueTask DisposeAsync()
         {
-            _files.Open--;
+            if (!_closed) _files.Open--;
+            _closed = true;
             return ValueTask.CompletedTask;
         }
     }
 
-    private sealed class Content(FakeFiles files, string path, Node node) : Stream
+    private sealed class Content(FakeFiles files, string path, Node node, bool counted = false) : Stream
     {
         private long _position;
+        private bool _closed;
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && counted && !_closed) files.Open--;
+            _closed = true;
+            base.Dispose(disposing);
+        }
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken stop = default)
         {

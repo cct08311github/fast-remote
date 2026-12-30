@@ -7,6 +7,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Fast.Log;
 using FastRemote.Core;
 
 namespace FastRemote.App;
@@ -37,6 +38,9 @@ internal sealed partial class MainWindow : Window
     private readonly DispatcherTimer _cleaning = new() { Interval = TimeSpan.FromSeconds(30) };
     // The tab that the person has just opened and done nothing since.
     private Tab? _justOpened;
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    internal RdpStandby<RdpProcess.Start> Standby { get; } = null!;
 
     public MainWindow(HostBook book)
     {
@@ -113,7 +117,28 @@ internal sealed partial class MainWindow : Window
         ShowStatus();
         WatchFullScreen();
         Wire(this);
-        Opened += (_, _) => Dispatcher.UIThread.Post(() => Trial.SearchableAfter ??= Trial.SinceStart, DispatcherPriority.Background);
+        if (OperatingSystem.IsWindows())
+        {
+            Standby = new RdpStandby<RdpProcess.Start>(RdpProcess.Start.Prepare, problem => ErrorLog.Error(Stage.StartRdp, problem));
+            Closed += (_, _) => Standby.Dispose();
+        }
+        Opened += (_, _) => Dispatcher.UIThread.Post(() =>
+        {
+            Trial.SearchableAfter ??= Trial.SinceStart;
+            if (!OperatingSystem.IsWindows()) return;
+#if FASTREMOTE_CHECKS
+            // Individual synthetic scenarios control the lifetime and integrity of their own processes.
+            if (Program.IsSelfTest) return;
+#endif
+            DispatcherTimer.RunOnce(() =>
+            {
+                if (!IsVisible) return;
+                void Update() => Standby.Want(book.Now.Hosts.Any(h => h.Protocol == Protocol.Rdp));
+                book.Changed += Update;
+                Closed += (_, _) => book.Changed -= Update;
+                Update();
+            }, TimeSpan.FromSeconds(1), DispatcherPriority.Background);
+        }, DispatcherPriority.Background);
 
         static void Place(Control control, int row, int column, int rows = 1, int columns = 1)
         {
@@ -131,12 +156,14 @@ internal sealed partial class MainWindow : Window
     public FirstSignIns SignIns { get; } = new();
     public event Action? TabsChanged;
 
+#if FASTREMOTE_CHECKS
     /// <summary>What shows this tab in the strip, for the self-tests. Null when there is none.</summary>
     public Control? HeadOf(Tab tab) => _tabs.IndexOf(tab) is >= 0 and var at && at < _heads.Children.Count ? _heads.Children[at] : null;
 
     /// <summary>For the self-tests, which click where a press does nothing.</summary>
     public Control StatusLine => _foot;
     public Control Side => _sidebar;
+#endif
 
     public Tab? TabOf(Host host) => _tabs.FirstOrDefault(t => t.Host.Id == host.Id && !t.IsFiles);
     /// <summary>The tab for the files of this host, which can be there beside the other one.</summary>
@@ -150,7 +177,7 @@ internal sealed partial class MainWindow : Window
     {
         if (host.Protocol != Protocol.Ssh) return;
         // Only a tab that is signed in the same way: with another account the rights on the host are others.
-        if (_tabs.OfType<FilesTab>().FirstOrDefault(t => t.Host.Id == host.Id && TabRule.IsSameSignIn(t.Another, t.Typed, another, typed)) is { } open) { Select(open); return; }
+        if (_tabs.OfType<FilesTab>().FirstOrDefault(t => t.Matches(host, another, typed)) is { } open) { Select(open); return; }
         var tab = new FilesTab(this, host, typed) { Another = another };
         Add(tab);
         _justOpened = tab;
@@ -196,7 +223,7 @@ internal sealed partial class MainWindow : Window
     private void Remember(Guid host)
     {
         try { Book.Change(i => i.Visited(host, DateTimeOffset.UtcNow)); }
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { ErrorLog.Error(Stage.SaveHosts, problem); }
     }
 
     /// <summary>
@@ -215,6 +242,7 @@ internal sealed partial class MainWindow : Window
     private Tab Make(Host host) => host.Protocol switch
     {
         Protocol.Ssh => new SshTab(this, host),
+        Protocol.Vnc => new VncTab(this, host),
         Protocol.Rdp when OperatingSystem.IsWindows() => new RdpTab(this, host),
         _ => new LaterTab(this, host),
     };
@@ -426,7 +454,10 @@ internal sealed partial class MainWindow : Window
                 item.Click += (_, _) =>
                 {
                     Select(tab);
-                    Dispatcher.UIThread.Post(open, DispatcherPriority.Background);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!_closing && _tabs.Contains(terminal) && Current == terminal && terminal.ShowsTerminal) open();
+                    }, DispatcherPriority.Background);
                 };
                 menu.Opening += (_, _) => item.IsEnabled = terminal.ShowsTerminal;
                 return item;
@@ -434,7 +465,10 @@ internal sealed partial class MainWindow : Window
             menu.Items.Add(Item("尋找（Ctrl+Shift+F）", terminal.OpenFind));
             menu.Items.Add(Item("常用指令（Ctrl+Shift+P）", terminal.OpenSnippets));
             var files = new MenuItem { Header = "傳送檔案" };
-            files.Click += (_, _) => Dispatcher.UIThread.Post(terminal.OpenFiles, DispatcherPriority.Background);
+            files.Click += (_, _) => Dispatcher.UIThread.Post(() =>
+            {
+                if (!_closing && _tabs.Contains(terminal)) terminal.OpenFiles();
+            }, DispatcherPriority.Background);
             menu.Items.Add(files);
         }
         if (OperatingSystem.IsWindows() && tab is RdpTab { State: TabState.Connected } remote)
@@ -452,9 +486,29 @@ internal sealed partial class MainWindow : Window
         return head;
     }
 
+    private TextBlock? _returned;
+    internal bool CanReconnect(RdpTab tab) => !_closing && !_closed && _tabs.Contains(tab);
+
+    // A background tab never activates a window to tell the person it has returned.
+    internal void Returned(RdpTab tab)
+    {
+        if (!CanReconnect(tab)) return;
+        var notice = _returned = Look.Text($"已重新連線　{tab.HostName}", Look.Ink, 12, FontWeight.SemiBold);
+        notice.MaxWidth = 220;
+        notice.TextTrimming = TextTrimming.CharacterEllipsis;
+        ShowStatus();
+        DispatcherTimer.RunOnce(() =>
+        {
+            if (_returned != notice) return;
+            _returned = null;
+            if (!_closing) ShowStatus();
+        }, TimeSpan.FromSeconds(8));
+    }
+
     private void ShowStatus()
     {
         _status.Children.Clear();
+        if (_returned is not null) _status.Children.Add(_returned);
         _status.Children.Add(Look.Text($"已連線 {_tabs.Count(t => t.State == TabState.Connected)} 台", Look.Quiet, 12));
         _sharing.Text = Current is { State: not TabState.Ended } shown ? shown.Sharing : "";
         if (Current is not { } tab) return;
@@ -526,6 +580,14 @@ internal sealed partial class MainWindow : Window
             ToggleFullScreen();
             return;
         }
+        // Only the frame itself. Ctrl+Alt is also AltGr in a terminal or a field. No added key registration.
+        if (e.Key == Key.Space && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Alt)
+            && sender is Window frame && e.Source == frame && IsFull(frame))
+        {
+            e.Handled = true;
+            SearchFromFrame(frame);
+            return;
+        }
         if (!control || e.KeyModifiers.HasFlag(KeyModifiers.Alt)) return;
         // Only in a split; else these keys are the terminal's, as before.
         if (shift && e.Key is Key.Left or Key.Right or Key.Up or Key.Down && IsAmongPlaces(sender))
@@ -566,8 +628,10 @@ internal sealed partial class MainWindow : Window
         }
         var open = Keyboard.MayOpen() ? Current : null;
         Keyboard.Allow(_tabs, open);
+#if FASTREMOTE_CHECKS
         if (Keyboard.Trace is not null)
             Keyboard.Note($"AllowKeyboard: {string.Join(", ", _tabs.Select((tab, i) => $"tab {i} {(tab == open ? "open" : "closed")}"))}");
+#endif
     }
 
     /// <summary>What is typed goes to this window itself, not to a terminal in it.</summary>
@@ -621,6 +685,8 @@ internal sealed partial class MainWindow : Window
     private void ShowEnding(bool isBusy)
     {
         foreach (var part in _grid.Children) part.IsEnabled = false;
+        foreach (var window in _apart.Values.ToArray()) window.IsEnabled = false;
+        if (_commands is not null) _commands.IsEnabled = false;
         // In the line above the tabs, which no window of a remote desktop covers.
         _banner.Child = Look.Paragraph(isBusy ? "正在停止傳輸並清除暫存檔…" : "正在關閉…", Look.Danger);
         _banner.IsVisible = true;
@@ -633,7 +699,7 @@ internal sealed partial class MainWindow : Window
     {
         SignIns.Refused(account);
         try { Book.Change(i => i with { Accounts = [.. i.Accounts.Select(a => a.Id == account ? a with { Refused = true } : a)] }); }
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { /* It is remembered until the program ends. */ }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { ErrorLog.Error(Stage.SaveHosts, problem); /* It is remembered until the program ends. */ }
     }
 
     public async Task<bool> EditAccount(Account account, string reason)
@@ -666,7 +732,12 @@ internal sealed partial class MainWindow : Window
     public async Task<bool> Change(Action change)
     {
         try { change(); return true; }
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { await Ask.Tell(this, "無法儲存主機清單", problem.Message); return false; }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            ErrorLog.Error(Stage.SaveHosts, problem);
+            await Ask.Tell(this, "無法儲存主機清單", problem.Message);
+            return false;
+        }
     }
 
     public Task AddMany(Guid? inGroup = null, ManyWindow.From from = ManyWindow.From.Paste) => new ManyWindow(this, inGroup, from).ShowDialog(this);
@@ -685,6 +756,10 @@ internal sealed partial class MainWindow : Window
             await stream.WriteAsync(Export.Csv(Book.Now));
         }
         // The message of the system can have the path in it, so it is not shown.
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { await Ask.Tell(this, "沒有匯出", "無法寫入這個檔案。"); }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)
+        {
+            ErrorLog.Error(Stage.ExportHosts, problem);
+            await Ask.Tell(this, "沒有匯出", "無法寫入這個檔案。");
+        }
     }
 }

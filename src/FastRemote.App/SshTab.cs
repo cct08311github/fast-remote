@@ -8,6 +8,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.VisualTree;
 using Avalonia.Layout;
 using Avalonia.Threading;
+using Fast.Log;
 using FastRemote.Core;
 using FastRemote.Ssh;
 using FastRemote.Terminal;
@@ -105,9 +106,11 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
     /// <summary>With another account the file tab is one too, and asks with the same name.</summary>
     public void OpenFiles() => Window.OpenFiles(Listed, Another, Typed);
     public bool ShowsTerminal => _screen.IsVisible;
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test.</summary>
     public FindBar Finder => _find;
     public SnippetList Snippets => _snippets;
+#endif
 
     private void Appearance()
     {
@@ -194,6 +197,7 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
     protected override Control Screen => _screen;
     public TerminalView View => _view;
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: shows output that no server sent.</summary>
     public void Pretend(string output)
     {
@@ -203,6 +207,7 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
         Set(TabState.Connected, "已連線");
         _view.Redraw();
     }
+#endif
 
     // The open connection
 
@@ -238,16 +243,19 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
         }
     }
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: a server that sends the same thing as fast as it can.</summary>
     public Task Flood(string what, CancellationToken stop)
     {
         var bytes = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(what, 32 * 1024 / what.Length)));
         return Task.Run(() => { while (!stop.IsCancellationRequested) Show(bytes); }, CancellationToken.None);
     }
+#endif
 
     private void ReadAll(Link link)
     {
         var buffer = new byte[32 * 1024];
+        Exception? why = null;
         try
         {
             while (link.Terminal.Read(buffer) is > 0 and var count)
@@ -255,10 +263,12 @@ internal sealed class SshTab : SshSignInTab<SshTerminal>
                 Show(buffer.AsSpan(0, count));
             }
         }
-        catch (Exception problem) when (problem is not OutOfMemoryException) { /* However it ended, it is over. */ }
+        catch (Exception problem) when (problem is not OutOfMemoryException) { why = problem; }
         Dispatcher.UIThread.Post(() =>
         {
             if (!ReferenceEquals(link, _link)) return;
+            // Else the person has closed it.
+            if (why is not null) ErrorLog.Error(Stage.SshTerminal, why);
             End();
             // What the terminal showed last stays readable until the person signs in again.
             using (_view.Enter()) _parser.Take("\r\n\e[0;7m 連線已結束，按 Enter 重新連線 \e[0m"u8);

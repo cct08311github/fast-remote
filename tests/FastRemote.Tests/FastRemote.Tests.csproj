@@ -3,21 +3,26 @@
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <NoWarn>$(NoWarn);xUnit1051</NoWarn>
+    <DefineConstants>$(DefineConstants);FASTREMOTE_CHECKS</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="xunit.v3" Version="4.0.4" />
-    <ProjectReference Include="../../src/FastRemote.Core/FastRemote.Core.csproj" />
+    <ProjectReference Include="../../src/FastRemote.Core/FastRemote.Core.csproj" AdditionalProperties="FastRemoteChecks=true" />
     <ProjectReference Include="../../src/FastRemote.Terminal/FastRemote.Terminal.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- The accepted SSH servers need no SSH library, so this one file is enough and the tests bring no packages of it. -->
     <Compile Include="../../src/FastRemote.Ssh/HostKeys.cs" />
-    <!-- Likewise for what goes to a connection process: these two files need nothing of Windows. -->
+    <!-- Likewise for what goes to a connection process: these files need nothing of Windows. -->
     <Compile Include="../../src/FastRemote.Rdp/Protocol.cs" />
     <Compile Include="../../src/FastRemote.Rdp/CommandLine.cs" />
+    <Compile Include="../../src/FastRemote.Rdp/DriveSelection.cs" />
     <!-- The order of record and profile and the decision on a token, with a stand-in for Windows. -->
     <Compile Include="../../src/FastRemote.Rdp/AppContainer.cs" />
     <!-- What the Windows checks decide about containers from what they read, without Windows. -->
     <Compile Include="../FastRemote.WindowsCheck/ContainerVerdict.cs" />
+    <Compile Include="../FastRemote.WindowsCheck/ImeVerdict.cs" />
+    <Compile Include="../FastRemote.WindowsCheck/ReleaseVerdict.cs" />
+    <Compile Include="../FastRemote.WindowsCheck/ReleasePair.cs" />
   </ItemGroup>
 </Project>

@@ -22,6 +22,7 @@ internal sealed class TrialWindow : SmallWindow
         Add("程式版本", typeof(TrialWindow).Assembly.GetName().Version?.ToString(3) ?? "");
         Add("Windows", Environment.OSVersion.Version.ToString());
         if (Trial.RdpVersion.Length > 0) Add("遠端桌面元件", Trial.RdpVersion);
+        Add("進入 Main 前", Trial.BeforeMain is { } before ? $"{before:0} 毫秒" : "尚無資料");
         Add("啟動到可以搜尋", Trial.SearchableAfter is { } start ? $"{start:0} 毫秒" : "尚無資料");
         Add("搜尋一次", Trial.Middle(Trial.Searches));
         Add("切換已連線的主機", Trial.Middle(Trial.Switches));
@@ -30,7 +31,13 @@ internal sealed class TrialWindow : SmallWindow
         Add("Windows 沒有接受的保護", Trial.RefusedProtections.Count == 0 ? "無" : string.Join("、", Trial.RefusedProtections));
         text.AppendLine().AppendLine($"連線（最近 {Math.Min(Trial.Connections.Count, 30)} 次，共 {Trial.Connections.Count} 次）");
         foreach (var one in Trial.Connections.TakeLast(30))
+        {
             text.AppendLine($"  {one.Kind}　開始 {Time(one.Asked)}　登入完成 {Time(one.SignedIn)}　記憶體 {Memory(one.ProcessId)}　{one.End}");
+            if (one.Kind != "RDP") continue;
+            var spare = one.PreparedAfter.HasValue ? $"使用備用程序，備妥耗時 {Time(one.PreparedAfter)}"
+                : one.ProcessId.HasValue ? "當場啟動程序" : "未分配程序";
+            text.AppendLine($"    {spare}　含確認與等候至開始 {Time(one.FromAttempt)}");
+        }
         return text.ToString().TrimEnd();
     }
 

@@ -31,7 +31,9 @@ internal static unsafe partial class Keyboard
             if ((Application.Current as FastRemoteApp)?.Window is { } main)
                 _ = Ask.Tell(main, "鍵盤沒有切換成功", $"打字前請先確認游標在哪個視窗。如果一直如此，請重新啟動 FastRemote。錯誤類型：{problem.GetType().Name}");
         }));
-    private static readonly HeldRequest<RdpProcess> Held = new();
+    private static readonly KeyboardTarget<RdpProcess> Target = new();
+    private static KeyboardRule Rule => Target.Rule;
+    private static PromptClicks Clicks => Target.Clicks;
     private static readonly GrabRule<RdpProcess> Grabs = new();
     private static readonly BarGuard<RdpProcess> OffBar = new();
     private static readonly HeldWindow Dragged = new();
@@ -42,17 +44,11 @@ internal static unsafe partial class Keyboard
     // The visible windows of connections, for the look at the bars.
     private static readonly List<nint> Shown = [];
     private static readonly DispatcherTimer Look = new(TimeSpan.FromMilliseconds(Often), DispatcherPriority.Input, (_, _) => Guard.During(Check));
-    private static nint _window;
     // The top window that had the keyboard when the prompts were last collected.
     private static nint _focusRoot;
-    private static RdpProcess? _connection;
     private static long _since;
-    // The last prompt of Windows that had the keyboard or was clicked.
-    private static nint _prompt;
-    // Its process, the process whose prompt lost the keyboard just now, and the one that the program last pushed itself in
-    // front of. By process, because one can use another window each time.
-    private static int _promptOwner, _refused, _pushed;
-    private static readonly PromptClicks Clicks = new();
+    // Track refusals by process, even when the process changes its window.
+    private static int _refused, _pushed;
     // The prompts that can be plainly seen, see PromptRule.Hidden, and where they are. Only these can be clicked, and only
     // these are kept above the main window. And whether a connection shows a window that is none of them.
     private static readonly List<nint> Visible = [];
@@ -62,16 +58,7 @@ internal static unsafe partial class Keyboard
     // At the last look a connection had the keyboard that should not have it.
     private static bool _isWrong;
     private static long _raiseUntil, _pushedAt;
-    private static readonly KeyboardRule Rule = new();
-    // Whether the person clicked into the picture of the connection, which then has the keyboard without being given it.
-    // And whether the last press was on a picture.
-    private static bool _isInPicture, _hadPrompt, _isStuck, _onPicture, _wasOnPicture;
-    // What the connection that should have the keyboard said, and what has happened since it was asked.
-    private static bool _isNotGot, _isElsewhere;
-    private static int _asked;
-    // The connection that had the keyboard when a prompt was clicked, and the place in that prompt where it was.
-    private static RdpProcess? _return;
-    private static nint _inPrompt;
+    private static bool _hadPrompt, _isStuck, _onPicture, _wasOnPicture;
     private static InFront _seenInFront;
 
     /// <summary>How often a connection kept the keyboard although its window was closed to input. For the self-test.</summary>
@@ -102,9 +89,8 @@ internal static unsafe partial class Keyboard
     /// </summary>
     public static void Hold()
     {
-        Rule.Hold();
-        (_connection, _return, _isInPicture, _onPicture, _wasOnPicture) = (null, null, false, false, false);
-        Held.Drop();
+        Target.Hold();
+        _onPicture = _wasOnPicture = false;
     }
 
     // A window of the program asks something, or a card for a password is in the tab in front.
@@ -114,7 +100,7 @@ internal static unsafe partial class Keyboard
     public static bool MayOpen()
     {
         HasPrompt();
-        var isAnswering = _prompt != 0 && Clicks.Answering == _prompt && IsWindowVisible(_prompt) != 0 && ProcessOf(_prompt) == _promptOwner;
+        var isAnswering = Target.Prompt != 0 && Clicks.Answering == Target.Prompt && IsWindowVisible(Target.Prompt) != 0 && ProcessOf(Target.Prompt) == Target.PromptOwner;
         return Rule.MayOpen(SearchHandle() != 0, isAnswering, IsAsking);
     }
 
@@ -126,8 +112,8 @@ internal static unsafe partial class Keyboard
     public static bool HasPrompt()
     {
         Collect();
-        var has = Visible.Count > 0 || _prompt != 0 && IsWindowVisible(_prompt) != 0 && ProcessOf(_prompt) == _promptOwner;
-        Rule.Prompts(has, _connection is not null || _isInPicture, Environment.TickCount64);
+        var has = Visible.Count > 0 || Target.Prompt != 0 && IsWindowVisible(Target.Prompt) != 0 && ProcessOf(Target.Prompt) == Target.PromptOwner;
+        Rule.Prompts(has, Target.WithPicture, Environment.TickCount64);
         if (!has) return false;
         // The looks that follow see when it is gone, and open the window of the tab again.
         _hadPrompt = true;
@@ -138,6 +124,7 @@ internal static unsafe partial class Keyboard
     /// <summary>How often a connection had the keyboard that should not have had it. For the page with the results.</summary>
     public static int TakenBack { get; private set; }
 
+#if FASTREMOTE_CHECKS
     /// <summary>The highest count of grabs that any connection has reached, see <see cref="GrabRule{T}"/>. For the self-test.</summary>
     public static int MostGrabs => Grabs.Highest;
 
@@ -146,6 +133,7 @@ internal static unsafe partial class Keyboard
 
     /// <summary>Whether this process has undone a take-back once while the person typed here. For the self-test.</summary>
     public static bool HasUndone(int process) => Watchdog.Find(process) is { } connection && Grabs.HasUndone(connection, Environment.TickCount64);
+#endif
 
     /// <summary>The person chose the tab of this process, or clicked on its picture or its prompt.</summary>
     public static void PersonChose(int process)
@@ -220,6 +208,7 @@ internal static unsafe partial class Keyboard
     // A connection has the keyboard that should not have it.
     private static void Grabbed(int process, long now, nint root)
     {
+        TakenBack++;
         // So that the time in which it holds on is seen.
         _isWrong = true;
         LookEvery(Often);
@@ -230,7 +219,7 @@ internal static unsafe partial class Keyboard
     private static void SeeWhoTookItAgain(MainWindow? main, bool isSearching, bool hasPrompt, long now)
     {
         var keys = WindowWithKeyboard();
-        if (Watchdog.Find(ProcessOf(keys)) is not { } connection || connection == _connection) return;
+        if (Watchdog.Find(ProcessOf(keys)) is not { } connection || connection == Target.Connection) return;
         var root = RootOf(keys);
         if (root == Clicks.Answering || root == Shell && IsRightlyInFront(main, connection.Id, isSearching, hasPrompt)) return;
         if (Grabs.Again(connection, now, ApartFor(root), IsTypingHere)) End(connection);
@@ -395,6 +384,7 @@ internal static unsafe partial class Keyboard
         return DwmGetWindowAttribute(window, cloaked, &why, sizeof(int)) == 0 && why != 0;
     }
 
+#if FASTREMOTE_CHECKS
     private static long _traceStart;
     private static List<string>? _trace;
     private static string _noted = "";
@@ -425,7 +415,7 @@ internal static unsafe partial class Keyboard
         string Named(nint window) => window == 0 ? "0" : $"{ClassOf(window)} of {Whose(window)}";
         Collect();
         var box = main?.SearchBox;
-        var line = $"{what}; in front {Named(GetForegroundWindow())}; focus {Named(WindowWithFocus())}; keys go to {Named(WindowWithKeyboard())}; search {(box is not { IsVisible: true } ? "closed" : box.IsActive ? "active" : "not active")}; main window {(main?.IsActive == true ? "active" : "not active")}; known prompt {Named(_prompt)}{(_prompt != 0 && Clicks.Answering == _prompt ? " (clicked)" : "")}; visible prompts [{string.Join(", ", Visible.Select(Named))}]; held {Rule.IsHeld}";
+        var line = $"{what}; in front {Named(GetForegroundWindow())}; focus {Named(WindowWithFocus())}; keys go to {Named(WindowWithKeyboard())}; search {(box is not { IsVisible: true } ? "closed" : box.IsActive ? "active" : "not active")}; main window {(main?.IsActive == true ? "active" : "not active")}; known prompt {Named(Target.Prompt)}{(Target.Prompt != 0 && Clicks.Answering == Target.Prompt ? " (clicked)" : "")}; visible prompts [{string.Join(", ", Visible.Select(Named))}]; held {Rule.IsHeld}";
         // The same again, like an escalation at every look, is counted and not written out.
         if (line == _noted && trace.Count > 0)
         {
@@ -441,16 +431,18 @@ internal static unsafe partial class Keyboard
         var name = stackalloc char[100];
         return new string(name, 0, GetClassNameW(window, name, 100));
     }
+#else
+    [System.Diagnostics.Conditional("FASTREMOTE_CHECKS")]
+    public static void Note(string what) { }
+#endif
 
     /// <summary>The keyboard is for a window of this program.</summary>
     public static void Here(TopLevel window)
     {
         if (window.TryGetPlatformHandle() is not { } handle) return;
         Note($"Here, {window.GetType().Name}");
-        (_window, _connection, _isInPicture, _return) = (handle.Handle, null, false, null);
-        // A request from before must not take the keyboard from this window later.
-        Held.Drop();
-        Put(_window);
+        Target.Here(handle.Handle);
+        Put(handle.Handle);
         Watch();
     }
 
@@ -461,15 +453,14 @@ internal static unsafe partial class Keyboard
         if (_isStuck || !MayOpen() || HasPrompt() || IsAsking)
         {
             Note("There, refused");
-            if (_isStuck) Held.Keep(connection);
+            if (_isStuck) Target.Held.Keep(connection);
             Expect();
             return;
         }
         Note("There");
         // Its release goes to the connection and is not seen here.
         (Application.Current as FastRemoteApp)?.Window?.ForgetHeldKey();
-        (_connection, _return) = (connection, null);
-        (_asked, _isNotGot, _isElsewhere) = (0, false, false);
+        Target.There(connection);
         // What was pressed until now is not a click elsewhere after this.
         GetAsyncKeyState(1);
         GetAsyncKeyState(2);
@@ -482,9 +473,7 @@ internal static unsafe partial class Keyboard
     public static void FocusReported(RdpProcess connection, bool got, string? text)
     {
         Note($"a connection says that it {(got ? "got" : "did NOT get")} the keyboard: {text}");
-        if (got || _connection != connection) return;
-        _isNotGot = true;
-        Expect();
+        if (!got && Target.Failed(connection)) Expect();
     }
 
     /// <summary>The process that gets what is typed now, or 0. Who has the keyboard is always decided by this.</summary>
@@ -591,7 +580,13 @@ internal static unsafe partial class Keyboard
                     if (isOvertaken()) break;
                 }
             },
-            () => open?.MayHaveKeyboard(true), () => Usable(shell), Note, (moved, wasRetried) =>
+            () => open?.MayHaveKeyboard(true), () => Usable(shell),
+#if FASTREMOTE_CHECKS
+            Note,
+#else
+            null,
+#endif
+            (moved, wasRetried) =>
             {
                 if (wasRetried) Retried++;
                 // Before anything below asks a connection to take it.
@@ -601,7 +596,7 @@ internal static unsafe partial class Keyboard
                 if (!_isStuck)
                 {
                     // What waited for the keyboard while it was stuck is asked for now, if it is still in front.
-                    if (wasStuck && Held.Take(IsInFront) is { } waiting) There(waiting);
+                    if (wasStuck && Target.Held.Take(IsInFront) is { } waiting) There(waiting);
                     return;
                 }
                 open?.MayHaveKeyboard(false);
@@ -625,7 +620,7 @@ internal static unsafe partial class Keyboard
     // While a move of the keyboard runs, the window of the connection can still be closed to input, so it is asked after it.
     private static void AskForFocus(RdpProcess connection) => KeyboardMove.After(() =>
     {
-        Held.Send(connection, _connection == connection, _isStuck, to =>
+        Target.Held.Send(connection, Target.Connection == connection, _isStuck, to =>
         {
             Grabs.Given(to);
             to.Send("focus");
@@ -635,13 +630,9 @@ internal static unsafe partial class Keyboard
     /// <summary>A connection has ended. Nothing must be sent to it any more.</summary>
     public static void Forget(RdpProcess connection)
     {
-        if (_connection == connection) _connection = null;
-        if (_return == connection) _return = null;
-        Held.Forget(connection);
+        Target.Forget(connection);
         Grabs.Forget(connection);
         OffBar.Forget(connection);
-        // It can have been the one that was clicked into.
-        _isInPicture = false;
     }
 
     /// <summary>
@@ -716,12 +707,12 @@ internal static unsafe partial class Keyboard
         var isOnBar = KeepOffBars(main, Dragged.Look(down, pressed, pressedOn, isPressOwn, now), down, now);
         var shell = Shell;
         var box = main?.SearchBox is { IsVisible: true } shown ? shown : null;
-        var isGone = _prompt != 0 && (IsWindow(_prompt) == 0 || IsWindowVisible(_prompt) == 0 || ProcessOf(_prompt) != _promptOwner);
-        var hasPrompt = Visible.Count > 0 || _prompt != 0 && !isGone;
+        var isGone = Target.Prompt != 0 && (IsWindow(Target.Prompt) == 0 || IsWindowVisible(Target.Prompt) == 0 || ProcessOf(Target.Prompt) != Target.PromptOwner);
+        var hasPrompt = Visible.Count > 0 || Target.Prompt != 0 && !isGone;
         // The last prompt is gone: the window of the tab in front may be open to input again.
         var isOver = _hadPrompt && !hasPrompt;
         _hadPrompt = hasPrompt;
-        Rule.Prompts(hasPrompt, _connection is not null || _isInPicture, now);
+        Rule.Prompts(hasPrompt, Target.WithPicture, now);
         // Not at a press, which may be what gives it the keyboard: the rest of the look sees to that.
         if (!down && !pressed) SeeWhoTookItAgain(main, box is not null, hasPrompt, now);
         // Or a connection kept the keyboard at the last change, and it is tried again.
@@ -733,8 +724,8 @@ internal static unsafe partial class Keyboard
         _wasOnPicture = isOn;
         if (pressedOn != 0) _onPicture = isOn && GetForegroundWindow() == shell;
         if (pressedOn != 0 && _onPicture && main?.Current is RdpTab pressedTab) PersonChose(pressedTab.ProcessId);
-        if (pressedOn != 0 && pressed && !isOn) _isElsewhere = true;
-        if (!isFresh && !Watchdog.HasAny && _prompt == 0 && box is null && !_isStuck)
+        if (pressedOn != 0 && pressed && !isOn) Target.PressedElsewhere();
+        if (!isFresh && !Watchdog.HasAny && Target.Prompt == 0 && box is null && !_isStuck)
         {
             Clicks.Forget();
             Look.Stop();
@@ -742,7 +733,7 @@ internal static unsafe partial class Keyboard
         }
         // Prompts of Windows appear while a connection signs in, and one that was not clicked must not have the keyboard long.
         // Often while the search is open or the keyboard is held, so that the pointer is read close to where a press was.
-        var isBusy = isOnBar || OffBar.HasMovedRecently(now) || IsAsking && Watchdog.HasAny || control || Shortcuts.IsWaitingForRelease || isFresh || _isStuck || hasPrompt || _hasHidden || _refused != 0 || _isWrong || box is not null || Rule.IsHeld || _hadPrompt && _connection is null || _prompt != 0 && Clicks.Answering != _prompt || main?.Tabs.Any(t => t is RdpTab { ProcessId: not 0 } tab && (tab.State == TabState.Connecting || tab.IsAsking)) == true;
+        var isBusy = isOnBar || OffBar.HasMovedRecently(now) || IsAsking && Watchdog.HasAny || control || Shortcuts.IsWaitingForRelease || isFresh || _isStuck || hasPrompt || _hasHidden || _refused != 0 || _isWrong || box is not null || Rule.IsHeld || _hadPrompt && Target.Connection is null || Target.Prompt != 0 && Clicks.Answering != Target.Prompt || main?.Tabs.Any(t => t is RdpTab { ProcessId: not 0 } tab && (tab.State == TabState.Connecting || tab.IsAsking)) == true;
         LookEvery(isBusy ? Often : Rarely);
         _isWrong = false;
 
@@ -759,16 +750,11 @@ internal static unsafe partial class Keyboard
             Dispatcher.UIThread.Post(asked.TakeKeyboard, DispatcherPriority.Background);
         }
 
-        if (_isNotGot)
+        if (Target.TakeFailure() && Target.Connection is { } wanted && main?.Current is RdpTab front && front.ProcessId == wanted.Id
+            && Target.TryAgain(IsWindowEnabled(front.Holder) != 0, GetForegroundWindow() == shell, box is not null, hasPrompt))
         {
-            _isNotGot = false;
-            if (_connection is { } wanted && main?.Current is RdpTab front && front.ProcessId == wanted.Id
-                && KeyboardRule.MayAskAgain(_asked, true, IsWindowEnabled(front.Holder) != 0, GetForegroundWindow() == shell, box is not null, hasPrompt, Rule.IsHeld, _isElsewhere))
-            {
-                _asked++;
-                Note($"the connection is asked again, {_asked}");
-                AskForFocus(wanted);
-            }
+            Note($"the connection is asked again, {Target.Attempts}");
+            AskForFocus(wanted);
         }
 
         // A prompt that was clicked at an earlier look, now that the button is up. The keyboard may have been taken back since
@@ -784,12 +770,10 @@ internal static unsafe partial class Keyboard
 
         if (Clicks.TakeClick(now) is not 0 and var clicked)
         {
-            (_prompt, _promptOwner, _refused) = (clicked, ProcessOf(clicked), 0);
+            Target.PromptClicked(clicked, ProcessOf(clicked), box is not null, main?.Current is RdpTab);
+            _refused = 0;
             Note("a prompt was clicked");
-            PersonChose(_promptOwner);
-            Rule.PromptClicked(box is not null, main?.Current is not RdpTab || _connection is not null || _return is not null || _isInPicture);
-            // Nothing may go to a connection while it is answered. Where to return is kept by itself.
-            (_connection, _return, _inPrompt) = (null, _connection ?? _return, 0);
+            PersonChose(Target.PromptOwner);
             // What the person typed in the search stays in it for the next time.
             if (box is not null)
             {
@@ -804,117 +788,125 @@ internal static unsafe partial class Keyboard
 
         if (box?.TryGetPlatformHandle()?.Handle is { } over) KeepOffPrompts(box, over, down || pressed, hasPrompt);
 
-        // Without a focus the keys go to the active window, so the two can differ.
+        Reconcile(main, shell, box is not null, hasPrompt, down || pressedOn != 0, now);
+    }
+
+    /// <summary>Read the actual holder after the click and window events, then correct only a mismatch.</summary>
+    private static void Reconcile(MainWindow? main, nint shell, bool searching, bool hasPrompt, bool pressing, long now)
+    {
+        // Without a focus the active window can still get the keys.
         var focus = WindowWithFocus();
         var keys = WindowWithKeyboard();
         var owner = ProcessOf(keys);
-        Grabs.NowWith(Watchdog.Find(owner));
-        // A window of a connection that is not inside the main window is a prompt, whichever tab it belongs to.
+        var holder = Watchdog.Find(owner);
+        Grabs.NowWith(holder);
         var root = RootOf(keys);
-        var isPrompt = FrameRule.IsAway(root, IsFrame(root), Watchdog.Has(owner));
+        var isPrompt = FrameRule.IsAway(root, IsFrame(root), holder is not null);
         var answered = Clicks.Answering is not 0 and var a && IsWindowVisible(a) != 0 ? a : 0;
-        var isSecond = isPrompt && answered != 0 && root != answered;
-        // The main window can be active for a moment before the focus is anywhere. That is not yet away from the prompt.
-        Clicks.Focus(focus != 0 || isPrompt ? root : 0, now, isSecond);
-        if (answered != 0 && root == answered && focus != 0) _inPrompt = focus;
-        // Another prompt came while one is answered. The rest of what is typed belongs to the one that was clicked.
-        if (isSecond && Clicks.Answering == answered)
+        Target.SawFocus(root, focus, isPrompt, answered, now);
+
+        if (!isPrompt)
         {
-            Note("back to the prompt that is answered");
-            TakenBack++;
-            Grabbed(owner, now, root);
-            Put(IsChild(answered, _inPrompt) != 0 ? _inPrompt : answered, inFront: true);
-            // Read back. A prompt that nobody clicked must not be left with the keyboard: Enter would answer it.
-            if (IsInOtherPrompt(answered, shell))
-            {
-                Put(Usable(shell), inFront: true);
-                // Or a terminal in the main window gets the rest of what is typed, and sends it to its host.
-                main?.KeepToFrame();
-                if (IsInOtherPrompt(answered, shell)) Put(0);
-            }
-            return;
+            KeepPromptsVisible(main, shell, searching);
+            if (focus != 0) _refused = 0;
         }
-        // One that cannot be plainly seen has no part in anything but losing the keyboard.
-        if (isPrompt && Visible.Contains(root)) (_prompt, _promptOwner) = (root, owner);
-        if (isPrompt)
+
+        var clicked = _onPicture && pressing && !IsAsking;
+        var mayKeep = !isPrompt && holder is not null && holder != Target.Connection
+            && (clicked && main?.Current is RdpTab tab && tab.ProcessId == owner || IsRightlyInFront(main, owner, searching, hasPrompt));
+        var action = Target.Compare(holder, mayKeep, isPrompt ? root : 0, answered, _refused == owner);
+        if (isPrompt && action != FocusAction.RestorePrompt && Visible.Contains(root)) Target.SawPrompt(root, owner);
+
+        switch (action)
         {
-            var step = PromptRule.Next(Clicks.Answering == root, _refused == owner);
-            if (step == PromptStep.Leave)
-            {
+            case FocusAction.Ignore:
+                return;
+            case FocusAction.KeepRequest:
+                Grabs.Given(holder!);
+                return;
+            case FocusAction.KeepPicture:
+                Grabs.Given(holder!);
+                Grabs.NowWith(null);
+                Note($"the picture keeps the keyboard, {(clicked ? "it was clicked" : "the main window is active")}");
+                return;
+            case FocusAction.KeepPrompt:
                 _refused = 0;
-                // It has the keyboard rightly. Another prompt of the same process that takes it from this one does not.
-                if (Watchdog.Find(owner) is { } answering) Grabs.Given(answering);
+                Grabs.Given(holder!);
                 Grabs.NowWith(null);
                 return;
-            }
-            // A press that came after the buttons were read can be what gave it the keyboard: the next look knows.
-            if (Late.Wait(GetAsyncKeyState(1), GetAsyncKeyState(2), Visible.Contains(root) && UnderPointer() == root))
-            {
-                Note("a prompt has the keyboard after a press that the next look sees");
-                LookEvery(Often);
+            case FocusAction.RestorePrompt:
+                Note("back to the prompt that is answered");
+                Grabbed(owner, now, root);
+                RestorePrompt(main, shell, answered);
                 return;
-            }
-            TakenBack++;
-            // That a prompt gave the keyboard up is only believed at a later look: one that holds on can still be clicked.
-            Grabbed(owner, now, root);
-            Note(step == PromptStep.TakeBack ? "taking back from a prompt" : "escalating against a prompt");
-            if (step == PromptStep.TakeBack)
-            {
-                // By the program itself and at once, as below for a window in the main window.
-                Put(Usable(shell));
+            case FocusAction.TakePrompt:
+            case FocusAction.EscalatePrompt:
+                // A press after the buttons were read can explain this focus. The next look sees it.
+                if (Late.Wait(GetAsyncKeyState(1), GetAsyncKeyState(2), Visible.Contains(root) && UnderPointer() == root))
+                {
+                    Note("a prompt has the keyboard after a press that the next look sees");
+                    LookEvery(Often);
+                    return;
+                }
+                Grabbed(owner, now, root);
+                TakeFromPrompt(shell, owner, now, action == FocusAction.EscalatePrompt);
+                RaiseKnownPrompt(shell);
+                return;
+            case FocusAction.TakePicture:
+                Note("taking back from a connection");
+                Grabbed(owner, now, root);
+                PutOrNowhere(Usable(shell), owner);
                 GiveBack(shell);
-            }
-            else
-            {
-                // The normal way did not work, for example when the prompt has disabled the main window. Then no window gets the focus.
-                // Not the main window while a search or a question of this program is open: that would give it to the connection.
-                // A prompt that keeps resisting is not fought with everything at every look.
-                var isDue = _pushed != owner || now - _pushedAt >= PushEvery;
-                if (isDue) (_pushed, _pushedAt) = (owner, now);
-                PutOrNowhere(Usable(shell), owner, inFront: isDue);
-                if (isDue && _connection is { } theirs) AskForFocus(theirs);
-            }
-            (_refused, _raiseUntil) = (owner, Environment.TickCount64 + RaiseFor);
+                // Read back immediately. A new grab after a successful move counts again.
+                Grabs.NowWith(Watchdog.Find(Owner()));
+                return;
         }
-        // Taking the keyboard back brings the main window forward. The prompt stays where it can be seen and clicked. Not
-        // over another program, and a search or a question of this program stays above it, see Raise.
-        if (Visible.Contains(_prompt) && Clicks.Answering != _prompt && Environment.TickCount64 < _raiseUntil && shell != 0 && IsIconic(shell) == 0 && IsOursInFront()) Raise(_prompt, shell);
-        if (isPrompt) return;
-        // A prompt of a connection does not belong to the main window, so nothing else keeps it above that one. Raised
-        // without giving it the keyboard. Only while the person is at the main window itself: it must not come up over what
-        // they are about to click in a search, a question or another program.
-        if (box is null && shell != 0 && main is { FrontIsActive: true, HasOtherWindow: false } && IsIconic(shell) == 0)
+    }
+
+    private static void RestorePrompt(MainWindow? main, nint shell, nint answered)
+    {
+        // Another prompt came while one was being answered. Keep typing in the field that the person chose.
+        Put(IsChild(answered, Target.PromptFocus) != 0 ? Target.PromptFocus : answered, inFront: true);
+        if (!IsInOtherPrompt(answered, shell)) return;
+        Put(Usable(shell), inFront: true);
+        // Keep the rest out of a terminal in the main window too.
+        main?.KeepToFrame();
+        if (IsInOtherPrompt(answered, shell)) Put(0);
+    }
+
+    private static void TakeFromPrompt(nint shell, int owner, long now, bool escalate)
+    {
+        Note(escalate ? "escalating against a prompt" : "taking back from a prompt");
+        if (!escalate)
+        {
+            Put(Usable(shell));
+            GiveBack(shell);
+        }
+        else
+        {
+            // The prompt can have disabled the main window. Limit how often to push the program in front.
+            var isDue = _pushed != owner || now - _pushedAt >= PushEvery;
+            if (isDue) (_pushed, _pushedAt) = (owner, now);
+            PutOrNowhere(Usable(shell), owner, inFront: isDue);
+            if (isDue && Target.Connection is { } theirs) AskForFocus(theirs);
+        }
+        (_refused, _raiseUntil) = (owner, Environment.TickCount64 + RaiseFor);
+    }
+
+    private static void RaiseKnownPrompt(nint shell)
+    {
+        var prompt = Target.Prompt;
+        if (Visible.Contains(prompt) && Clicks.Answering != prompt && Environment.TickCount64 < _raiseUntil && shell != 0 && IsIconic(shell) == 0 && IsOursInFront())
+            Raise(prompt, shell);
+    }
+
+    private static void KeepPromptsVisible(MainWindow? main, nint shell, bool searching)
+    {
+        // Leave prompts available to click, without activating them or covering a search, a question or another program.
+        RaiseKnownPrompt(shell);
+        if (!searching && shell != 0 && main is { FrontIsActive: true, HasOtherWindow: false } && IsIconic(shell) == 0)
             foreach (var prompt in Visible)
                 if (IsBelow(prompt, shell)) Raise(prompt, shell);
-        if (focus != 0) _refused = 0;
-
-        if (Watchdog.Find(owner) is not { } holder) return;
-        if (holder == _connection)
-        {
-            Grabs.Given(holder);
-            return;
-        }
-        // A click into the remote screen that the person sees gives it the keyboard, and that is right.
-        var isShown = main?.Current is RdpTab tab && tab.ProcessId == owner;
-        // A press on the sidebar or a button is none into the picture.
-        var isClicked = _onPicture && (down || pressedOn != 0) && !IsAsking;
-        if (isShown && isClicked || IsRightlyInFront(main, owner, box is not null, hasPrompt))
-        {
-            Grabs.Given(holder);
-            Grabs.NowWith(null);
-            Note($"the picture keeps the keyboard, {(isClicked ? "it was clicked" : "the main window is active")}");
-            (_connection, _return, _isInPicture) = (null, null, true);
-            return;
-        }
-        Note("taking back from a connection");
-        TakenBack++;
-        // By the program itself and at once, also when a connection is then asked to take it: only so is it known that one
-        // which has it after this took it again, and was not just waiting for another to take it.
-        Grabbed(owner, now, root);
-        PutOrNowhere(Usable(shell), owner);
-        GiveBack(shell);
-        // Nothing here can be clicked, so it is read back at once: one that grabs again right away counts again.
-        Grabs.NowWith(Watchdog.Find(Owner()));
     }
 
     /// <summary>Puts a prompt directly above the main window, under whatever else is above that one.</summary>
@@ -970,7 +962,7 @@ internal static unsafe partial class Keyboard
         if (IsFrame(front))
         {
             Note("the search gets the keyboard back");
-            (_window, _connection, _isInPicture, _return) = (search, null, false, null);
+            Target.Here(search);
             Put(search, inFront: true);
         }
         return false;
@@ -1026,13 +1018,13 @@ internal static unsafe partial class Keyboard
     private static void GiveBack(nint shell)
     {
         var search = SearchHandle();
-        switch (KeyboardRule.BackTo(search != 0, _connection is not null))
+        switch (Target.BackTo(search != 0))
         {
             case KeyboardGoes.ToSearch:
                 // Activated as well, or the main window is the active one and the search looks as if it were left.
                 Put(search, inFront: true);
                 break;
-            case KeyboardGoes.ToConnection: AskForFocus(_connection!); break;
+            case KeyboardGoes.ToConnection: AskForFocus(Target.Connection!); break;
             default: Put(Usable(shell)); break;
         }
     }
@@ -1042,38 +1034,38 @@ internal static unsafe partial class Keyboard
     {
         if (SearchHandle() is not 0 and var search && IsWindowEnabled(search) != 0) return search;
         // The window that had it can be closed or hidden by now. Windows would leave the keyboard where it is.
-        if ((IsWindow(_window) == 0 || IsWindowVisible(_window) == 0 || IsWindowEnabled(_window) == 0 || ProcessOf(_window) != Environment.ProcessId) && shell != 0) _window = shell;
-        return _window;
+        if ((IsWindow(Target.Window) == 0 || IsWindowVisible(Target.Window) == 0 || IsWindowEnabled(Target.Window) == 0 || ProcessOf(Target.Window) != Environment.ProcessId) && shell != 0) Target.Fallback(shell);
+        return Target.Window;
     }
 
     private static void PromptGone(MainWindow? main, nint shell)
     {
         Note("the known prompt is gone");
-        Clicks.Closed(_prompt);
-        // Not _refused: a process that makes a new prompt each time is still the one that lost the keyboard just now.
-        _prompt = 0;
-        var back = _return;
-        _return = null;
+        // A new prompt of the same process does not clear the previous refusal.
+        Target.PromptClosed();
         // It was answered: the window of the tab in front may be open again, also with another prompt elsewhere.
         main?.AllowKeyboard();
         // Never away from another program.
         var front = GetForegroundWindow();
         var process = ProcessOf(front);
-        if (front != 0 && process != Environment.ProcessId && !Watchdog.Has(process)) return;
+        if (front != 0 && process != Environment.ProcessId && !Watchdog.Has(process))
+        {
+            Target.CancelReturn();
+            return;
+        }
         Collect();
         var others = Visible.Count > 0;
-        if (KeyboardRule.AfterAnswer(others, Rule.IsHeld, back is not null || _connection is not null) == KeyboardGoes.ToConnection) _connection ??= back;
-        else if (others)
+        Target.AfterAnswer(others);
+        if (others)
         {
             Note("another prompt is open, the keyboard goes to the window");
-            _connection = null;
             Put(Usable(shell));
             main?.KeepToFrame();
             return;
         }
         // After a click into the picture that the person sees, the keyboard belongs there.
         var focus = WindowWithFocus();
-        if (SearchHandle() == 0 && !Rule.IsHeld && _connection is null && main?.Current is RdpTab tab && focus != 0 && ProcessOf(focus) == tab.ProcessId && GetAncestor(focus, TopOfParents) == shell) return;
+        if (SearchHandle() == 0 && !Rule.IsHeld && Target.Connection is null && main?.Current is RdpTab tab && focus != 0 && ProcessOf(focus) == tab.ProcessId && GetAncestor(focus, TopOfParents) == shell) return;
         GiveBack(shell);
         if (Rule.IsHeld) main?.KeepToFrame();
     }
@@ -1112,12 +1104,14 @@ internal static unsafe partial class Keyboard
         return 1;
     }
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: how many windows count as lying over this one.</summary>
     public static int WindowsOver(nint window)
     {
         var area = stackalloc int[4];
         return GetWindowRect(window, area) == 0 ? -1 : Over(window, area).Windows.Count;
     }
+#endif
 
     /// <summary>
     /// Which windows lie over a part of this one, and whether those of this program leave nothing of it. A window of

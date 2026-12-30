@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using Avalonia.Controls;
 using Avalonia.Threading;
+using Fast.Log;
 using FastRemote.Core;
 using FastRemote.Rdp;
 
@@ -16,6 +17,14 @@ internal sealed partial class RdpTab : Tab
     public const string NoRoomTitle = "連線的視窗放不下";
     private readonly RemoteView _view = new();
     private RdpProcess? _process;
+    private CancellationTokenSource? _starting;
+    internal enum SizeResult { Sized, TimedOut, Cancelled }
+    private TaskCompletionSource<SizeResult>? _firstLayout;
+#if FASTREMOTE_CHECKS
+    private string _layoutAfter = "pending", _certificateAfter = "pending", _readyAfter = "pending";
+    internal string StartPhases => $"from attempt: layout={_layoutAfter}, certificate={_certificateAfter}, ready={_readyAfter}";
+    private static string Elapsed(long began) => $"{System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds:0.0} ms";
+#endif
     private ConnectionSettings? _next;
     private Trial.Connection? _trial;
     private Account? _account;
@@ -30,6 +39,10 @@ internal sealed partial class RdpTab : Tab
     public RdpTab(MainWindow window, Host host) : base(window, host)
     {
         Content.Children.Insert(0, _view);
+        Content.SizeChanged += (_, _) =>
+        {
+            if (_firstLayout is { } waiting && LaidOut() is not null) waiting.TrySetResult(SizeResult.Sized);
+        };
         _limitLook = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => CheckLimit());
         _limitLook.Stop();
         _view.Made += () => { _view.AllowInput(_mayType); Start(); };
@@ -45,12 +58,25 @@ internal sealed partial class RdpTab : Tab
 
     protected override Control Screen => _view;
 
-    protected override async void ConnectNow()
+    protected override void ConnectNow() => StartAttempt(null);
+
+    private async void StartAttempt(RdpReturn? request)
     {
+        var handedToStart = false;
         try
         {
+            var began = System.Diagnostics.Stopwatch.GetTimestamp();
+            EndWait();
             EndProcess();
             (_wanted, _next) = (false, null);
+            _cameBack = request is not null;
+            if (request is not null)
+            {
+                _trial = null;
+                _waiting = request;
+                _waitTime.Restart();
+                Sharing = "";
+            }
             var turn = ++_turn;
             // A question that is still open belongs to the try before this one.
             _asking?.Drop();
@@ -61,13 +87,23 @@ internal sealed partial class RdpTab : Tab
                 SayLoopback();
                 return;
             }
-            // The remote desktop gets the size of its place, which the layout gives a moment after the tab is made. A tab
-            // behind another one or in a minimized window may get none, so this does not wait for long.
-            for (var i = 0; i < 40 && LaidOut() is null; i++) await Task.Delay(50);
-            if (turn != _turn || !await CheckCertificate(turn)) return;
-            var answer = await Credentials(() => turn == _turn);
+#if FASTREMOTE_CHECKS
+            _layoutAfter = _certificateAfter = _readyAfter = "pending";
+#endif
+            var layout = await WaitForSize();
+            if (turn != _turn || layout == SizeResult.Cancelled) return;
+#if FASTREMOTE_CHECKS
+            _layoutAfter = layout == SizeResult.Sized ? Elapsed(began) : $"timeout after {Elapsed(began)}";
+#endif
+            if (!await CheckCertificate(turn) || !Wanted(turn)) return;
+#if FASTREMOTE_CHECKS
+            _certificateAfter = Elapsed(began);
+#endif
+            // Stop counting network time but keep the target bound through dialogs, the sign-in queue and Start.
+            _waitTime.Stop();
+            var answer = await Credentials(() => Wanted(turn));
             // The tab was closed or connected again while the question was open.
-            if (turn != _turn) return;
+            if (!Wanted(turn)) return;
             if (answer is not { } sign)
             {
                 if (!IsListed) { SayDeleted(); return; }
@@ -83,7 +119,7 @@ internal sealed partial class RdpTab : Tab
             {
                 saved = false;
                 typed = await AskHere(account);
-                if (turn != _turn) return;
+                if (!Wanted(turn)) return;
                 if (typed is null)
                 {
                     ShowCard("尚未連線", "沒有送出任何帳號或密碼。", Again("連線"));
@@ -98,24 +134,33 @@ internal sealed partial class RdpTab : Tab
                     Set(TabState.Ended, "已刪除");
                     return;
                 }
-                if (listed.Protocol != Host.Protocol || listed.Address != Host.Address || listed.RealPort != Host.RealPort) { Connect(); return; }
+                if (listed.Protocol != Host.Protocol || listed.Address != Host.Address || listed.RealPort != Host.RealPort) { RestartAfterChange(); return; }
                 if (typed.Keep && Keep(typed) is { } kept) (account, saved, typed) = (kept, true, null);
             }
-            if (saved && !await MayTry(account!, () => turn == _turn)) return;
+            if (!Wanted(turn)) return;
+            if (saved && !await MayTry(account!, () => Wanted(turn), waitingForProcess: true)) return;
+            if (!Wanted(turn)) return;
             (_account, _savedPassword, _wasIn) = (account, saved, false);
             _next = new ConnectionSettings
             {
                 Host = Host.Address, Port = Host.RealPort, User = typed?.User ?? account!.User, Domain = typed?.Domain ?? account!.Domain,
                 AccountId = (typed?.Id ?? account!.Id).ToString(), ProtectedPassword = typed?.Secret ?? account!.Secret,
             };
-            if (typed is not null) NothingSent = false;
             _trial = Trial.Begin("RDP");
+            _trial.Attempt = began;
             _wanted = true;
             Set(TabState.Connecting, "連線中");
+            if (!Wanted(turn)) return;
             ShowScreen();
+            handedToStart = true;
             Start();
         }
-        catch (Exception problem) when (problem is not OutOfMemoryException) { Fail(problem.Message); }
+        catch (Exception problem) when (problem is not OutOfMemoryException)
+        {
+            ErrorLog.Error(Stage.StartRdp, problem);
+            Fail(problem.Message);
+        }
+        finally { if (!handedToStart && request is not null && request == _waiting) EndWait(); }
     }
 
     /// <summary>
@@ -164,6 +209,11 @@ internal sealed partial class RdpTab : Tab
             Array.Clear(text);
         }
         var next = isSame ? account! with { Secret = secret, Refused = false } : new Account { Id = id, Name = typed.User, User = typed.User, Domain = typed.Domain, Protocol = Protocol.Rdp, Secret = secret };
+        if (_waiting is { } request && (!typed.Keep || !request.ExpectKept(Book.Now, next, Window.SignIns.IsRefused)))
+        {
+            StopWait("連線資料已變更，請重新確認。");
+            return null;
+        }
         // In one step, so that the new password is never saved while another host may still get it without a question.
         Book.Change(i => i.WithTypedPassword(next, host.Id));
         Window.SignIns.NewPassword(id);
@@ -174,6 +224,7 @@ internal sealed partial class RdpTab : Tab
     protected override void CancelAttempt()
     {
         _turn++;
+        EndWait();
         _looking?.Cancel();
         (_wanted, _next, _account) = (false, null, null);
         EndProcess();
@@ -187,21 +238,35 @@ internal sealed partial class RdpTab : Tab
     }
 
     /// <summary>Starts when there is both a place for the picture and something to connect to, whichever comes last.</summary>
-    private void Start()
+    private async void Start()
     {
         if (!_wanted || _view.Window == 0 || _process is not null || _next is not { } settings) return;
         (_wanted, _next) = (false, null);
-        // This can run later than the sign-in was decided on, when the view is made. So the list is looked at once more.
-        if (_savedPassword && !MayStillSendHere(_account!)) return;
-        // Else it is all done again, with the check.
-        if (!IsChecked(settings.Host, settings.Port)) { Connect(); return; }
+        var turn = _turn;
+        using var starting = _starting = new CancellationTokenSource();
         try
         {
+            using var next = await RdpProcess.Start.ForTab(Window.Standby, starting.Token);
+#if FASTREMOTE_CHECKS
+            if (_windowOnly) await Task.Yield();
+#endif
+            // The tab may have closed, started over or moved to another window while the process was starting.
+            if (turn != _turn || starting.IsCancellationRequested) return;
+            if (_view.Window == 0)
+            {
+                (_wanted, _next) = (true, settings);
+                return;
+            }
+            if (!Wanted(turn)) return;
+            if (_savedPassword && !MayStillSendHere(_account!)) return;
+            if (!IsStillAt(settings.Host, settings.Port)) return;
+            if (!IsChecked(settings.Host, settings.Port)) { RestartAfterChange(); return; }
             // Here and not when the sign-in was decided on: what is shared is what the list says as it goes out.
             settings = settings.With(Book.Now.SettingsToSend(Host));
-            Sharing = SettingText.Sharing(settings.Clipboard, settings.Printers, settings.SerialPorts, settings.SmartCards);
+            Sharing = SettingText.Sharing(settings.Clipboard, settings.Printers, settings.SerialPorts, settings.SmartCards, settings.Drives);
             // For the status line.
             Set(State, Detail);
+            if (turn != _turn || starting.IsCancellationRequested) return;
             string? recordedHost = null;
             if (_checked?.Accepted is { } accepted)
             {
@@ -212,17 +277,53 @@ internal sealed partial class RdpTab : Tab
             }
             var (width, height) = LaidOut() ?? WorkingArea();
             RdpProcess? mine = null;
-            mine = new RdpProcess(new SessionCommand("open") { Parent = _view.Window, Width = width, Height = height, Scale = Scale },
+            mine = next.Open(new SessionCommand("open") { Parent = _view.Window, Width = width, Height = height, Scale = Scale },
                 recordedHost, report => { if (ReferenceEquals(mine, _process)) Happened(report); });
             _process = mine;
             _limit = new ConnectLimit();
             _limitLook.Start();
             Keyboard.Expect();
             _trial!.ProcessId = mine.Id;
+            _trial.PreparedAfter = next.PreparedAfter;
+#if FASTREMOTE_CHECKS
+            if (_windowOnly) return;
+#endif
+            if (!Wanted(turn) || starting.IsCancellationRequested) return;
+            EndWait();
+            NothingSent = false;
             mine.Send(new SessionCommand("connect") { Settings = settings });
         }
-        catch (ContainerException problem) { Fail(problem.Message + "FastRemote 不會用較少的保護連線。請重新啟動 FastRemote；如果一直出現，請確認這個 Windows 帳號的「應用程式容器」沒有被管理原則停用。"); }
-        catch (Exception problem) when (problem is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException or System.Security.SecurityException) { Fail(problem.Message); }
+        catch (Exception problem) when (problem is not OutOfMemoryException && (turn != _turn || starting.IsCancellationRequested))
+        {
+            // This attempt is over and no longer owns the tab or its message.
+        }
+        catch (ContainerException problem)
+        {
+            ErrorLog.Error(Stage.StartRdp, problem);
+            Fail(problem.Message + "FastRemote 不會用較少的保護連線。請重新啟動 FastRemote；如果一直出現，請確認這個 Windows 帳號的「應用程式容器」沒有被管理原則停用。");
+        }
+        catch (Exception problem) when (problem is not OutOfMemoryException)
+        {
+            EndProcess();
+            ErrorLog.Error(Stage.StartRdp, problem);
+            Fail(problem.Message);
+        }
+        finally
+        {
+            if (_starting == starting) _starting = null;
+            if (turn == _turn && !_wanted && _waiting is not null) EndWait();
+        }
+    }
+
+    // Resume outside the layout pass. A hidden or minimized tab may not get a size: Start reads the current
+    // size again and uses the working area if necessary. A close or reconnect also wakes the old attempt.
+    internal async Task<SizeResult> WaitForSize()
+    {
+        if (LaidOut() is not null) return SizeResult.Sized;
+        var waiting = _firstLayout = new TaskCompletionSource<SizeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try { return await waiting.Task.WaitAsync(TimeSpan.FromSeconds(2)); }
+        catch (TimeoutException) { return SizeResult.TimedOut; }
+        finally { if (_firstLayout == waiting) _firstLayout = null; }
     }
 
     /// <summary>In pixels, the size of the place for the picture. Null until the layout has given it one.</summary>
@@ -257,8 +358,27 @@ internal sealed partial class RdpTab : Tab
         EndProcess();
         _account = null;
         _trial!.End = "沒有回應";
+        ErrorLog.Error(Stage.RdpNoAnswer, 0);
         ShowCard(ConnectLimit.Title, ConnectLimit.Text, Again());
         Set(TabState.Ended, ConnectLimit.Title);
+    }
+
+#if FASTREMOTE_CHECKS
+    private bool _windowOnly;
+
+    /// <summary>Exercise the real tab and the control, without giving the child a destination or a connect command.</summary>
+    public Trial.Connection CheckWindowOnly()
+    {
+        if (!Program.IsSelfTest) throw new InvalidOperationException();
+        CancelAttempt();
+        _windowOnly = true;
+        _checked = (Host.Address, Host.RealPort, null);
+        _trial = Trial.Begin("RDP");
+        _next = new ConnectionSettings { Host = Host.Address, Port = Host.RealPort };
+        _wanted = true;
+        ShowScreen();
+        Start();
+        return _trial;
     }
 
     /// <summary>For the self-test: how the attempt ended, as the trial says it.</summary>
@@ -266,19 +386,39 @@ internal sealed partial class RdpTab : Tab
 
     /// <summary>For the self-test: sees each report before the tab acts on it.</summary>
     public Action<SessionEvent>? Reported { get; set; }
+#endif
 
     private void Happened(SessionEvent report)
     {
+#if FASTREMOTE_CHECKS
         Reported?.Invoke(report);
+#endif
         _limit.Report(report.Kind);
         switch (report.Kind)
         {
-            case "ready": Trial.RdpVersion = report.Text ?? ""; Place(); break;
-            case "asked": _trial!.Asked = _trial.Clock.ElapsedMilliseconds; break;
+            case "ready":
+#if FASTREMOTE_CHECKS
+                if (_trial is { Attempt: > 0 } trial) _readyAfter = Elapsed(trial.Attempt);
+#endif
+                Trial.RdpVersion = report.Text ?? "";
+                Place();
+                break;
+            case "asked":
+                _trial!.Asked = _trial.Clock.ElapsedMilliseconds;
+                _trial.FromAttempt = (long)System.Diagnostics.Stopwatch.GetElapsedTime(_trial.Attempt).TotalMilliseconds;
+#if FASTREMOTE_CHECKS
+                if (Program.IsSelfTest)
+                {
+                    Console.WriteLine($"fact RDP start: spare={_trial.PreparedAfter.HasValue}, prepared={_trial.PreparedAfter} ms, asked={_trial.Asked} ms, from attempt={_trial.FromAttempt} ms");
+                    Console.WriteLine($"fact RDP phases {StartPhases}");
+                }
+#endif
+                break;
             case "signed in" when ReportRule.SignedIn(State == TabState.Connecting):
                 _wasIn = true;
                 _trial!.SignedIn = _trial.Clock.ElapsedMilliseconds;
-                Set(TabState.Connected, "已連線");
+                Set(TabState.Connected, _cameBack ? "已重新連線" : "已連線");
+                if (_cameBack) Window.Returned(this);
                 // Not while a search or a question is in front. The main window gives the keyboard on when it comes back.
                 if (Window.Current == this && Window.FrontIsActive)
                 {
@@ -303,10 +443,12 @@ internal sealed partial class RdpTab : Tab
                 IsAsking = false;
                 Set(State, State == TabState.Connected ? "已連線" : "連線中");
                 break;
+#if FASTREMOTE_CHECKS
             // Only a connection of a self-test sends these; from another one they are not kept.
             case "prompt shown" or "prompt answered" or "prompt closed" or "prompt keys" or "ime window" or "fronted" or "bar window":
                 if (RdpProcess.ForTests) TestPrompt = report;
                 break;
+#endif
             case "focus":
                 if (OperatingSystem.IsWindows() && _process is { } asked) Keyboard.FocusReported(asked, report.Code != 0, report.Text);
                 break;
@@ -320,6 +462,7 @@ internal sealed partial class RdpTab : Tab
                 Set(State, _failure);
                 break;
             case "disconnected":
+                var endedTurn = _turn;
                 var wasConnecting = State == TabState.Connecting;
                 EndProcess();
                 // These codes mean that there was no connection at all. A timeout is not one: it can come after the password.
@@ -328,21 +471,34 @@ internal sealed partial class RdpTab : Tab
                 NothingSent = !_wasIn && report.Code is (260 or 520 or 516);
                 var (title, text, wrongPassword) = RdpReasons.Explain(report.Code, report.Extended, _wasIn, _savedPassword,
                     // Asked only for the one code that it can explain.
-                    !RdpProcess.SignsInHere && report is { Code: 2308, Extended: 7 } && ThisComputer.Is(Host.Address));
+#if FASTREMOTE_CHECKS
+                    !RdpProcess.SignsInHere &&
+#endif
+                    report is { Code: 2308, Extended: 7 } && ThisComputer.Is(Host.Address));
+                if (RdpReasons.ShouldLog(report.Code, report.Extended, wrongPassword))
+                {
+                    ErrorLog.Error(Stage.RdpDisconnected, report.Code);
+                    if (report.Extended != 0) ErrorLog.Error(Stage.RdpDisconnectedMore, report.Extended);
+                }
                 if (ReportRule.Refuses(wrongPassword, wasConnecting, _savedPassword) && _account is { } tried) Refuse(tried);
+                var resume = RdpReturn.CanResume(report.Code, report.Extended, _wasIn && State == TabState.Connected, _savedPassword, Another)
+                    ? new RdpReturn(Host, _account, automatic: true) : null;
                 _account = null;
                 _trial!.End = $"{report.Code}/{report.Extended}";
                 // An own address that is not a loopback one is not refused beforehand: not measured.
                 if (LoopbackRule.IsOwnUnreached(report.Code, _wasIn, IsContained, () => ThisComputer.Is(Host.Address))) SayLoopback();
                 else
                 {
-                    ShowCard(title, text, Again());
+                    Offer(title, text, RdpReturn.MayOfferWait(report.Code, report.Extended));
                     Set(TabState.Ended, title);
+                    if (endedTurn == _turn && resume is not null && Current(resume) && PrepareAttempt()) StartAttempt(resume);
                 }
                 break;
             case "problem" or "fatal":
                 EndProcess();
                 _trial!.End = report.Kind;
+                // Only the number: the text comes from the connection process.
+                ErrorLog.Error(Stage.RdpComponent, report.Code);
                 Fail($"Windows 的遠端桌面元件回報錯誤（{report.Code}）。{report.Text}");
                 break;
             case RdpProcess.Misbehaved:
@@ -354,6 +510,7 @@ internal sealed partial class RdpTab : Tab
                     _ => BadEnd.Misbehaved,
                 };
                 _trial!.End = end;
+                ErrorLog.Error(report.Text == RdpProcess.Grabbing ? Stage.RdpGrabbedKeyboard : Stage.RdpMisbehaved, 0);
                 if (report.Text == RdpProcess.Grabbing)
                     ShowCard(GrabbingTitle, "您沒有點它，鍵盤卻一再或一直在它那裡，也可能是它停止回應、沒有把鍵盤交還。其他連線不受影響。重新連線之前，請確認連到的主機是正確的。", Again());
                 else if (report.Text == RdpProcess.Covering)
@@ -368,6 +525,7 @@ internal sealed partial class RdpTab : Tab
             case "ended":
                 EndProcess();
                 _trial!.End = "程序中止";
+                ErrorLog.Error(Stage.RdpEnded, report.Code);
                 var number = report.Text is { } hex ? $"\n（結束代碼 {hex}）" : "";
                 ShowCard("這條連線停止運作", "其他連線不受影響。遠端主機上的工作通常還在，重新連線就會看到。" + number, Again());
                 Set(TabState.Ended, BadEnd.Stopped);
@@ -405,6 +563,7 @@ internal sealed partial class RdpTab : Tab
     /// <summary>The open question for a user name and a password, for the self-test.</summary>
     public CredentialCard? Asking => _asking;
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test: what the made-up prompt of the connection said last.</summary>
     public SessionEvent? TestPrompt { get; private set; }
 
@@ -413,9 +572,12 @@ internal sealed partial class RdpTab : Tab
 
     /// <summary>For the self-test.</summary>
     public void Send(SessionCommand command) => _process?.Send(command);
+#endif
 
     private void EndProcess()
     {
+        _firstLayout?.TrySetResult(SizeResult.Cancelled);
+        _starting?.Cancel();
         _limitLook.Stop();
         if (_process is null) return;
         Keyboard.Forget(_process);
@@ -427,6 +589,7 @@ internal sealed partial class RdpTab : Tab
     public override void Close()
     {
         _turn++;
+        EndWait();
         _asking?.Drop();
         _looking?.Cancel();
         (_wanted, _next) = (false, null);

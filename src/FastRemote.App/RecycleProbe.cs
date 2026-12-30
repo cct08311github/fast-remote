@@ -19,7 +19,8 @@ internal static partial class RecycleProbe
     private const uint Close = 0x0010, Command = 0x0111, ClickButton = 0x0400 + 102;
     private const nuint IdCancel = 2, IdNo = 7;
 
-    public static bool MayRun => Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true";
+    public static bool MayRun => Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true"
+        && Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted";
 
     public static bool IsAsked(string[] arguments) => MayRun && arguments is [Switch, _];
 
@@ -50,7 +51,11 @@ internal static partial class RecycleProbe
             }
             catch (OperationCanceledException)
             {
-                probe.Kill();
+                try { probe.Kill(); }
+                catch (InvalidOperationException) when (probe.HasExited) { }
+                using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                try { await probe.WaitForExitAsync(wait.Token); }
+                catch (OperationCanceledException) { return (false, "the probe did not end after a stop request"); }
                 return (false, $"the probe did not end; file there: {File.Exists(path)}");
             }
         }

@@ -27,6 +27,7 @@ internal sealed class FindBar : Border
     private IReadOnlyList<FindMatch> _matches = [];
     private FindMatch? _current;
     private bool _more;
+    private bool _resizing;
     // The query that the matches are for.
     private string _found = "";
 
@@ -58,6 +59,20 @@ internal sealed class FindBar : Border
             if (_isStale && _running is not { IsCompleted: false }) Start();
         });
         _again.Stop();
+        _view.SizeInTextChanged += Resized;
+    }
+
+    private void Resized()
+    {
+        if (!IsVisible) return;
+        // A narrower screen can lose text without receiving any output. Do not show or step through
+        // matches of the old screen while the timer waits for the resize to settle.
+        _stop?.Cancel();
+        // Keep the query and position only as a starting point for Take, also across several resizes.
+        (_matches, _more, _resizing) = ([], false, true);
+        _count.Text = Find.Clean(_query.Text ?? "").Length == 0 ? "" : "尋找中…";
+        _view.Mark([], null);
+        Stale();
     }
 
     private static Button Button(string icon, string name, Action click)
@@ -91,6 +106,7 @@ internal sealed class FindBar : Border
         IsVisible = false;
         _again.Stop();
         _stop?.Cancel();
+        _resizing = false;
         (_matches, _current, _found, _more) = ([], null, "", false);
         _count.Text = "";
         _view.Mark([], null);
@@ -107,6 +123,7 @@ internal sealed class FindBar : Border
         if (query != _found) (_matches, _current, _more) = ([], null, false);
         if (query.Length == 0)
         {
+            _resizing = false;
             _found = "";
             _count.Text = "";
             _view.Mark([], null);
@@ -134,6 +151,7 @@ internal sealed class FindBar : Border
 
     private void Take(string query, IReadOnlyList<FindMatch> matches, bool more)
     {
+        _resizing = false;
         var isNew = query != _found;
         (_found, _matches, _more) = (query, matches, more);
         // The one that the person is at stays, or the one before it. A new search starts at the newest.
@@ -151,6 +169,7 @@ internal sealed class FindBar : Border
     /// <summary>Goes to the match before (-1) or after (1), and around at the ends.</summary>
     public void Step(int by)
     {
+        if (_resizing) return;
         Drop();
         if (_matches.Count > 0)
         {
@@ -192,8 +211,10 @@ internal sealed class FindBar : Border
         VerticalAlignment = area.Y < height && area.Right > _view.Bounds.Width - width ? VerticalAlignment.Bottom : VerticalAlignment.Top;
     }
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-test.</summary>
     public string Counted => _count.Text ?? "";
     public bool IsSearching => _running is { IsCompleted: false };
     public TextBox Box => _query;
+#endif
 }

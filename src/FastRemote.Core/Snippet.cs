@@ -9,6 +9,9 @@ public sealed record Snippet
 {
     public const int LongestName = 100, LongestText = 10_000, Most = 500;
 
+    public static string Title(string name, string text) =>
+        Clean.Text(name, LongestName) is { Length: > 0 } visible ? visible : Clean.Text(Cleaned(text).Trim().Split('\n')[0], LongestName);
+
     public required Guid Id { get; init; }
     /// <summary>One line.</summary>
     public required string Name { get; init => field = value is null ? null! : Clean.Text(value, LongestName); }

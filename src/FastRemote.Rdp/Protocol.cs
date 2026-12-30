@@ -34,6 +34,7 @@ public sealed record ConnectionSettings
     [JsonIgnore] public byte[]? ProtectedPassword { get; init; }
     [JsonIgnore] public string AccountId { get; init; } = "";
     public bool Clipboard { get; init; } = true;
+    public string Drives { get; init; } = "";
     public bool Printers { get; init; }
     public bool SerialPorts { get; init; }
     public bool SmartCards { get; init; }
@@ -66,8 +67,8 @@ public sealed record ConnectionSettings
     public enum Features { None = 0, Wallpaper = 1, DragContents = 2, MenuAnimation = 4, Themes = 8 }
 
     /// <summary>
-    /// With what counts for the host. Drives are not handed over: the control takes them one by one in a way that is not
-    /// built yet, and it must never be told to share all of them. Nor are the Windows key combinations: nobody has shown on
+    /// With what counts for the host. Only individual drive letters can cross the pipe.
+    /// The Windows key combinations are not handed over: nobody has shown on
     /// Windows that the protection of the keyboard still holds when the control sends them to the remote computer.
     /// </summary>
     public ConnectionSettings With(Settings settings)
@@ -77,7 +78,8 @@ public sealed record ConnectionSettings
             | (settings.MenuAnimation.Value ? 0 : Features.MenuAnimation) | (settings.Themes.Value ? 0 : Features.Themes);
         return this with
         {
-            Clipboard = settings.Clipboard.Value, Printers = settings.Printers.Value, SerialPorts = settings.SerialPorts.Value, SmartCards = settings.SmartCards.Value,
+            Clipboard = settings.Clipboard.Value, Drives = settings.Drives.Value, Printers = settings.Printers.Value,
+            SerialPorts = settings.SerialPorts.Value, SmartCards = settings.SmartCards.Value,
             Sound = settings.Sound.Value, ColorDepth = settings.ColorDepth.Value, AdminSession = settings.AdminSession.Value,
             SmartSizing = settings.SmartSizing.Value, PerformanceFlags = (int)without, FixedWidth = fixedSize?.Width, FixedHeight = fixedSize?.Height, Scaling = settings.Scaling.Value ?? 0,
         };
@@ -91,6 +93,7 @@ public sealed record ConnectionSettings
         static bool isSide(int value) => value is >= HostOptions.SmallestSide and <= HostOptions.LargestSide;
         if (string.IsNullOrEmpty(Host)) return nameof(Host);
         if (Port is < 1 or > 65535) return nameof(Port);
+        if (!DriveSelection.Valid(Drives)) return nameof(Drives);
         if (Sound is { } sound && !Enum.IsDefined(sound)) return nameof(Sound);
         if (ColorDepth is not (null or 16 or 24 or 32)) return nameof(ColorDepth);
         if (PerformanceFlags is { } flags && (flags & ~0xF) != 0) return nameof(PerformanceFlags);
@@ -124,6 +127,20 @@ public static class CommandPipe
 {
     /// <summary>In bytes. Far above what Windows takes as a password.</summary>
     public const int LongestPassword = 64 * 1024;
+
+    /// <summary>Only an empty preparation may precede the opening. Neither command needs any settings.</summary>
+    public static SessionCommand? ReadOpen(Stream pipe, Action prepared)
+    {
+        var first = Read(pipe);
+        if (first == new SessionCommand("prepare"))
+        {
+            prepared();
+            first = Read(pipe);
+        }
+        if (first is { Do: "open", Settings: null }) return first;
+        first?.Settings?.Wipe();
+        return null;
+    }
 
     /// <summary>
     /// The password is opened here, just before it goes out, and wiped right after. <paramref name="pipe"/> must not keep a

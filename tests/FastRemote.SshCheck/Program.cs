@@ -180,6 +180,8 @@ await Check("says that nothing was sent when the line closes at once", async () 
     await closed.WaitAsync(TimeSpan.FromSeconds(10));
 });
 
+await VncChecks.Run(Check, To(port) with { Password = password }, trusted,
+    () => Log().Count(line => line.Contains("direct-tcpip", StringComparison.OrdinalIgnoreCase)));
 await FileChecks.Run(Check, folder, port, user, password, Attempts);
 await CommandChecks.Run(Check, folder, port, user, password, Attempts, Failures);
 

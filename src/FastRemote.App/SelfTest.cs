@@ -41,7 +41,7 @@ internal static class SelfTest
         protected override void ConnectNow() => Connects++;
         public override void TakeKeyboard() { }
         public override void Close() { }
-        public Task<bool> Try(Account account) => MayTry(account, () => true);
+        public Task<bool> Try(Account account, bool waitingForProcess = false) => MayTry(account, () => true, waitingForProcess);
         public void Is(TabState state) => Set(state);
         public void IsRefusedWith(Account tried) => Refuse(tried);
         public bool May(Account account) => MayStillSend(account);
@@ -90,6 +90,8 @@ internal static class SelfTest
         F11();
         await settle(1500);
         save(window, "full-screen");
+        tab.View.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Space, KeyModifiers = KeyModifiers.Control | KeyModifiers.Alt });
+        require(!window.SearchBox.IsOpen, "AltGr+Space in a terminal opened search.");
         // What is shown anew, as at every report of a connection, keeps its buttons: a click on one can be under way.
         List<Button> Buttons() => [.. window.GetVisualDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible)];
         var buttons = Buttons();
@@ -301,6 +303,18 @@ internal static class SelfTest
         require(await Waits(second) && await Waits(third), "The other tabs do not wait for the first.");
         tabs[0].Is(TabState.Connected);
         require(await GoesOn(second) && await GoesOn(third), "After the password has worked the others do not go on.");
+
+        // Closing while the process is being prepared releases the turn. The next tab still has to prove the password.
+        (account, tabs) = Make();
+        window.Add(tabs[0]);
+        require(await GoesOn(tabs[0].Try(account, waitingForProcess: true)) && tabs[0].NothingSent,
+            "An attempt waiting for its process is counted as sent.");
+        second = tabs[1].Try(account);
+        require(await Waits(second), "The second tab did not wait for the one preparing a process.");
+        window.Close(tabs[0]);
+        require(await GoesOn(second) && window.SignIns.IsFirst(account.Id, tabs[1]) && !tabs[1].NothingSent,
+            "The next tab did not get the first turn after the close.");
+        tabs[1].Is(TabState.Ended);
 
         // The person types a new password while a sign-in with the old one is under way.
         (account, tabs) = Make();
@@ -683,6 +697,8 @@ internal static class SelfTest
         {
             await Settle(600);
             var part = SelfTestArguments.Part(Environment.GetCommandLineArgs()[1..]);
+            if (OperatingSystem.IsWindows() && part == SelfTestPart.Connections)
+                RdpStartSelfTest.ReportModules();
             var measured = "";
             var isDone = false;
             // The checks of the window without a connection are in the first part only.
@@ -748,6 +764,8 @@ internal static class SelfTest
                 await OwnWindow(window, tab, other, Require, Save, Settle);
 
                 await TerminalSelfTest.Run(window, tab, other, Require, Save, Settle);
+                await VncTab.CheckViewer(window, tab, Require, Save, Settle);
+                Console.WriteLine("ran: VNC viewer without a connection");
                 var files = await FilesSelfTest.Run(window, tab, folder, Require, Save, Settle);
                 await SplitSelfTest.Run(window, tab, other, folder, Require, Save, Settle);
 
@@ -790,6 +808,27 @@ internal static class SelfTest
                     var saved = window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id).Options;
                     Require(!options.IsVisible && saved?.SerialPorts == expected && saved?.Printers == true, $"The settings window saved serial ports as {saved?.SerialPorts} and printers as {saved?.Printers}.");
                 }
+                // This host is not opened. Use two explicit letters even if they are absent on the test computer.
+                window.Book.Change(i => i.WithGroupOptions(i.Groups[0].Id, [o => o with { Drives = "XZ" }]));
+                foreach (var (index, expected) in new (int, string?)[] { (2, "X"), (1, ""), (0, null) })
+                {
+                    var options = new OptionsWindow(window, window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id));
+                    options.Show(window);
+                    await Settle(300);
+                    var pick = options.GetVisualDescendants().OfType<ComboBox>().Single(c => Avalonia.Automation.AutomationProperties.GetName(c) == "磁碟分享");
+                    pick.SelectedIndex = index;
+                    if (index == 2)
+                    {
+                        var choices = options.GetVisualDescendants().OfType<CheckBox>().Where(box => box.Content is string s && s.Length >= 2 && s[1] == ':').ToArray();
+                        Require(choices.All(box => box.IsChecked != true), "The inherited letters were selected without a choice.");
+                        choices.Single(box => ((string)box.Content!)[0] == 'X').IsChecked = true;
+                    }
+                    options.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == "儲存").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                    var changed = window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id);
+                    Require(!options.IsVisible && changed.Options?.Drives == expected && changed.Options?.Printers == true
+                        && window.Book.Now.SettingsOf(changed).Drives.Value == (expected ?? "XZ"), "A drive selection did not survive saving.");
+                }
+                window.Book.Change(i => i.WithGroupOptions(i.Groups[0].Id, [o => o with { Drives = null }]));
                 // The settings of another group than the saved one are not offered.
                 var editor = new HostWindow(window, window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id));
                 editor.Show(window);
@@ -830,6 +869,8 @@ internal static class SelfTest
                     await LiveSteps.Run(problems, "full screen and windows of their own", () => FrameLiveTest.Run(window, host, problems));
                     await LiveSteps.Run(problems, "the check of certificates", () => CertificateLiveTest.Run(window));
                 }
+                if (part == SelfTestPart.Connections)
+                    await LiveSteps.Run(problems, "the standby RDP process", () => RdpStartSelfTest.Run(window));
                 isDone = true;
             }
             else if (part != SelfTestPart.All) problems.Add($"The part {part} did not run: there is no computer to connect to.");

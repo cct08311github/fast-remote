@@ -2,7 +2,7 @@ using Renci.SshNet;
 
 namespace FastRemote.Ssh;
 
-public enum SshProblem { WrongSignIn, ServerNotAccepted, ServerChanged, Unreachable, NoCommonSecurity, KeyFile, KeyFileLocked, Other }
+public enum SshProblem { WrongSignIn, AnotherStep, ServerNotAccepted, ServerChanged, Unreachable, NoCommonSecurity, KeyFile, KeyFileLocked, Other }
 
 public sealed class SshFailure(SshProblem problem, string message, Exception? inner = null) : Exception(message, inner)
 {

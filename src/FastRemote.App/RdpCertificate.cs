@@ -1,18 +1,21 @@
 using System.Diagnostics;
 using System.Net;
 using Avalonia.Controls;
+using Fast.Log;
 using FastRemote.Core;
 
 namespace FastRemote.App;
 
 /// <summary>
-/// The check of the certificate of a host, before any password is handed out and any connection process is started. What it
+/// The check of the certificate of a host, before any password is handed out or any process is assigned to the tab. What it
 /// cannot see is written at <see cref="CertificateProbe"/>.
 /// </summary>
 internal sealed partial class RdpTab
 {
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-tests of other things, which connect to servers that say nothing or have a wrong certificate.</summary>
     public static bool SkipsCertificateForTests { get => field && Program.IsSelfTest; set; }
+#endif
 
     private CancellationTokenSource? _looking;
     // What was checked for this attempt: where, and the certificate that the person accepted for it, if there is one.
@@ -22,24 +25,36 @@ internal sealed partial class RdpTab
     private async Task<bool> CheckCertificate(int turn)
     {
         _checked = null;
-        if (SkipsCertificateForTests) return true;
+#if FASTREMOTE_CHECKS
+        if (SkipsCertificateForTests) return _waiting is not { } pending || await WaitBeforeCheck(turn, pending);
+#endif
         var (address, port) = (Host.Address, Host.RealPort);
-        ShowCard("核對主機憑證", "正在確認這台主機的身分，還沒有送出任何帳號或密碼。");
-        Set(TabState.Connecting, "核對憑證中");
         ProbeResult found;
         string? recorded;
         IReadOnlyList<IPAddress> addresses = [];
-        do
+        while (true)
         {
+            if (_waiting is { } request && !await WaitBeforeCheck(turn, request)) return false;
+            if (turn != _turn) return false;
+            const string checking = "正在確認這台主機的身分，還沒有送出任何帳號或密碼。";
+            if (_waiting is null) ShowCard("核對主機憑證", checking);
+            else ShowCard("核對主機憑證", checking, StopButton(turn));
+            Set(TabState.Connecting, "核對憑證中");
+            if (turn != _turn) return false;
             recorded = Book.Now.CertificateAt(address, port);
+            var limit = _waiting is null ? CertificateProbe.Limit : RdpReturn.CheckLimit(_waitTime.Elapsed);
+            if (limit <= TimeSpan.Zero) { StopWait("已到等候時間上限。"); return false; }
             using var looking = _looking = new CancellationTokenSource();
-            try { found = await CertificateProbe.Look(address, port, recorded, looking.Token, lookedUp: found => addresses = found); }
+            try { found = await CertificateProbe.Look(address, port, recorded, looking.Token, limit, lookedUp: found => addresses = found); }
             catch (OperationCanceledException) { return false; }
             finally { if (_looking == looking) _looking = null; }
-            if (turn != _turn || !IsStillAt(address, port)) return false;
+            if (turn != _turn || _waiting is { } pendingRequest && !StillWaiting(turn, pendingRequest)) return false;
+            if (!IsStillAt(address, port)) return false;
+            if (IsContained && LoopbackRule.IsAll(addresses)) break;
+            if (_waiting is not null && RdpReturn.MayWait(found.End)) continue;
             // Another tab can have written one in the meantime.
+            if (recorded == Book.Now.CertificateAt(address, port)) break;
         }
-        while (recorded != Book.Now.CertificateAt(address, port));
 
         // A name can lead here too. Before anything is asked: no connection would reach it.
         if (IsContained && LoopbackRule.IsAll(addresses))
@@ -50,6 +65,8 @@ internal sealed partial class RdpTab
 
         if (found.End != ProbeEnd.Shown)
         {
+            // Its name says what was wrong, such as "TlsFailed".
+            ErrorLog.Error(found.End, 0);
             var why = found.End switch
             {
                 ProbeEnd.Unreachable => $"無法連到 {address} 的連接埠 {port}。請確認主機已開機、網路暢通，位址和連接埠沒有打錯。",
@@ -59,7 +76,7 @@ internal sealed partial class RdpTab
                 ProbeEnd.NoCredSsp => "這台主機沒有提供網路層級驗證（NLA）。",
                 _ => "和主機建立加密連線失敗，無法確認它的身分。",
             };
-            ShowCard("沒有連線", why + "沒有送出任何帳號或密碼。", Again());
+            Offer("沒有連線", why + "沒有送出任何帳號或密碼。", RdpReturn.MayWait(found.End));
             Set(TabState.Ended, "無法核對憑證");
             return false;
         }
@@ -91,7 +108,11 @@ internal sealed partial class RdpTab
     }
 
     /// <summary>Whether the connection process will be in a container, which reaches no address of this computer alone.</summary>
+#if FASTREMOTE_CHECKS
     private static bool IsContained => !RdpProcess.SignsInHere && !Program.LoopbackContainers;
+#else
+    private static bool IsContained => true;
+#endif
 
     private void SayLoopback()
     {
@@ -105,8 +126,11 @@ internal sealed partial class RdpTab
     /// False when what is about to start is not what was checked: it leads elsewhere, or the accepted certificate of that
     /// place is another one by now.
     /// </summary>
-    private bool IsChecked(string address, int port) => SkipsCertificateForTests
-        || _checked is { } done && done.Address == address && done.Port == port && (done.Accepted is null || Book.Now.CertificateAt(address, port) == done.Accepted);
+    private bool IsChecked(string address, int port) =>
+#if FASTREMOTE_CHECKS
+        SkipsCertificateForTests ||
+#endif
+        _checked is { } done && done.Address == address && done.Port == port && (done.Accepted is null || Book.Now.CertificateAt(address, port) == done.Accepted);
 
     /// <summary>A changed certificate takes two answers, and not connecting is the marked one both times.</summary>
     private async Task<bool> ReplaceRecord(string address, int port, string? recorded, string shown)
@@ -133,11 +157,11 @@ internal sealed partial class RdpTab
         return answer.Task;
     }
 
-    /// <summary>False, and the tab goes on as the list says now, when the host was removed or leads elsewhere.</summary>
+    /// <summary>False for a removed or changed target. Return requests stop instead of following the change.</summary>
     private bool IsStillAt(string address, int port)
     {
         if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } now) SayDeleted();
-        else if (now.Protocol != Host.Protocol || now.Address != address || now.RealPort != port) Connect();
+        else if (now.Protocol != Host.Protocol || now.Address != address || now.RealPort != port) RestartAfterChange();
         else return true;
         return false;
     }
