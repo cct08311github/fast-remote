@@ -17,7 +17,7 @@ internal readonly record struct BarPlace(PlaceBox Box, bool IsFullScreen, nint F
 internal sealed class TabWindow : Window
 {
     private readonly FrameBar _bar;
-    private readonly Button _full, _send;
+    private readonly Button _full, _send, _search;
     private readonly MainWindow _main;
     private bool _isDone;
 
@@ -27,7 +27,9 @@ internal sealed class TabWindow : Window
         (Width, Height, MinWidth, MinHeight, Background, Icon) = (1024, 700, 480, 320, Look.Frame, main.Icon);
         _full = FrameBar.Action("全螢幕", ToggleFullScreen);
         _send = FrameBar.Action("送出 Ctrl+Alt+Del", () => { if (OperatingSystem.IsWindows() && Tab is RdpTab remote) remote.SendCtrlAltDel(); });
-        _bar = new FrameBar(Usual, _send, _full, FrameBar.Action("收回主視窗", () => _main.Return(Tab)));
+        _search = FrameBar.Action("搜尋", () => main.SearchFromFrame(this));
+        _search.IsVisible = false;
+        _bar = new FrameBar(Usual, _send, _search, _full, FrameBar.Action("收回主視窗", () => _main.Return(Tab)));
         DockPanel.SetDock(_bar, Dock.Top);
         Content = new DockPanel { Children = { _bar, Pictures } };
         PropertyChanged += (_, e) =>
@@ -84,6 +86,7 @@ internal sealed class TabWindow : Window
     public void ShowFull()
     {
         var isFull = WindowState == WindowState.FullScreen;
+        _search.IsVisible = isFull;
         var text = isFull ? "離開全螢幕" : "全螢幕";
         if (_full.Content as string != text) _full.Content = text;
         _bar.Hint(FullScreenRule.Hint(isFull && _main.IsHotKeyRefused, Usual));

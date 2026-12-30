@@ -90,6 +90,8 @@ internal static class SelfTest
         F11();
         await settle(1500);
         save(window, "full-screen");
+        tab.View.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Space, KeyModifiers = KeyModifiers.Control | KeyModifiers.Alt });
+        require(!window.SearchBox.IsOpen, "AltGr+Space in a terminal opened search.");
         // What is shown anew, as at every report of a connection, keeps its buttons: a click on one can be under way.
         List<Button> Buttons() => [.. window.GetVisualDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible)];
         var buttons = Buttons();

@@ -38,7 +38,7 @@
 9. **日常功能：** 巡視、結果分組、工作組合、只看不動、未登出提醒、連線紀錄、主機便條、密碼到期提醒、搜尋不分輸入法、健康一覽。
 10. **外觀：** 深色與跟隨 Windows、設定頁、可調整的快速鍵與清單密度。顏色改用 `fast-common` 的 `look/csharp`。目前固定為淺色。
 11. **全家桶動作：** `search`、`open_item`、`workspace`，格式只看 `fast-common` 的 `protocol/SPEC.md`。`search` 不回傳位址與帳號，可關閉；`open_item` 只選取、不連線。
-12. 全螢幕時測 Ctrl+Alt+空白鍵。收不到就在全螢幕上方的列加「搜尋」按鈕，不改 `KeyboardHookMode`，也不加全域鍵盤攔截。
+12. **全螢幕搜尋。** #29 在主視窗和獨立視窗的全螢幕列加「搜尋」。焦點在視窗本身時，Ctrl+Alt+空白鍵也會開啟搜尋。焦點在終端機或文字欄位時保留原本的 AltGr 輸入。鍵盤在遠端桌面時可按 Ctrl+Shift+K 或點「搜尋」，不改 `KeyboardHookMode`，也不加全域鍵盤攔截。[Windows 檢查](../src/FastRemote.App/FrameLiveTest.cs)記錄遠端桌面取得鍵盤時 Ctrl+Alt+空白鍵能否開啟搜尋，另實際點按兩種視窗的按鈕，核對 Esc 返回原視窗及連線。
 
 「從保險箱取用」帳號不在 1.0 內。
 

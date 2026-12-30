@@ -108,6 +108,10 @@ internal static class Necessary
     {
         "full screen",
         "leaving full screen with its key",
+        "Ctrl+Alt+Space sent with RDP in front",
+        "search from the full-screen bar",
+        "search from a key event on the frame",
+        "search from a detached full-screen bar",
         "a window of a connection does not stay on the bar",
         "a window of a connection does not stay on the status line",
         "a window of a connection does not stay on the tab strip",

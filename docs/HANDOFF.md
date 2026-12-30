@@ -1,6 +1,6 @@
 # FastRemote 交接
 
-**接力棒：** 進行中，Codex，2026-12-30 11:28（UTC+8）接手 #35。目前在 `codex/4-rdp-prewarm`，接續 `codex/39-ssh-regression` 的 `e257f27`。#37 已併入 #35，#31 仍是草稿，內容已包含在 #35。
+**接力棒：** 進行中，Codex，2026-12-30 11:28（UTC+8）接手 #35。目前在 `codex/29-fullscreen-search`，接續 #4 的 `7bbba80`，同驗全螢幕搜尋和視窗排版計時。#37 已併入 #35，#31 仍是草稿，內容已包含在 #35。
 
 **1.0 待審，不可發佈。** 全版審查通過前不合併到 `main`。合併與發佈各自先問。見 [AGENTS.md](../AGENTS.md)、[接力規則](relay.md)、[工作順序](release-1.0.md)與[歷程](handover/README.md)。
 

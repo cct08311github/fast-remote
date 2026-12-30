@@ -6,6 +6,13 @@ namespace FastRemote.Tests;
 public sealed class FullScreenRuleTests
 {
     [Fact]
+    public void SearchFromTheBarNeedsTheCurrentFullScreenAndNoQuestionOrPreviousSearch()
+    {
+        foreach (var mask in Enumerable.Range(0, 16))
+            Assert.Equal(mask == 3, FullScreenRule.CanSearch((mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0));
+    }
+
+    [Fact]
     public void WithoutItsKeyTheHintNamesTheButton()
     {
         Assert.Equal("usual", FullScreenRule.Hint(false, "usual"));
