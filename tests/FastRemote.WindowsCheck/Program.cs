@@ -465,6 +465,14 @@ void WholeProgram(string part, string at)
         }
         else if (line == "stage escape") MainWindow.Press(0x1B);
         else if (line == "stage next-tab") MainWindow.PressNextTab();
+        else if (line.Split(' ') is ["stage", "full-search", var target])
+        {
+            if (part == "frames" && uint.TryParse(target, out var child) && child != 0 && MainWindow.Focus().Process == child)
+            {
+                MainWindow.PressFullSearch();
+                ran.Add("frames: Ctrl+Alt+Space sent with RDP in front");
+            }
+        }
         else if (line == "stage press-break") MainWindow.PressBreak();
         else if (line == "stage other-program") other = MainWindow.ShowOther(600, 500);
         else if (line.Split(' ') is ["stage", "other-at", var fromLeft, var fromTop]) other = MainWindow.ShowOther(int.Parse(fromLeft), int.Parse(fromTop));

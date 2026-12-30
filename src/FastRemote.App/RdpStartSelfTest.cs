@@ -52,7 +52,11 @@ internal static class RdpStartSelfTest
         async Task<RdpTab> Add(int index)
         {
             var tab = new RdpTab(window, hosts[index]);
+            var sizing = tab.WaitForSize();
+            if (sizing.IsCompleted) throw new InvalidOperationException("A new tab already claimed a size.");
             window.Add(tab);
+            if (await sizing != RdpTab.SizeResult.Sized || !tab.WaitForSize().IsCompletedSuccessfully)
+                throw new InvalidOperationException("The first layout did not wake the tab or a second wait was needed.");
             await WaitFor(() => tab.Holder != 0, "No place for the RDP control.");
             return tab;
         }
@@ -67,6 +71,25 @@ internal static class RdpStartSelfTest
             };
             return done.Task;
         }
+
+        // These tabs never enter the window or start a process. A small space is not a desktop.
+        var hidden = new RdpTab(window, hosts[0]);
+        var pending = hidden.WaitForSize();
+        hidden.Content.Measure(new Avalonia.Size(1, 1));
+        hidden.Content.Arrange(new Avalonia.Rect(0, 0, 1, 1));
+        if (pending.IsCompleted) throw new InvalidOperationException("A tiny space counted as a desktop.");
+        hidden.CheckWindowOnly();
+        var renewed = hidden.WaitForSize();
+        if (await pending.WaitAsync(TimeSpan.FromSeconds(1)) != RdpTab.SizeResult.Cancelled || renewed.IsCompleted)
+            throw new InvalidOperationException("A replacement did not cancel just the earlier wait.");
+        hidden.Close();
+        if (await renewed.WaitAsync(TimeSpan.FromSeconds(1)) != RdpTab.SizeResult.Cancelled || hidden.ProcessId != 0)
+            throw new InvalidOperationException("A closed tab did not cancel the sizing wait.");
+        var minimized = new RdpTab(window, hosts[1]);
+        if (await minimized.WaitForSize().WaitAsync(limit) != RdpTab.SizeResult.TimedOut)
+            throw new InvalidOperationException("An invisible tab did not use the timeout.");
+        minimized.Close();
+        Console.WriteLine("fact RDP sizing: tiny space, replacement, close and timeout passed");
 
         standby.Want(true);
         var spare = await Spare();

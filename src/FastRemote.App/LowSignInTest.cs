@@ -281,14 +281,17 @@ internal static class LowSignInTest
             throw new InvalidOperationException("The low-integrity spare did not start as expected.");
         var spare = first.Id;
         await Stage("mark");
+        var preciseOpening = Stopwatch.GetTimestamp();
         var opening = Environment.TickCount64;
         window.Open(window.Book.Now.Hosts.Single(h => h.Id == desk.Id));
+        var openedAfter = Stopwatch.GetElapsedTime(preciseOpening).TotalMilliseconds;
         remote = (RdpTab)window.Current!;
         var heardAgain = Hear(remote, "the second connection");
         await SignedIn(remote, heardAgain);
         var asked = heardAgain.FirstOrDefault(r => r.Kind == "asked").At;
         Result("again", remote.State == TabState.Connected && remote.ProcessId == spare && asked != 0,
             $"the tab is {remote.State}: {remote.Detail}, used spare {remote.ProcessId == spare}, opening to asked {(asked == 0 ? "unknown" : (asked - opening).ToString())} ms");
+        Console.WriteLine($"fact RDP second open returned after {openedAfter:0.0} ms, {remote.StartPhases}");
         NoWarning(remote, heardAgain, "the second connection");
         await Stage("activated again");
         await Stage($"integrity again {remote.ProcessId}");

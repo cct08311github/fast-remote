@@ -212,7 +212,17 @@ internal sealed partial class MainWindow
         ShowBar();
     }
 
-    private FrameBar MakeBar() => new("F11 或 Ctrl+Alt+Break 離開", FrameBar.Action("離開全螢幕", ToggleFullScreen),
+    // A button can be released after another window was activated. Never open over a different
+    // tab, a Windows prompt or an answer already being typed.
+    internal void SearchFromFrame(Window frame)
+    {
+        if (_closing || !FullScreenRule.CanSearch(IsFull(frame), frame == Front && frame.IsActive,
+            IsAsking || OperatingSystem.IsWindows() && Keyboard.HasPrompt(), _search.IsOpen)) return;
+        Find();
+    }
+
+    private FrameBar MakeBar() => new("F11 或 Ctrl+Alt+Break 離開", FrameBar.Action("搜尋", () => SearchFromFrame(this)),
+        FrameBar.Action("離開全螢幕", ToggleFullScreen),
         // The tab that the bar names when it is pressed.
         FrameBar.Action("關閉分頁", () => { if (_shown is { } tab) Close(tab); })) { IsVisible = false };
 

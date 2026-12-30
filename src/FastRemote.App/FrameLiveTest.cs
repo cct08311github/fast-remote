@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.VisualTree;
 using FastRemote.Core;
 
@@ -68,6 +69,7 @@ internal static partial class FrameLiveTest
         await NeedsAClick("in full screen over the connection with the keyboard");
         Require(await Until(10, HasKeys), "after a prompt, the connection that had the keyboard does not have it again in full screen");
         Ran("after a prompt the connection that had the keyboard has it again");
+        await SearchBar(window, window.FullScreenBar, "search from the full-screen bar");
         // The key of full screen, while the connection has the keyboard, which is what it is registered for.
         await LiveSteps.Stage("press-break");
         var left = await Until(5, () => window.FullScreen == FullScreenMode.Off);
@@ -127,6 +129,21 @@ internal static partial class FrameLiveTest
         await NeedsAClick("in a window of its own");
         remote.TakeKeyboard();
         Require(await Until(10, HasKeys), "the connection does not get the keyboard again in its own window");
+        if (window.Front is TabWindow apartFrame)
+        {
+            apartFrame.ToggleFullScreen();
+            try
+            {
+                await Task.Delay(1500);
+                remote.TakeKeyboard();
+                await SearchBar(apartFrame, apartFrame.Bar, "search from a detached full-screen bar");
+            }
+            finally
+            {
+                if (apartFrame.WindowState == WindowState.FullScreen) apartFrame.ToggleFullScreen();
+            }
+            await Task.Delay(1000);
+        }
         window.Activate();
         Require(await Until(5, () => !HasKeys()), "a connection in another window keeps the keyboard when the main window is used");
         await Task.Delay(1500);
@@ -452,6 +469,77 @@ internal static partial class FrameLiveTest
             }
             window.Close(remote);
             await Task.Delay(1000);
+        }
+
+        // Exercise the user-facing fallback with a real click even if the key reached the frame.
+        async Task SearchBar(Window frame, Control bar, string step)
+        {
+            bool SameTab() => window.Front == frame && window.Current == remote && remote.ProcessId == process
+                && remote.State == TabState.Connected && frame.WindowState == WindowState.FullScreen;
+            bool OverFrame() => window.SearchBox.IsOpen && window.SearchBox.Owner == frame && window.SearchBox.IsActive
+                && Keyboard.Owner() == Environment.ProcessId && SameTab();
+
+            async Task<bool> Dismiss()
+            {
+                if (!await Until(5, OverFrame)) return false;
+                await LiveSteps.Stage("escape");
+                return await Until(5, () => !window.SearchBox.IsOpen && SameTab() && frame.IsActive);
+            }
+
+            if (!await Until(5, () => SameTab() && HasKeys() && !Keyboard.HasPrompt()))
+            {
+                Require(false, $"NOT MEASURED: no full-screen connection with the keyboard for {step}");
+                return;
+            }
+            if (frame == window)
+            {
+                await LiveSteps.Stage($"full-search {process}");
+                var received = await Until(1, () => window.SearchBox.IsOpen);
+                Console.WriteLine($"fact frames: Ctrl+Alt+Space opened search with RDP in front: {received}");
+                if (received && !await Dismiss())
+                {
+                    Require(false, "the shortcut opened on another window or Escape did not return to full screen");
+                    return;
+                }
+            }
+            var button = bar.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => b.Content as string == "搜尋" && b.IsEffectivelyVisible);
+            if (button is null || button.Focusable || !button.IsEnabled || !SameTab() || Keyboard.HasPrompt())
+            {
+                Require(false, $"no usable button for {step}");
+                return;
+            }
+            var center = button.PointToScreen(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2));
+            if (!IsPointerThere(center.X, center.Y, frame.TryGetPlatformHandle()!.Handle))
+            {
+                Require(false, $"NOT MEASURED: cannot reach the button for {step}");
+                return;
+            }
+            await LiveSteps.Stage($"click {center.X} {center.Y}");
+            if (!await Dismiss())
+            {
+                Require(false, $"{step} did not open and close on its own window");
+                return;
+            }
+            // Unlike the RDP key above, this event goes to the frame itself, never a field or terminal.
+            if (frame == window)
+            {
+                frame.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Space, KeyModifiers = KeyModifiers.Control | KeyModifiers.Alt });
+                if (!await Dismiss())
+                {
+                    Require(false, "Ctrl+Alt+Space on the frame did not open search and return");
+                    return;
+                }
+                Ran("search from a key event on the frame");
+            }
+            var point = PlaceOnPicture(remote.Holder);
+            if (!IsPointerThere(point.X, point.Y, frame.TryGetPlatformHandle()!.Handle) || Keyboard.HasPrompt())
+            {
+                Require(false, $"NOT MEASURED: no picture after {step}");
+                return;
+            }
+            await LiveSteps.Stage($"click {point.X} {point.Y}");
+            if (await Until(5, () => SameTab() && HasKeys())) Ran(step);
+            else Require(false, $"the original picture did not get the keyboard back after {step}");
         }
 
         PlaceBox[] Bars() => [.. window.ReadBars().Read.Select(place => place.Box)];

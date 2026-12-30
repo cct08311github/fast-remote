@@ -18,6 +18,13 @@ internal sealed partial class RdpTab : Tab
     private readonly RemoteView _view = new();
     private RdpProcess? _process;
     private CancellationTokenSource? _starting;
+    internal enum SizeResult { Sized, TimedOut, Cancelled }
+    private TaskCompletionSource<SizeResult>? _firstLayout;
+#if FASTREMOTE_CHECKS
+    private string _layoutAfter = "pending", _certificateAfter = "pending", _readyAfter = "pending";
+    internal string StartPhases => $"from attempt: layout={_layoutAfter}, certificate={_certificateAfter}, ready={_readyAfter}";
+    private static string Elapsed(long began) => $"{System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds:0.0} ms";
+#endif
     private ConnectionSettings? _next;
     private Trial.Connection? _trial;
     private Account? _account;
@@ -32,6 +39,10 @@ internal sealed partial class RdpTab : Tab
     public RdpTab(MainWindow window, Host host) : base(window, host)
     {
         Content.Children.Insert(0, _view);
+        Content.SizeChanged += (_, _) =>
+        {
+            if (_firstLayout is { } waiting && LaidOut() is not null) waiting.TrySetResult(SizeResult.Sized);
+        };
         _limitLook = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => CheckLimit());
         _limitLook.Stop();
         _view.Made += () => { _view.AllowInput(_mayType); Start(); };
@@ -76,11 +87,18 @@ internal sealed partial class RdpTab : Tab
                 SayLoopback();
                 return;
             }
-            // The remote desktop gets the size of its place, which the layout gives a moment after the tab is made. A tab
-            // behind another one or in a minimized window may get none, so this does not wait for long.
-            for (var i = 0; i < 40 && LaidOut() is null; i++) await Task.Delay(50);
-            if (turn != _turn || !await CheckCertificate(turn)) return;
-            if (!Wanted(turn)) return;
+#if FASTREMOTE_CHECKS
+            _layoutAfter = _certificateAfter = _readyAfter = "pending";
+#endif
+            var layout = await WaitForSize();
+            if (turn != _turn || layout == SizeResult.Cancelled) return;
+#if FASTREMOTE_CHECKS
+            _layoutAfter = layout == SizeResult.Sized ? Elapsed(began) : $"timeout after {Elapsed(began)}";
+#endif
+            if (!await CheckCertificate(turn) || !Wanted(turn)) return;
+#if FASTREMOTE_CHECKS
+            _certificateAfter = Elapsed(began);
+#endif
             // Stop counting network time but keep the target bound through dialogs, the sign-in queue and Start.
             _waitTime.Stop();
             var answer = await Credentials(() => Wanted(turn));
@@ -297,6 +315,17 @@ internal sealed partial class RdpTab : Tab
         }
     }
 
+    // Resume outside the layout pass. A hidden or minimized tab may not get a size: Start reads the current
+    // size again and uses the working area if necessary. A close or reconnect also wakes the old attempt.
+    internal async Task<SizeResult> WaitForSize()
+    {
+        if (LaidOut() is not null) return SizeResult.Sized;
+        var waiting = _firstLayout = new TaskCompletionSource<SizeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try { return await waiting.Task.WaitAsync(TimeSpan.FromSeconds(2)); }
+        catch (TimeoutException) { return SizeResult.TimedOut; }
+        finally { if (_firstLayout == waiting) _firstLayout = null; }
+    }
+
     /// <summary>In pixels, the size of the place for the picture. Null until the layout has given it one.</summary>
     private (int Width, int Height)? LaidOut()
     {
@@ -367,12 +396,22 @@ internal sealed partial class RdpTab : Tab
         _limit.Report(report.Kind);
         switch (report.Kind)
         {
-            case "ready": Trial.RdpVersion = report.Text ?? ""; Place(); break;
+            case "ready":
+#if FASTREMOTE_CHECKS
+                if (_trial is { Attempt: > 0 } trial) _readyAfter = Elapsed(trial.Attempt);
+#endif
+                Trial.RdpVersion = report.Text ?? "";
+                Place();
+                break;
             case "asked":
                 _trial!.Asked = _trial.Clock.ElapsedMilliseconds;
                 _trial.FromAttempt = (long)System.Diagnostics.Stopwatch.GetElapsedTime(_trial.Attempt).TotalMilliseconds;
 #if FASTREMOTE_CHECKS
-                if (Program.IsSelfTest) Console.WriteLine($"fact RDP start: spare={_trial.PreparedAfter.HasValue}, prepared={_trial.PreparedAfter} ms, asked={_trial.Asked} ms, from attempt={_trial.FromAttempt} ms");
+                if (Program.IsSelfTest)
+                {
+                    Console.WriteLine($"fact RDP start: spare={_trial.PreparedAfter.HasValue}, prepared={_trial.PreparedAfter} ms, asked={_trial.Asked} ms, from attempt={_trial.FromAttempt} ms");
+                    Console.WriteLine($"fact RDP phases {StartPhases}");
+                }
 #endif
                 break;
             case "signed in" when ReportRule.SignedIn(State == TabState.Connecting):
@@ -537,6 +576,7 @@ internal sealed partial class RdpTab : Tab
 
     private void EndProcess()
     {
+        _firstLayout?.TrySetResult(SizeResult.Cancelled);
         _starting?.Cancel();
         _limitLook.Stop();
         if (_process is null) return;

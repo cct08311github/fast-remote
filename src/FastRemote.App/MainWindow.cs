@@ -580,6 +580,14 @@ internal sealed partial class MainWindow : Window
             ToggleFullScreen();
             return;
         }
+        // Only the frame itself. Ctrl+Alt is also AltGr in a terminal or a field. No added key registration.
+        if (e.Key == Key.Space && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Alt)
+            && sender is Window frame && e.Source == frame && IsFull(frame))
+        {
+            e.Handled = true;
+            SearchFromFrame(frame);
+            return;
+        }
         if (!control || e.KeyModifiers.HasFlag(KeyModifiers.Alt)) return;
         // Only in a split; else these keys are the terminal's, as before.
         if (shift && e.Key is Key.Left or Key.Right or Key.Up or Key.Down && IsAmongPlaces(sender))
