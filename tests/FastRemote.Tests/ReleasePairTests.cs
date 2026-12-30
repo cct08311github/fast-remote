@@ -32,6 +32,47 @@ public sealed class ReleasePairTests : IDisposable
         Assert.Throws<InvalidDataException>(() => ReleasePair.Check(_root, Commit, "", record: false));
     }
 
+    [Fact]
+    public void A_relative_output_folder_keeps_both_program_hashes_in_the_report()
+    {
+        var logs = new List<string>();
+        var relative = Path.GetRelativePath(Environment.CurrentDirectory, _root);
+        ReleasePair.Check(relative, Commit, "21", record: false, logs.Add);
+        Assert.Contains(logs, line => line.StartsWith("trial FastRemote.exe sha256 ", StringComparison.Ordinal));
+        Assert.Contains(logs, line => line.StartsWith("release FastRemote.exe sha256 ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_directory_link_is_not_part_of_a_build(bool replaceFolder)
+    {
+        var folder = Path.Combine(_root, "trial", "FastRemote");
+        var link = replaceFolder ? folder : Path.Combine(folder, "linked");
+        var target = Path.Combine(_root, "separate");
+        if (replaceFolder) Directory.Move(folder, target);
+        else Directory.CreateDirectory(target);
+        Directory.CreateSymbolicLink(link, target);
+        Assert.Throws<InvalidDataException>(() => ReleasePair.Check(_root, Commit, "21", record: false));
+    }
+
+    [Theory]
+    [InlineData("trial", "extra.txt", false)]
+    [InlineData("release", "extra.txt", false)]
+    [InlineData("trial", "pair.sha256", false)]
+    [InlineData("trial", "spare", true)]
+    [InlineData("release", "spare", true)]
+    public void Anything_else_at_the_upload_root_is_rejected_before_recording_and_after_download(string kind, string name, bool folder)
+    {
+        var extra = Path.Combine(_root, kind, name);
+        if (folder) Directory.CreateDirectory(extra);
+        else File.WriteAllText(extra, "extra");
+        Assert.Throws<InvalidDataException>(() => ReleasePair.Check(_root, Commit, "21", record: false));
+        File.Delete(Path.Combine(_root, "release", "pair.sha256"));
+        Assert.Throws<InvalidDataException>(() => ReleasePair.Check(_root, Commit, "21", record: true));
+        Assert.False(File.Exists(Path.Combine(_root, "release", "pair.sha256")));
+    }
+
     [Theory]
     [InlineData("trial", "FastRemote.exe")]
     [InlineData("release", "FastRemote.exe")]
