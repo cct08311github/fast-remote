@@ -762,6 +762,8 @@ internal static class SelfTest
                 await OwnWindow(window, tab, other, Require, Save, Settle);
 
                 await TerminalSelfTest.Run(window, tab, other, Require, Save, Settle);
+                await VncTab.CheckViewer(window, tab, Require, Save, Settle);
+                Console.WriteLine("ran: VNC viewer without a connection");
                 var files = await FilesSelfTest.Run(window, tab, folder, Require, Save, Settle);
                 await SplitSelfTest.Run(window, tab, other, folder, Require, Save, Settle);
 

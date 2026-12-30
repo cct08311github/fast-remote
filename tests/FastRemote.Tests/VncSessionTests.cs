@@ -29,8 +29,15 @@ public sealed class VncSessionTests
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken stop = default) =>
             WaitAtEnd && Position == Length ? Pending(stop) : base.ReadAsync(buffer[..Math.Min(3, buffer.Length)], stop);
 
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken stop = default) =>
-            _sent.WriteAsync(buffer, stop);
+        public Task? Hold { get; set; }
+        public readonly TaskCompletionSource Released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken stop = default)
+        {
+            if (Hold is { } delay) await delay.WaitAsync(stop);
+            await _sent.WriteAsync(buffer, stop);
+            if (buffer.Length == 8 && buffer.Span[0] == 4 && buffer.Span[1] == 0) Released.TrySetResult();
+        }
 
         protected override void Dispose(bool disposing)
         {
@@ -183,6 +190,127 @@ public sealed class VncSessionTests
         Assert.Equal<byte>([4, 1, 0, 0, .. Size(0xff0d)], wire.Sent[^8..]);
         stop.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reading.WaitAsync(TimeSpan.FromSeconds(2)));
+    }
+
+    [Fact]
+    public async Task Movement_is_coalesced_but_not_across_buttons_or_key_strokes()
+    {
+        using var wire = new Wire(Start(8, RandomNumberGenerator.GetBytes(16)));
+        using var session = await VncSession.Open(wire, Password(), None);
+        var had = wire.Sent.Length;
+        var input = new VncInput();
+        for (var i = 0; i < 4000; i++) Assert.True(input.Pointer(0, i % 100, 4, 300, 100));
+        Assert.True(input.Pointer(1, 7, 5, 300, 100));
+        Assert.True(input.Pointer(1, 8, 6, 300, 100));
+        Assert.True(input.Pointer(1, 9, 7, 300, 100));
+        Assert.True(input.Key(0xffe1, true));
+        Assert.True(input.Pointer(1, 10, 8, 300, 100));
+        Assert.True(input.Pointer(0, 10, 8, 300, 100));
+        Assert.True(input.Key(0xffe1, false));
+        Assert.True(input.Text("A"));
+        Assert.False(input.Text("B"));
+        using var stop = new CancellationTokenSource();
+        var writing = input.Send(session, () => true, stop.Token);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => writing.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal<byte>([
+            5, 0, 0, 99, 0, 4, 5, 1, 0, 7, 0, 5, 5, 1, 0, 9, 0, 7,
+            4, 1, 0, 0, .. Size(0xffe1), 5, 1, 0, 10, 0, 8, 5, 0, 0, 10, 0, 8,
+            4, 0, 0, 0, .. Size(0xffe1), 6, 0, 0, 0, .. Size(1), 65,
+        ], wire.Sent[had..]);
+    }
+
+    [Fact]
+    public async Task No_queued_click_after_resize_or_queued_text_after_sharing_stops()
+    {
+        using var wire = new Wire(Start(8, RandomNumberGenerator.GetBytes(16)));
+        using var session = await VncSession.Open(wire, Password(), None);
+        var had = wire.Sent.Length;
+        var input = new VncInput();
+        Assert.False(input.Pointer(1, -1, 0, 300, 100));
+        Assert.True(input.Pointer(1, 10, 10, 200, 200));
+        Assert.True(input.Pointer(0, 10, 10, 200, 200));
+        Assert.True(input.Text("a"));
+        using var stop = new CancellationTokenSource();
+        var writing = input.Send(session, () => false, stop.Token);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => writing.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(had, wire.Sent.Length);
+    }
+
+    [Fact]
+    public void The_input_queue_has_a_bound_and_never_silently_loses_a_key()
+    {
+        var input = new VncInput();
+        Assert.False(input.Key(0, true));
+        for (var i = 0; i < 256; i++) Assert.True(input.Key(0xff0d, i % 2 == 0));
+        Assert.False(input.Key(0xff0d, false));
+        Assert.False(input.Text("a"));
+        Assert.False(input.Pointer(1, 1, 1, 10, 10));
+    }
+
+    [Fact]
+    public async Task Revoking_sharing_while_text_waits_for_the_writer_prevents_the_write()
+    {
+        using var wire = new Wire(Start(8, RandomNumberGenerator.GetBytes(16)));
+        using var session = await VncSession.Open(wire, Password(), None);
+        var had = wire.Sent.Length;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.Hold = gate.Task;
+        var first = session.Key(0xff51, true, None);
+        var sharing = true;
+        var input = new VncInput();
+        Assert.True(input.Text("waiting"));
+        Assert.True(input.Key(0xff51, false));
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var writing = input.Send(session, () => Volatile.Read(ref sharing), stop.Token);
+        Volatile.Write(ref sharing, false);
+        gate.SetResult();
+        await first;
+        await wire.Released.Task.WaitAsync(stop.Token);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => writing);
+        Assert.Equal<byte>([4, 1, 0, 0, .. Size(0xff51), 4, 0, 0, 0, .. Size(0xff51)], wire.Sent[had..]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_resize_while_waiting_for_the_writer_only_releases_a_button_that_was_down(bool drag)
+    {
+        using var wire = new Wire([.. Start(8, RandomNumberGenerator.GetBytes(16)),
+            0, 0, 0, 1, .. Rectangle(0, 0, 1, 2, -223)]);
+        using var session = await VncSession.Open(wire, Password(), None);
+        var had = wire.Sent.Length;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.Hold = gate.Task;
+        var input = new VncInput();
+        var first = drag ? Task.CompletedTask : session.Key(0xff51, true, None);
+        if (drag)
+        {
+            Assert.True(input.Pointer(1, 8, 6, 300, 100));
+            Assert.True(input.Key(0xff51, true));
+        }
+        Assert.True(input.Pointer(1, 299, 99, 300, 100));
+        Assert.True(input.Pointer(0, 299, 99, 300, 100));
+        Assert.True(input.Key(0xff51, false));
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var writing = input.Send(session, () => false, stop.Token);
+        var resizing = session.Read(false, stop.Token);
+        Assert.Equal(1, session.Frame.Width);
+        gate.SetResult();
+        await first;
+        Assert.Equal(VncNotice.Size, (await resizing).Notice);
+        await wire.Released.Task.WaitAsync(stop.Token);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => writing);
+        var sent = wire.Sent[had..];
+        Assert.Equal(16 + 10 + (drag ? 12 : 0), sent.Length);
+        if (drag)
+        {
+            Assert.Equal<byte>([5, 1, 0, 8, 0, 6], sent[..6]);
+            Assert.True(sent.AsSpan().IndexOf(new byte[] { 5, 0, 0, 0, 0, 1 }) >= 0);
+        }
     }
 
     [Fact]

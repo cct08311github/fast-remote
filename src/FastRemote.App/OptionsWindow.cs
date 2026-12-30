@@ -36,8 +36,8 @@ internal sealed class OptionsWindow : SmallWindow
         static string OnOff(bool value) => value ? "開" : "關";
         bool[] both = [true, false];
 
-        // A group can hold both kinds of host. One of SSH has no use for what is about a remote desktop, and the other way round.
-        var forDesktop = host?.Protocol != Protocol.Ssh;
+        // A group can have hosts of all three kinds. VNC only shares plain text on an explicit request.
+        var forDesktop = isGroup || host?.Protocol == Protocol.Rdp;
         var forTerminal = isGroup || host?.Protocol == Protocol.Ssh;
         if (forDesktop)
         {
@@ -77,11 +77,17 @@ internal sealed class OptionsWindow : SmallWindow
                 "只在已用儲存的帳號登入後，遇上網路中斷或主機重開時等候。最多等十分鐘，登入被拒就停止。");
             Add(Option.AdminSession, "管理工作階段", s => s.AdminSession, (o, v) => o with { AdminSession = v }, both, OnOff, "用於伺服器維護；在遠端桌面工作階段主機上，時區與隨插即用裝置轉向等功能會停用。");
         }
+        if (host?.Protocol == Protocol.Vnc)
+        {
+            Section("分享文字", "關閉會立刻停止交換文字。重新開啟後，下次連線才可使用。");
+            Add(Option.Clipboard, "剪貼簿", s => s.Clipboard, (o, v) => o with { Clipboard = v }, both, OnOff,
+                "只在按下按鈕時收送純文字。標準 VNC 剪貼簿支援 Latin-1，不支援中文。");
+        }
         if (forTerminal) Terminal();
 
         var name = host?.Name ?? group?.Name ?? "";
         var top = Look.Column(4, new TextBlock { Text = $"{name} 的連線設定", FontSize = 16, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
-            Look.Paragraph(isGroup ? "群組裡沒有自己設定的主機與群組都沿用這裡。「終端機」用在 SSH，其他用在遠端桌面（RDP）。" : "「沿用」表示跟著群組或預設值。", Look.Quiet));
+            Look.Paragraph(isGroup ? "群組裡沒有自己設定的主機與群組都沿用這裡。「終端機」用在 SSH，「剪貼簿」適用於 RDP 和 VNC，其他用在 RDP。" : "「沿用」表示跟著群組或預設值。", Look.Quiet));
         var connected = main.Tabs.Any(t => t.State != TabState.Ended && t.Host.Protocol == Protocol.Rdp
             && (isGroup ? _now.GroupsOf(_now.Hosts.FirstOrDefault(h => h.Id == t.Host.Id) ?? t.Host).Any(g => g.Id == id) : t.Host.Id == id));
         if (connected) top.Children.Add(Look.Paragraph(isGroup ? "目前有遠端桌面正在連線。它的改動從下一次連線起生效。" : "目前正在連線。改動從下一次連線起生效。"));

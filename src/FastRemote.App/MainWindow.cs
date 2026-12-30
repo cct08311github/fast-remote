@@ -242,6 +242,7 @@ internal sealed partial class MainWindow : Window
     private Tab Make(Host host) => host.Protocol switch
     {
         Protocol.Ssh => new SshTab(this, host),
+        Protocol.Vnc => new VncTab(this, host),
         Protocol.Rdp when OperatingSystem.IsWindows() => new RdpTab(this, host),
         _ => new LaterTab(this, host),
     };

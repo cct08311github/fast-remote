@@ -83,7 +83,13 @@ internal abstract class Tab : ISigningIn
     {
         var now = Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) ?? Host;
         // A tab speaks one protocol, and so does an account.
-        if (now.Protocol != Host.Protocol) { Window.Close(this); if (!Another && !IsFiles) Window.Open(now, byPerson: false); return false; }
+        if (now.Protocol != Host.Protocol)
+        {
+            Window.Close(this);
+            // An old VNC transport choice never authorizes a saved sign-in using another protocol.
+            if (Host.Protocol != Protocol.Vnc && !Another && !IsFiles) Window.Open(now, byPerson: false);
+            return false;
+        }
         Host = now;
         NothingSent = true;
         (_sent, _proving, _attempt, _dontWait) = (null, false, null, false);
@@ -351,15 +357,15 @@ internal abstract class Tab : ISigningIn
     }
 }
 
-/// <summary>VNC comes in a later step.</summary>
+/// <summary>The desktop control is only available on Windows.</summary>
 internal sealed class LaterTab : Tab
 {
     public LaterTab(MainWindow window, Host host) : base(window, host) => Content.Children.Insert(0, Screen);
     protected override Control Screen { get; } = new Panel();
     protected override void ConnectNow()
     {
-        ShowCard("VNC 還沒有做好", "試用版先支援 RDP 與 SSH，VNC 會在第 3 步加入。這台主機的設定會保留。");
-        Set(TabState.Ended, "尚未支援");
+        ShowCard("需要 Windows", "請在 Windows 上使用遠端桌面。");
+        Set(TabState.Ended, "需要 Windows");
     }
     public override void TakeKeyboard() { }
     public override void Close() { }

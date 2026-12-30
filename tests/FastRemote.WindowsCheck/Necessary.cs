@@ -63,6 +63,7 @@ internal static class Necessary
     private static IEnumerable<string> Connections() => new[]
     {
         "the window without a connection",
+        "VNC viewer without a connection",
         "the standby RDP process",
         "the remote desktop signs in",
         "the size of the remote desktop",

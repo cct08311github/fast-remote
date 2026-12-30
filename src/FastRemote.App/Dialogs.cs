@@ -224,7 +224,7 @@ internal sealed class HostWindow : SmallWindow
         var port = new TextBox { Text = host is { Port: not 0 } ? $"{host.Port}" : "", MaxLength = 5 };
         var note = new TextBox { Text = host?.Note ?? "", MaxLength = 200 };
         var favorite = new CheckBox { Content = "放進常用", IsChecked = host?.Favorite == true };
-        (string Name, Protocol Value)[] protocols = [("RDP（Windows 遠端桌面）", Protocol.Rdp), ("SSH", Protocol.Ssh), ("VNC（之後支援）", Protocol.Vnc)];
+        (string Name, Protocol Value)[] protocols = [("RDP（Windows 遠端桌面）", Protocol.Rdp), ("SSH", Protocol.Ssh), ("VNC", Protocol.Vnc)];
         var protocol = Choice(protocols, host?.Protocol ?? Protocol.Rdp);
         (string Name, Guid? Value)[] groups = [("不分組", null), .. GroupList.Paths(book.Now).Select(g => (g.Path, (Guid?)g.Group.Id))];
         var group = Choice(groups, host is null ? inGroup : host.Group);
@@ -249,6 +249,9 @@ internal sealed class HostWindow : SmallWindow
         var saveFirst = new TextBlock { Text = "換了群組或連線方式，請先儲存，再開連線設定。", Foreground = Look.Quiet, FontSize = 12, TextWrapping = TextWrapping.Wrap };
 
         var account = new ComboBox();
+        var accountRow = new DockPanel();
+        var login = Field("登入帳號", accountRow);
+        var oneTime = Look.Paragraph("VNC 連線時才輸入密碼，建議透過同一台主機的 SSH 加密連線。", Look.Quiet);
         (string Name, Guid? Value)[] accounts = [];
         void FillAccounts(Guid? select)
         {
@@ -260,7 +263,9 @@ internal sealed class HostWindow : SmallWindow
             account.SelectedIndex = Math.Max(0, Array.FindIndex(accounts, a => a.Value == select));
             port.PlaceholderText = $"{trial.RealPort}";
             keyField.IsVisible = kind == Protocol.Ssh;
-            options.IsVisible = host is not null && kind != Protocol.Vnc;
+            login.IsVisible = kind != Protocol.Vnc;
+            oneTime.IsVisible = kind == Protocol.Vnc;
+            options.IsVisible = host is not null;
             options.IsEnabled = book.Now.Hosts.FirstOrDefault(h => h.Id == host?.Id) is not { } saved || saved.Group == groups[group.SelectedIndex].Value && saved.Protocol == kind;
             saveFirst.IsVisible = options.IsVisible && !options.IsEnabled;
             moved.IsVisible = saveFirst.IsVisible;
@@ -275,6 +280,8 @@ internal sealed class HostWindow : SmallWindow
             await window.ShowDialog(this);
             if (window.Saved is { } saved) FillAccounts(saved.Id);
         });
+        accountRow.Children.Add(add);
+        accountRow.Children.Add(account);
         DockPanel.SetDock(add, Dock.Right);
         add.Margin = new Thickness(6, 0, 0, 0);
 
@@ -300,7 +307,7 @@ internal sealed class HostWindow : SmallWindow
         Fill(host is null ? "新增主機" : "編輯主機", 500, Look.Column(12,
             Look.Text(host is null ? "新增主機" : host.Name, size: 16, weight: FontWeight.SemiBold),
             Field("名稱", name), Beside((Field("位址", address), 3), (Field("連接埠", port), 1)), Beside((Field("連線方式", protocol), 1), (Field("群組", group), 1)), moved,
-            Field("登入帳號", new DockPanel { Children = { add, account } }), keyField, Field("備註", note), favorite, Look.Column(4, options, saveFirst)),
+            login, oneTime, keyField, Field("備註", note), favorite, Look.Column(4, options, saveFirst)),
             Look.Button("取消", Close), good);
         account.HorizontalAlignment = HorizontalAlignment.Stretch;
         Opened += (_, _) => name.Focus();

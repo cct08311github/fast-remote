@@ -163,10 +163,13 @@ public sealed class VncSession : IDisposable
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
-    private async Task Send(byte[] message, CancellationToken stop)
+    private async Task Send(byte[] message, CancellationToken stop, Func<bool>? allowed = null)
     {
         await _writing.WaitAsync(stop).ConfigureAwait(false);
-        try { await _wire.WriteAsync(message, stop).ConfigureAwait(false); }
+        try
+        {
+            if (allowed is null || allowed()) await _wire.WriteAsync(message, stop).ConfigureAwait(false);
+        }
         finally { _writing.Release(); }
     }
 
@@ -188,11 +191,32 @@ public sealed class VncSession : IDisposable
 
     public Task Pointer(byte buttons, int x, int y, CancellationToken stop)
     {
-        if (x < 0 || x >= Frame.Width || y < 0 || y >= Frame.Height) throw new ArgumentOutOfRangeException(nameof(x));
-        byte[] message = [5, buttons, 0, 0, 0, 0];
-        BinaryPrimitives.WriteUInt16BigEndian(message.AsSpan(2), (ushort)x);
-        BinaryPrimitives.WriteUInt16BigEndian(message.AsSpan(4), (ushort)y);
-        return Send(message, stop);
+        var size = Frame.Size;
+        if (x < 0 || x >= size.Width || y < 0 || y >= size.Height) throw new ArgumentOutOfRangeException(nameof(x));
+        return SendPointer(buttons, x, y, size.Width, size.Height, 0, stop);
+    }
+
+    // The reader may have resized the desktop while an input event waited for another write.
+    internal async Task<byte> SendPointer(byte buttons, int x, int y, int width, int height, byte held, CancellationToken stop)
+    {
+        await _writing.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            var size = Frame.Size;
+            if (width != size.Width || height != size.Height)
+            {
+                if (held == 0) return 0;
+                buttons = 0;
+                x = Math.Min(x, size.Width - 1);
+                y = Math.Min(y, size.Height - 1);
+            }
+            byte[] message = [5, buttons, 0, 0, 0, 0];
+            BinaryPrimitives.WriteUInt16BigEndian(message.AsSpan(2), (ushort)x);
+            BinaryPrimitives.WriteUInt16BigEndian(message.AsSpan(4), (ushort)y);
+            await _wire.WriteAsync(message, stop).ConfigureAwait(false);
+            return buttons;
+        }
+        finally { _writing.Release(); }
     }
 
     // ReplaceLineEndings would also convert form feeds and NEL in otherwise valid Latin-1.
@@ -201,7 +225,7 @@ public sealed class VncSession : IDisposable
     // Standard CutText is Latin-1. Do not replace unsupported characters with question marks.
     public static bool CanShare(string text) => text.Length is > 0 and <= MostText && text.All(c => c is > '\0' and <= '\xff');
 
-    public async Task SendText(string text, CancellationToken stop)
+    public async Task SendText(string text, CancellationToken stop, Func<bool>? sharing = null)
     {
         if (!CanShare(text)) throw new ArgumentException("Not standard VNC text.", nameof(text));
         var normalized = LineFeeds(text);
@@ -209,7 +233,7 @@ public sealed class VncSession : IDisposable
         message[0] = 6;
         BinaryPrimitives.WriteUInt32BigEndian(message.AsSpan(4), (uint)normalized.Length);
         Encoding.Latin1.GetBytes(normalized, message.AsSpan(8));
-        try { await Send(message, stop).ConfigureAwait(false); }
+        try { await Send(message, stop, sharing).ConfigureAwait(false); }
         finally { CryptographicOperations.ZeroMemory(message); }
     }
 }

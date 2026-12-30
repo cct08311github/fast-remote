@@ -14,8 +14,12 @@ public sealed class VncFrame
 
     private byte[] _pixels = [];
     private readonly byte[] _header = new byte[12];
-    public int Width { get; private set; }
-    public int Height { get; private set; }
+    // The input writer needs one consistent pair even while the reader is resizing the frame.
+    internal sealed record Dimensions(int Width, int Height);
+    private volatile Dimensions _size = new(0, 0);
+    internal Dimensions Size => _size;
+    public int Width => _size.Width;
+    public int Height => _size.Height;
     public ReadOnlyMemory<byte> Pixels => _pixels.AsMemory(0, Width * Height * 4);
 
     internal VncFrame(int width, int height) => Resize(width, height);
@@ -27,7 +31,7 @@ public sealed class VncFrame
         var length = width * height * 4;
         if (_pixels.Length < length) _pixels = new byte[length];
         else Array.Clear(_pixels);
-        (Width, Height) = (width, height);
+        _size = new(width, height);
     }
 
     private void RequireArea(int x, int y, int width, int height)

@@ -13,7 +13,7 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup Condition="'$(FastRemoteChecks)' != 'true'">
-    <Compile Remove="SelfTest.cs;CertificateLiveTest.cs;CommandSelfTest.cs;FilesSelfTest.cs;FrameLiveTest.cs;ImeTest.cs;LiveTest.cs;LowSignInTest.cs;SilentHostTest.cs;SplitSelfTest.cs;TerminalSelfTest.cs" />
+    <Compile Remove="SelfTest.cs;CertificateLiveTest.cs;CommandSelfTest.cs;FilesSelfTest.cs;FrameLiveTest.cs;ImeTest.cs;LiveTest.cs;LowSignInTest.cs;SilentHostTest.cs;SplitSelfTest.cs;TerminalSelfTest.cs;VncSelfTest.cs" />
     <Compile Remove="CheckPlaces.cs;LiveSteps.cs;RecycleProbe.cs;RdpStartSelfTest.cs" />
   </ItemGroup>
   <ItemGroup>
