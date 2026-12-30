@@ -10,7 +10,14 @@ name: low-sign-in
 # tests/FastRemote.WindowsCheck/LowSignIn.cs. It can be started by hand on a branch (workflow_dispatch with a ref), or
 # with the label on a pull request. Take the label off and put it on again for another run. GitHub starts nothing while
 # the head commit's message has [skip ci].
+# It also runs after every Windows build of main, and releases the version that tools/release-notes.md names, if that
+# version is not released yet.
 on:
+  # After the Windows build of main. The job gate decides whether a release is due; nothing else runs without it.
+  workflow_run:
+    workflows: ["Windows build"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
   pull_request:
     types: [labeled]
@@ -21,9 +28,11 @@ permissions:
   actions: read
 
 concurrency:
-  # With the label in it, so that putting another label on does not cancel a run that is going.
-  group: low-sign-in-${{ github.ref }}-${{ github.event.label.name }}
-  cancel-in-progress: true
+  # With the label in it, so that putting another label on does not cancel a run that is going. A run after a Windows
+  # build has a group of its own, so that no later run replaces it while it waits.
+  group: low-sign-in-${{ github.ref }}-${{ github.event.label.name }}-${{ github.event.workflow_run.id }}
+  # A release that is going is not cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: 1
@@ -31,23 +40,82 @@ env:
   DOTNET_NOLOGO: 1
 
 jobs:
+  # Whether the Windows build of main that just passed has a version to release.
+  gate:
+    if: >-
+      github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.due.outputs.version }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: See whether this version is due
+        id: due
+        shell: bash
+        run: |
+          version=$(sed -n 's:^ *<Version>\(.*\)</Version>\r*$:\1:p' Directory.Build.props)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          title=$(head -n 1 tools/release-notes.md | tr -d '\r')
+          if [ "$title" = '## 尚未發佈' ]; then
+            echo "Version $version is not to be released yet."
+            exit 0
+          fi
+          if [[ "$title" != "## $version" && "$title" != "## $version　"* ]]; then
+            echo "::error::The release notes are headed '$title', not version $version."
+            exit 1
+          fi
+          releases=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | "\(.tag_name) \(.draft)"')
+          if grep -Fxq "v$version false" <<< "$releases"; then
+            echo "Version $version is already released."
+            exit 0
+          fi
+          if grep -Fxq "v$version true" <<< "$releases"; then
+            echo "::error::There is a draft of v$version. Look at it and remove it first."
+            exit 1
+          fi
+          tags=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/v$version" --jq '.[].ref')
+          if grep -Fxq "refs/tags/v$version" <<< "$tags"; then
+            echo "::error::The tag v$version exists without a release."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   check:
-    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'run-low-sign-in'
+    needs: gate
+    # By hand and by label the job gate is skipped, which must not skip this one. After a Windows build it runs only
+    # when gate passed and found a version.
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' || github.event.label.name == 'run-low-sign-in' ||
+      (github.event_name == 'workflow_run' && needs.gate.result == 'success' && needs.gate.outputs.version != ''))
     runs-on: windows-latest
     timeout-minutes: 40
+    outputs:
+      windows_build: ${{ steps.program.outputs.windows_build }}
     steps:
       # The head commit itself, not its merge with main, which can differ from one run to the next.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           submodules: true
       - name: Take the program that the Windows build uploaded
+        id: program
         shell: pwsh
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
         run: |
           function Stop-Here($sentence) {
             "LOW_SIGN_IN_RESULT=NOT PASSED: $sentence" >> $env:GITHUB_ENV
@@ -72,6 +140,7 @@ jobs:
           gh run download $run -R $env:GITHUB_REPOSITORY -n FastRemote-release -D artifacts/release
           if ($LASTEXITCODE) { Stop-Here "the release of run $run could not be downloaded." }
           "WINDOWS_BUILD=$run" >> $env:GITHUB_ENV
+          "windows_build=$run" >> $env:GITHUB_OUTPUT
           "WINDOWS_COMMIT=$env:HEAD_SHA" >> $env:GITHUB_ENV
           "from run $run of the Windows build for commit $env:HEAD_SHA"
           "FastRemote.exe sha256 $((Get-FileHash artifacts/trial/FastRemote/FastRemote.exe -Algorithm SHA256).Hash)"
@@ -194,3 +263,66 @@ jobs:
           $sentence, $user >> $env:GITHUB_STEP_SUMMARY
           $sentence
           $user
+
+  # Merging to main releases a version whose notes name it: see docs/release.md. The files are the ones checked above.
+  release:
+    needs: [gate, check]
+    if: github.event_name == 'workflow_run' && needs.gate.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+      # To sign a statement that this workflow made the download.
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      COMMIT: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
+      VERSION: ${{ needs.gate.outputs.version }}
+      WINDOWS_BUILD: ${{ needs.check.outputs.windows_build }}
+    steps:
+      # For the release notes.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Take the release that was checked and pack it
+        shell: bash
+        run: |
+          gh run download "$WINDOWS_BUILD" --name FastRemote-release --dir artifacts/release
+          cd artifacts
+          # The record of the Windows build: see tests/FastRemote.WindowsCheck/ReleasePair.cs.
+          tr -d '\r' < release/pair.sha256 > pair.txt
+          [ "$(sed -n 1p pair.txt)" = "commit $COMMIT" ]
+          [ "$(sed -n 2p pair.txt)" = "Windows build $WINDOWS_BUILD" ]
+          grep -F '  release/' pair.txt > release.sha256
+          sha256sum --check --strict release.sha256
+          # Nothing that the record does not list.
+          files=$(find release/FastRemote -type f | wc -l)
+          [ "$files" -eq "$(wc -l < release.sha256)" ]
+          cd ..
+          # The token of the job gate could not see drafts.
+          releases=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | "\(.tag_name) \(.draft)"')
+          if grep -Fxq "v$VERSION true" <<< "$releases"; then
+            echo "::error::There is a draft of v$VERSION. Look at it and remove it first."
+            exit 1
+          fi
+          zip="FastRemote-$VERSION-win-x64.zip"
+          python3 -m zipfile -c "artifacts/$zip" artifacts/release/FastRemote
+          # As many files in the archive as the record lists, so that a fault in packing is seen.
+          packed=$(python3 -c 'import sys, zipfile; print(sum(not i.is_dir() for i in zipfile.ZipFile(sys.argv[1]).infolist()))' "artifacts/$zip")
+          [ "$packed" -eq "$(wc -l < artifacts/release.sha256)" ]
+          cd artifacts
+          sha256sum "$zip" > "$zip.sha256"
+      - name: Certify where the download comes from
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: artifacts/FastRemote-${{ needs.gate.outputs.version }}-win-x64.zip
+      - name: Publish the release
+        shell: bash
+        run: |
+          zip="artifacts/FastRemote-$VERSION-win-x64.zip"
+          gh release create "v$VERSION" "$zip" "$zip.sha256" \
+            --target "$COMMIT" --title "FastRemote $VERSION" --notes-file tools/release-notes.md
