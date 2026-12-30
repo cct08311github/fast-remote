@@ -302,7 +302,7 @@ internal abstract class Tab : ISigningIn
     /// Waits while another tab finds out whether the saved password is right. False when this tab should not go on; then
     /// there is a card that says why, or the tab has something newer to do.
     /// </summary>
-    protected async Task<bool> MayTry(Account account, Func<bool> isWanted)
+    protected async Task<bool> MayTry(Account account, Func<bool> isWanted, bool waitingForProcess = false)
     {
         var skip = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         while (!_dontWait && Window.SignIns.Before(account.Id, this) is { } other)
@@ -338,7 +338,8 @@ internal abstract class Tab : ISigningIn
         if (!MayStillSendHere(account)) return false;
         // A sign-in with a key file says nothing about the password.
         (_sent, _proving) = ((account.Id, account.Secret!), Host.KeyFile is null);
-        NothingSent = false;
+        // RDP still has to acquire a process. Until the connect command is queued, cancelling releases the turn.
+        NothingSent = waitingForProcess;
         _attempt = (Host, account);
         return true;
     }

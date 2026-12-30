@@ -41,7 +41,7 @@ internal static class SelfTest
         protected override void ConnectNow() => Connects++;
         public override void TakeKeyboard() { }
         public override void Close() { }
-        public Task<bool> Try(Account account) => MayTry(account, () => true);
+        public Task<bool> Try(Account account, bool waitingForProcess = false) => MayTry(account, () => true, waitingForProcess);
         public void Is(TabState state) => Set(state);
         public void IsRefusedWith(Account tried) => Refuse(tried);
         public bool May(Account account) => MayStillSend(account);
@@ -301,6 +301,18 @@ internal static class SelfTest
         require(await Waits(second) && await Waits(third), "The other tabs do not wait for the first.");
         tabs[0].Is(TabState.Connected);
         require(await GoesOn(second) && await GoesOn(third), "After the password has worked the others do not go on.");
+
+        // Closing while the process is being prepared releases the turn. The next tab still has to prove the password.
+        (account, tabs) = Make();
+        window.Add(tabs[0]);
+        require(await GoesOn(tabs[0].Try(account, waitingForProcess: true)) && tabs[0].NothingSent,
+            "An attempt waiting for its process is counted as sent.");
+        second = tabs[1].Try(account);
+        require(await Waits(second), "The second tab did not wait for the one preparing a process.");
+        window.Close(tabs[0]);
+        require(await GoesOn(second) && window.SignIns.IsFirst(account.Id, tabs[1]) && !tabs[1].NothingSent,
+            "The next tab did not get the first turn after the close.");
+        tabs[1].Is(TabState.Ended);
 
         // The person types a new password while a sign-in with the old one is under way.
         (account, tabs) = Make();

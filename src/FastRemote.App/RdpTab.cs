@@ -104,14 +104,13 @@ internal sealed partial class RdpTab : Tab
                 if (listed.Protocol != Host.Protocol || listed.Address != Host.Address || listed.RealPort != Host.RealPort) { Connect(); return; }
                 if (typed.Keep && Keep(typed) is { } kept) (account, saved, typed) = (kept, true, null);
             }
-            if (saved && !await MayTry(account!, () => turn == _turn)) return;
+            if (saved && !await MayTry(account!, () => turn == _turn, waitingForProcess: true)) return;
             (_account, _savedPassword, _wasIn) = (account, saved, false);
             _next = new ConnectionSettings
             {
                 Host = Host.Address, Port = Host.RealPort, User = typed?.User ?? account!.User, Domain = typed?.Domain ?? account!.Domain,
                 AccountId = (typed?.Id ?? account!.Id).ToString(), ProtectedPassword = typed?.Secret ?? account!.Secret,
             };
-            if (typed is not null) NothingSent = false;
             _trial = Trial.Begin("RDP");
             _trial.Attempt = began;
             _wanted = true;
@@ -244,6 +243,7 @@ internal sealed partial class RdpTab : Tab
 #if FASTREMOTE_CHECKS
             if (_windowOnly) return;
 #endif
+            NothingSent = false;
             mine.Send(new SessionCommand("connect") { Settings = settings });
         }
         catch (Exception problem) when (problem is not OutOfMemoryException && (turn != _turn || starting.IsCancellationRequested))
