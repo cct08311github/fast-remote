@@ -6,9 +6,8 @@
 
 ## 現況
 
-- #22 [鍵盤焦點](design/input-and-builds.md) 已整合。SDK 10.0.116，接棒時 1,584 項通過，調整後 1,598 項通過。
-- #38 檢查版與正式版分開編譯。本機 Release 1,609 項通過。Windows x64 受控組件建置成功，原生程式驗收與正式審查待做。
-- #35 錯誤日誌已整合。fast-common 固定 `f60e38acaaefc259b5db16d2c0125065ba5cc706`，複製後執行 `git submodule update --init`。
+- #22、#38 [鍵盤焦點與分開建置](design/input-and-builds.md) 已在 `81d7b65` 驗收。SDK 10.0.116，本機 1,609 項通過，Windows 與低權限流程完成，30 個檔案雜湊相符。IME 無法判定。低權限登入只在調整協商的檢查版成功，正式版跨機登入未驗證。
+- #35 錯誤日誌已整合到 `a063396`。後續分類修正 `39fbae0` 僅在 #35，1,584 項通過，未包含在上述驗收。fast-common 固定 `f60e38acaaefc259b5db16d2c0125065ba5cc706`，複製後執行 `git submodule update --init`。
 - 舊版 `fc6418b` 的 [Windows](https://github.com/cct08311github/fast-remote/actions/runs/52567543023) 和[低權限登入](https://github.com/cct08311github/fast-remote/actions/runs/52571751104)工作成功，但 IME 無法判定。另一版 `04f2c74` 的 [IME](https://github.com/cct08311github/fast-remote/actions/runs/52575927000) 才有主程式欄位輸入成功的證據。
 - 0.1.2 已交付（`5b354be`）。[連線隔離](handover/isolation.md)、[SSH](handover/ssh.md)、[分割畫面](handover/split-view.md) 的歷史證據不能代替新版驗收。
 
@@ -22,7 +21,7 @@
 
 ## 下一步
 
-接續 [release-1.0.md](release-1.0.md) 第 2 項。先跑同一提交的 Windows 與低權限檢查，核對兩份成品後才更新雜湊規則。第三輪送審前核對非公開清單。
+接續 [release-1.0.md](release-1.0.md) 第 2 項，待確認交付雜湊規則。第 4 項非公開清單須先向使用者確認並完成，才能送第 5 項第三輪審查。#22、#38 尚未正式送審。
 
 ## 不可以做
 
@@ -36,7 +35,7 @@
 ## 未解決與待確認
 
 - 待使用者回答：最舊的 Windows Server 版本、VNC 廠牌。答案不可放進儲存庫。
-- 中文輸入：在 GitHub 的 windows-2025 上，微軟注音打進主程式四個欄位都成功（2026-12-30）。使用者的電腦上是否修好，還沒證實。連線中用本機注音打字時，沒有出現本機的候選字視窗；倉頡、速成與真機沒有量。
+- 中文輸入的舊版證據只涵蓋 windows-2025 的主程式四個欄位。遠端候選字、倉頡、速成與真機仍待驗證。
 - 寫進 1.0 說明：程式關閉時容器可能留到下次啟動才清；從 0.1.2 升級後的預設值。
 - SSH 與終端解析仍在主程式內，還沒隔離。
 - 未驗證：兩個以上螢幕、負座標、混合縮放、實體鍵盤的 Ctrl+Alt+Break、連到這台電腦的區域網路位址時的說明。

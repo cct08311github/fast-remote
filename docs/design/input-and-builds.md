@@ -32,3 +32,16 @@
 [配對紀錄](../../tests/FastRemote.WindowsCheck/ReleasePair.cs)包含提交、Windows 執行編號及兩份套件中每個檔案的 SHA-256。測試前記錄、上傳前重算，[低權限檢查](../../.github/workflows/low-sign-in.yml)下載後再核對。核對失敗就停止。發佈前仍須依 [AGENTS.md](../../AGENTS.md) 完成驗收與審查。
 
 **限制**　Windows 不接受低完整性程序登入同一台電腦，故正式版的本機登入以一般完整性測試。這項結果和容器啟動的結果分開記錄。檢查版如須改動協商設定才登入，也不能代替原設定下由正式版低完整性容器登入另一台 Windows 的驗證。
+
+## 2026-12-30 驗收紀錄
+
+提交 [`81d7b65`](https://github.com/cct08311github/fast-remote/commit/81d7b65694ced49b0b7147b91c9c684cdc1e00f8) 先跑 [Windows 與 SSH](https://github.com/cct08311github/fast-remote/actions/runs/52678304461)，再跑[低權限登入](https://github.com/cct08311github/fast-remote/actions/runs/52681600381)。兩個工作流程都成功。下載後核對兩個 ZIP 的 SHA-256 與 GitHub 紀錄相符，套件內 30 個檔案也都符合 `pair.sha256`。下表是各自的執行檔雜湊，僅供核對這次建置。
+
+| 套件 | `FastRemote.exe` SHA-256 |
+|---|---|
+| 正式版候選 | `99A9D4C84D7C33C492DC1E560F0BD9A3552C4DA94984EF8FAF1952C88470CA7A` |
+| 檢查版 | `6739477B994CA0294AA0856EB41198A9012F6A233D543BD41264CBF98052B109` |
+
+- 正式版候選通過主視窗開關、拒絕 8 組測試參數、執行檔旗標檢查及獨立容器內低完整性回應。另在一般完整性下驗證本機登入和斷線，密碼錯誤時只嘗試一次。
+- 檢查版通過切換頁籤後返回、搜尋時的焦點與提示操作。IME 對照組未能組字，中文輸入無法判定。多螢幕、負座標與混合縮放未驗證。
+- 低權限流程核對了同一次建置的兩份套件。測試伺服器無法用原設定建立工作階段，登入成功的是另外建置、調整協商設定的檢查版。正式版用原設定從低完整性容器登入另一台 Windows 仍未驗證。
