@@ -31,8 +31,8 @@ concurrency:
   # With the label in it, so that putting another label on does not cancel a run that is going. A run after a Windows
   # build has a group of its own, so that no later run replaces it while it waits.
   group: low-sign-in-${{ github.ref }}-${{ github.event.label.name }}-${{ github.event.workflow_run.id }}
-  # A release that is going is not cancelled.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Nothing on main is cancelled, so that a release that is going is not cut off.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: 1
@@ -102,6 +102,7 @@ jobs:
     timeout-minutes: 40
     outputs:
       windows_build: ${{ steps.program.outputs.windows_build }}
+      release_artifact: ${{ steps.program.outputs.release_artifact }}
     steps:
       # The head commit itself, not its merge with main, which can differ from one run to the next.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -116,6 +117,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
+          TRIGGER_RUN: ${{ github.event.workflow_run.id }}
         run: |
           function Stop-Here($sentence) {
             "LOW_SIGN_IN_RESULT=NOT PASSED: $sentence" >> $env:GITHUB_ENV
@@ -123,22 +125,46 @@ jobs:
             exit 1
           }
           $repository = "repos/$env:GITHUB_REPOSITORY/actions"
-          $runs = @(gh api "$repository/workflows/windows.yml/runs?head_sha=$env:HEAD_SHA&status=success&per_page=100" --jq '.workflow_runs[].id')
-          if ($LASTEXITCODE) { Stop-Here 'the runs of the Windows build could not be read.' }
-          # A run with the label check is green too, but it has only the job build. The newest run with all three counts.
-          $run = $null
-          foreach ($id in $runs) {
-            $passed = @(gh api "$repository/runs/$id/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success") | .name')
-            if ($LASTEXITCODE) { Stop-Here "the jobs of run $id could not be read." }
-            if (-not ('build', 'ime', 'ssh' | Where-Object { $passed -notcontains $_ })) { $run = $id; break }
+          # After a Windows build it is the run that just ended. By label or by hand it is searched for.
+          $run = $env:TRIGGER_RUN
+          if (-not $run) {
+            $runs = @(gh api "$repository/workflows/windows.yml/runs?head_sha=$env:HEAD_SHA&status=success&per_page=100" --jq '.workflow_runs[].id')
+            if ($LASTEXITCODE) { Stop-Here 'the runs of the Windows build could not be read.' }
+            # A run with the label check is green too, but it has only the job build. The newest run with all three counts.
+            $run = $null
+            foreach ($id in $runs) {
+              $passed = @(gh api "$repository/runs/$id/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success") | .name')
+              if ($LASTEXITCODE) { Stop-Here "the jobs of run $id could not be read." }
+              if (-not ('build', 'ime', 'ssh' | Where-Object { $passed -notcontains $_ })) { $run = $id; break }
+            }
+            if (-not $run) { Stop-Here "check-release has to be green first: there is no successful Windows build with build, ime and ssh for commit $env:HEAD_SHA." }
           }
-          if (-not $run) { Stop-Here "check-release has to be green first: there is no successful Windows build with build, ime and ssh for commit $env:HEAD_SHA." }
-          gh run download $run -R $env:GITHUB_REPOSITORY -n FastRemote-trial -D artifacts/trial
-          if ($LASTEXITCODE) { Stop-Here "the program of run $run could not be downloaded." }
+          # Not by name alone: a run that was repeated has artifacts of the same name from each attempt. The newest counts.
+          $listed = @(gh api --paginate "$repository/runs/$run/artifacts?per_page=100" --jq '.artifacts[] | [.name, .expired, .created_at, .id] | @tsv')
+          if ($LASTEXITCODE) { Stop-Here "the artifacts of run $run could not be read." }
+          function Get-Newest($name, $folder) {
+            $found = @($listed | ForEach-Object { , ($_ -split "`t") } | Where-Object { $_[0] -ceq $name -and $_[1] -eq 'false' } |
+              ForEach-Object { "$($_[2]) $($_[3])" } | Sort-Object)
+            if (-not $found) { Stop-Here "run $run has no artifact $name." }
+            $id = ($found[-1] -split ' ')[1]
+            New-Item -ItemType Directory -Force artifacts | Out-Null
+            # Copied as bytes: a redirection of PowerShell may take what a program writes for text.
+            $start = [Diagnostics.ProcessStartInfo]::new('gh')
+            'api', "$repository/artifacts/$id/zip" | ForEach-Object { $start.ArgumentList.Add($_) }
+            $start.RedirectStandardOutput = $true
+            $got = [Diagnostics.Process]::Start($start)
+            $file = [IO.File]::Create("$PWD/artifacts/$name.zip")
+            try { $got.StandardOutput.BaseStream.CopyTo($file) } finally { $file.Dispose() }
+            $got.WaitForExit()
+            if ($got.ExitCode) { Stop-Here "$name of run $run could not be downloaded." }
+            Expand-Archive "artifacts/$name.zip" $folder
+            $script:picked = $id
+          }
+          Get-Newest FastRemote-trial artifacts/trial
           $found = @(Get-ChildItem artifacts/trial -Recurse -File -Filter FastRemote.exe)
           if ($found.Count -ne 1) { Stop-Here "run $run uploaded $($found.Count) files FastRemote.exe instead of one." }
-          gh run download $run -R $env:GITHUB_REPOSITORY -n FastRemote-release -D artifacts/release
-          if ($LASTEXITCODE) { Stop-Here "the release of run $run could not be downloaded." }
+          Get-Newest FastRemote-release artifacts/release
+          "release_artifact=$picked" >> $env:GITHUB_OUTPUT
           "WINDOWS_BUILD=$run" >> $env:GITHUB_ENV
           "windows_build=$run" >> $env:GITHUB_OUTPUT
           "WINDOWS_COMMIT=$env:HEAD_SHA" >> $env:GITHUB_ENV
@@ -282,6 +308,7 @@ jobs:
       COMMIT: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
       VERSION: ${{ needs.gate.outputs.version }}
       WINDOWS_BUILD: ${{ needs.check.outputs.windows_build }}
+      RELEASE_ARTIFACT: ${{ needs.check.outputs.release_artifact }}
     steps:
       # For the release notes.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -289,9 +316,14 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Take the release that was checked and pack it
+        id: files
         shell: bash
         run: |
-          gh run download "$WINDOWS_BUILD" --name FastRemote-release --dir artifacts/release
+          # By its number, so that it is the very artifact that the job check took.
+          [[ "$RELEASE_ARTIFACT" =~ ^[0-9]+$ ]]
+          mkdir -p artifacts/release
+          gh api "repos/$GH_REPO/actions/artifacts/$RELEASE_ARTIFACT/zip" > artifacts/release.zip
+          unzip -q artifacts/release.zip -d artifacts/release
           cd artifacts
           # The record of the Windows build: see tests/FastRemote.WindowsCheck/ReleasePair.cs.
           tr -d '\r' < release/pair.sha256 > pair.txt
@@ -303,10 +335,19 @@ jobs:
           files=$(find release/FastRemote -type f | wc -l)
           [ "$files" -eq "$(wc -l < release.sha256)" ]
           cd ..
-          # The token of the job gate could not see drafts.
+          # Again, because the job check took long, and because the token of the job gate could not see drafts.
           releases=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | "\(.tag_name) \(.draft)"')
+          if grep -Fxq "v$VERSION false" <<< "$releases"; then
+            echo "Version $VERSION is already released."
+            exit 0
+          fi
           if grep -Fxq "v$VERSION true" <<< "$releases"; then
             echo "::error::There is a draft of v$VERSION. Look at it and remove it first."
+            exit 1
+          fi
+          tags=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/v$VERSION" --jq '.[].ref')
+          if grep -Fxq "refs/tags/v$VERSION" <<< "$tags"; then
+            echo "::error::The tag v$VERSION exists without a release."
             exit 1
           fi
           zip="FastRemote-$VERSION-win-x64.zip"
@@ -316,11 +357,14 @@ jobs:
           [ "$packed" -eq "$(wc -l < artifacts/release.sha256)" ]
           cd artifacts
           sha256sum "$zip" > "$zip.sha256"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - name: Certify where the download comes from
+        if: steps.files.outputs.version
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: artifacts/FastRemote-${{ needs.gate.outputs.version }}-win-x64.zip
       - name: Publish the release
+        if: steps.files.outputs.version
         shell: bash
         run: |
           zip="artifacts/FastRemote-$VERSION-win-x64.zip"
