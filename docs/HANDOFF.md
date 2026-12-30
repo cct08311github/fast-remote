@@ -1,10 +1,12 @@
 # FastRemote 交接
 
-**接力棒：** 進行中，Codex，2026-12-30 11:28（UTC+8）接手 #35。目前在 `codex/26-rdp-options`，接續 #19 的 `be3d481`。#37 已併入 #35，#31 仍是草稿，內容已包含在 #35。
+**接力棒：** 進行中，Codex，2026-12-30 11:28（UTC+8）接手 #35。目前在 `codex/40-vnc`，接續 #26 的 `35d181a`。#37 已併入 #35，#31 仍是草稿，內容已包含在 #35。
 
 **1.0 待審，不可發佈。** 全版審查通過前不合併到 `main`。合併與發佈各自先問。見 [AGENTS.md](../AGENTS.md)、[接力規則](relay.md)、[工作順序](release-1.0.md)與[歷程](handover/README.md)。
 
 ## 現況
+
+- #40 VNC 標準密碼、畫面與輸入訊息已可用合成資料測試。介面、SSH 連線與 Windows 驗收待做。
 
 - #19 `858ae84` 整合 #4 [RDP 備用程序](design/rdp-standby.md)與 #35。本機及 Windows 各 1,629 項通過，[雙版建置、注音](design/input-and-builds.md)與 SSH 通過。[低權限登入](https://github.com/cct08311github/fast-remote/actions/runs/52698252798)只在調整協商的檢查版成功，用備用程序時開分頁至開始連線 156 毫秒。正式版原設定跨機未驗證。
 - #39 [SSH 操作確認與回歸檢查](handover/ssh.md) `e257f27` [Windows](https://github.com/cct08311github/fast-remote/actions/runs/52686790978) 1,619 項通過，SSH 檢查通過，30 個檔案雜湊相符。IME 無法判定。
