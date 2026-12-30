@@ -9,13 +9,16 @@ internal static class Trial
     {
         public string Kind => kind;
         public Stopwatch Clock { get; } = Stopwatch.StartNew();
+        public long Attempt { get; set; }
+        public long? FromAttempt { get; set; }
+        public long? PreparedAfter { get; set; }
         public long? Asked { get; set; }
         public long? SignedIn { get; set; }
         public int? ProcessId { get; set; }
         public string End { get; set; } = "";
     }
 
-    private static double _beforeMain;
+    public static double? BeforeMain { get; private set; }
     private static long _mainAt;
     public static IReadOnlyList<string> RefusedProtections { get; set; } = [];
     public static double? SearchableAfter { get; set; }
@@ -33,12 +36,12 @@ internal static class Trial
         try
         {
             using var process = Process.GetCurrentProcess();
-            _beforeMain = Math.Max(0, (DateTime.Now - process.StartTime).TotalMilliseconds);
+            BeforeMain = Math.Max(0, (DateTime.Now - process.StartTime).TotalMilliseconds);
         }
-        catch (Exception problem) when (problem is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { _beforeMain = 0; }
+        catch (Exception problem) when (problem is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { BeforeMain = null; }
     }
 
-    public static double SinceStart => _beforeMain + Stopwatch.GetElapsedTime(_mainAt).TotalMilliseconds;
+    public static double SinceStart => (BeforeMain ?? 0) + Stopwatch.GetElapsedTime(_mainAt).TotalMilliseconds;
 
     public static Connection Begin(string kind)
     {

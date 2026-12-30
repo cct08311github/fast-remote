@@ -59,62 +59,31 @@ internal sealed partial class RdpProcess : IDisposable
 
     public int Id { get; }
 
-    /// <param name="open">Where the window goes.</param>
-    /// <param name="recordedHost">The host whose certificate was written for this start, or null when none was.</param>
-    /// <param name="happened">Called on the thread of the main window. The last report is always "ended" or "misbehaved".</param>
-    /// <exception cref="ContainerException">No container for it. Nothing is started with less.</exception>
-    public RdpProcess(SessionCommand open, string? recordedHost, Action<SessionEvent> happened)
+    // A process belongs to exactly one connection from here on. Queue "open" before the watchdog can ask anything.
+    private RdpProcess(Start start, ConnectionProcess process, SessionCommand open, Action<SessionEvent> happened)
     {
-        (_happened, _open) = (happened, open);
-        // A process of low integrity runs in a container of its own, always. Start takes the container over.
-#if FASTREMOTE_CHECKS
-        var container = SignsInHere ? null : Contain(recordedHost);
-        var name = container?.Name;
-        _process = ConnectionProcess.Start(Environment.ProcessPath!, ForTests ? ["--rdp-session", "--for-tests"] : ["--rdp-session"],
-            errors: ForTests || ShowsErrors, level: container is null ? ConnectionLevel.Medium : ConnectionLevel.Low, container: container);
-        Id = _process.Id;
-        if (name is not null && (ForTests || ShowsErrors)) Console.WriteLine($"container {name} made in {LastContainerMilliseconds} ms for process {Id}");
+        (_process, Id, _happened, _open) = (process, process.Id, happened, open);
         Send(open);
-        if (ForTests && AlsoSend is { } also) Send(also);
-#else
-        _process = ConnectionProcess.Start(Environment.ProcessPath!, ["--rdp-session"], errors: false,
-            level: ConnectionLevel.Low, container: Contain(recordedHost));
-        Id = _process.Id;
-        Send(open);
-#endif
-        _ = Task.Run(WriteCommands);
-        new Thread(ReadReports) { IsBackground = true, Name = "Reports of a connection" }.Start();
 #if FASTREMOTE_CHECKS
-        if (ForTests || ShowsErrors) new Thread(PassErrorsOn) { IsBackground = true, Name = "Errors of a connection" }.Start();
+        if (start.FirstCommand is { } also) Send(also);
 #endif
-        Watchdog.Watch(this);
-    }
-
-    private static AppContainer Contain(string? recordedHost)
-    {
-#if FASTREMOTE_CHECKS
-        var clock = Stopwatch.StartNew();
-        // A new name is given to one key at most, the one below. A fixed name of the self-tests can have entries from before.
-#endif
-        var container =
-#if FASTREMOTE_CHECKS
-            Program.LoopbackContainers ? AppContainer.CreateForLoopbackTest(Program.Containers, ControlRecord.Withdraw) :
-#endif
-            AppContainer.Create(Program.Containers, Containers.NewName(), sid => recordedHost is null || ControlRecord.Withdraw(sid, recordedHost));
         try
         {
-            if (recordedHost is not null) ControlRecord.Allow(recordedHost, container.SidText);
+            Watchdog.Watch(this);
+            _ = Task.Run(WriteCommands);
+            new Thread(ReadReports) { IsBackground = true, Name = "Reports of a connection" }.Start();
+#if FASTREMOTE_CHECKS
+            if (start.WithErrors) new Thread(PassErrorsOn) { IsBackground = true, Name = "Errors of a connection" }.Start();
+#endif
         }
         catch
         {
-            // Not waited for on the thread of the main window.
-            _ = Task.Run(container.Dispose);
+            Watchdog.Forget(this);
+            _closed = true;
+            _in.TrySetResult(false);
+            _commands.Writer.TryComplete();
             throw;
         }
-#if FASTREMOTE_CHECKS
-        LastContainerMilliseconds = clock.ElapsedMilliseconds;
-#endif
-        return container;
     }
 
     public void Send(SessionCommand command) => _commands.Writer.TryWrite(command);

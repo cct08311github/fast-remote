@@ -683,6 +683,8 @@ internal static class SelfTest
         {
             await Settle(600);
             var part = SelfTestArguments.Part(Environment.GetCommandLineArgs()[1..]);
+            if (OperatingSystem.IsWindows() && part == SelfTestPart.Connections)
+                RdpStartSelfTest.ReportModules();
             var measured = "";
             var isDone = false;
             // The checks of the window without a connection are in the first part only.
@@ -830,6 +832,8 @@ internal static class SelfTest
                     await LiveSteps.Run(problems, "full screen and windows of their own", () => FrameLiveTest.Run(window, host, problems));
                     await LiveSteps.Run(problems, "the check of certificates", () => CertificateLiveTest.Run(window));
                 }
+                if (part == SelfTestPart.Connections)
+                    await LiveSteps.Run(problems, "the standby RDP process", () => RdpStartSelfTest.Run(window));
                 isDone = true;
             }
             else if (part != SelfTestPart.All) problems.Add($"The part {part} did not run: there is no computer to connect to.");

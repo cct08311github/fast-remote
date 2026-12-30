@@ -39,6 +39,9 @@ internal sealed partial class MainWindow : Window
     // The tab that the person has just opened and done nothing since.
     private Tab? _justOpened;
 
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    internal RdpStandby<RdpProcess.Start> Standby { get; } = null!;
+
     public MainWindow(HostBook book)
     {
         Book = book;
@@ -114,7 +117,28 @@ internal sealed partial class MainWindow : Window
         ShowStatus();
         WatchFullScreen();
         Wire(this);
-        Opened += (_, _) => Dispatcher.UIThread.Post(() => Trial.SearchableAfter ??= Trial.SinceStart, DispatcherPriority.Background);
+        if (OperatingSystem.IsWindows())
+        {
+            Standby = new RdpStandby<RdpProcess.Start>(RdpProcess.Start.Prepare, problem => ErrorLog.Error(Stage.StartRdp, problem));
+            Closed += (_, _) => Standby.Dispose();
+        }
+        Opened += (_, _) => Dispatcher.UIThread.Post(() =>
+        {
+            Trial.SearchableAfter ??= Trial.SinceStart;
+            if (!OperatingSystem.IsWindows()) return;
+#if FASTREMOTE_CHECKS
+            // Individual synthetic scenarios control the lifetime and integrity of their own processes.
+            if (Program.IsSelfTest) return;
+#endif
+            DispatcherTimer.RunOnce(() =>
+            {
+                if (!IsVisible) return;
+                void Update() => Standby.Want(book.Now.Hosts.Any(h => h.Protocol == Protocol.Rdp));
+                book.Changed += Update;
+                Closed += (_, _) => book.Changed -= Update;
+                Update();
+            }, TimeSpan.FromSeconds(1), DispatcherPriority.Background);
+        }, DispatcherPriority.Background);
 
         static void Place(Control control, int row, int column, int rows = 1, int columns = 1)
         {

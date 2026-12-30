@@ -125,6 +125,20 @@ public static class CommandPipe
     /// <summary>In bytes. Far above what Windows takes as a password.</summary>
     public const int LongestPassword = 64 * 1024;
 
+    /// <summary>Only an empty preparation may precede the opening. Neither command needs any settings.</summary>
+    public static SessionCommand? ReadOpen(Stream pipe, Action prepared)
+    {
+        var first = Read(pipe);
+        if (first == new SessionCommand("prepare"))
+        {
+            prepared();
+            first = Read(pipe);
+        }
+        if (first is { Do: "open", Settings: null }) return first;
+        first?.Settings?.Wipe();
+        return null;
+    }
+
     /// <summary>
     /// The password is opened here, just before it goes out, and wiped right after. <paramref name="pipe"/> must not keep a
     /// buffer of its own. Null when the command went out; else the report of a password that does not open, and nothing

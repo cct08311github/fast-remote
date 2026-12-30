@@ -108,6 +108,8 @@ internal static class LowSignInTest
             var told = (await Task.Run(Console.ReadLine))!.Split('|');
             (user, address, port, password) = (told[0], told[1], int.Parse(told[2]), told[3]);
         }
+        Environment.SetEnvironmentVariable("FASTREMOTE_TEST_HOST", null);
+        Environment.SetEnvironmentVariable("FASTREMOTE_TEST_USER", null);
         RdpProcess.ShowsErrors = true;
         Account Make(string name, string secret)
         {
@@ -272,13 +274,21 @@ internal static class LowSignInTest
         await Stage("gone close");
         Result("close", window.IsVisible && window.Tabs.Count == 0, $"the main window is {(window.IsVisible ? "there" : "gone")}, with {window.Tabs.Count} tabs");
 
-        // Again. The yes was kept, so there is no question.
+        // The first start stays cold for the checks above. Now use a spare with the remembered certificate.
+        window.Standby.Want(true);
+        await window.Standby.Work.WaitAsync(TimeSpan.FromSeconds(20));
+        if (window.Standby.Ready is not { Alive: true } first || Watchdog.Has(first.Id))
+            throw new InvalidOperationException("The low-integrity spare did not start as expected.");
+        var spare = first.Id;
         await Stage("mark");
+        var opening = Environment.TickCount64;
         window.Open(window.Book.Now.Hosts.Single(h => h.Id == desk.Id));
         remote = (RdpTab)window.Current!;
         var heardAgain = Hear(remote, "the second connection");
         await SignedIn(remote, heardAgain);
-        Result("again", remote.State == TabState.Connected, $"the tab is {remote.State}: {remote.Detail}");
+        var asked = heardAgain.FirstOrDefault(r => r.Kind == "asked").At;
+        Result("again", remote.State == TabState.Connected && remote.ProcessId == spare && asked != 0,
+            $"the tab is {remote.State}: {remote.Detail}, used spare {remote.ProcessId == spare}, opening to asked {(asked == 0 ? "unknown" : (asked - opening).ToString())} ms");
         NoWarning(remote, heardAgain, "the second connection");
         await Stage("activated again");
         await Stage($"integrity again {remote.ProcessId}");

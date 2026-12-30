@@ -7,7 +7,7 @@ using FastRemote.Core;
 namespace FastRemote.App;
 
 /// <summary>
-/// The check of the certificate of a host, before any password is handed out and any connection process is started. What it
+/// The check of the certificate of a host, before any password is handed out or any process is assigned to the tab. What it
 /// cannot see is written at <see cref="CertificateProbe"/>.
 /// </summary>
 internal sealed partial class RdpTab

@@ -64,8 +64,13 @@ public static unsafe class SessionHost
             if (Win32.RegisterClassEx(&windowClass) == 0) throw new InvalidOperationException("The window class was refused.");
         }
 
-        // The first command says how large the window is.
-        if (CommandPipe.Read(commands) is not { Do: "open" } open) return 2;
+        // The spare loads only the Windows libraries. The first window and control wait for a tab.
+        // Keep both handles for the lifetime of this single-use process.
+        var system = Environment.SystemDirectory;
+        if (!Path.IsPathFullyQualified(system)) return 2;
+        NativeLibrary.Load(Path.Combine(system, "mstscax.dll"));
+        NativeLibrary.Load(Path.Combine(system, "atl.dll"));
+        if (CommandPipe.ReadOpen(commands, () => Report("prepared")) is not { } open) return 2;
         Open(open);
         var reader = new Thread(() =>
         {
