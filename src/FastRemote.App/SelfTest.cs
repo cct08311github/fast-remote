@@ -804,6 +804,27 @@ internal static class SelfTest
                     var saved = window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id).Options;
                     Require(!options.IsVisible && saved?.SerialPorts == expected && saved?.Printers == true, $"The settings window saved serial ports as {saved?.SerialPorts} and printers as {saved?.Printers}.");
                 }
+                // This host is not opened. Use two explicit letters even if they are absent on the test computer.
+                window.Book.Change(i => i.WithGroupOptions(i.Groups[0].Id, [o => o with { Drives = "XZ" }]));
+                foreach (var (index, expected) in new (int, string?)[] { (2, "X"), (1, ""), (0, null) })
+                {
+                    var options = new OptionsWindow(window, window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id));
+                    options.Show(window);
+                    await Settle(300);
+                    var pick = options.GetVisualDescendants().OfType<ComboBox>().Single(c => Avalonia.Automation.AutomationProperties.GetName(c) == "磁碟分享");
+                    pick.SelectedIndex = index;
+                    if (index == 2)
+                    {
+                        var choices = options.GetVisualDescendants().OfType<CheckBox>().Where(box => box.Content is string s && s.Length >= 2 && s[1] == ':').ToArray();
+                        Require(choices.All(box => box.IsChecked != true), "The inherited letters were selected without a choice.");
+                        choices.Single(box => ((string)box.Content!)[0] == 'X').IsChecked = true;
+                    }
+                    options.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == "儲存").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                    var changed = window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id);
+                    Require(!options.IsVisible && changed.Options?.Drives == expected && changed.Options?.Printers == true
+                        && window.Book.Now.SettingsOf(changed).Drives.Value == (expected ?? "XZ"), "A drive selection did not survive saving.");
+                }
+                window.Book.Change(i => i.WithGroupOptions(i.Groups[0].Id, [o => o with { Drives = null }]));
                 // The settings of another group than the saved one are not offered.
                 var editor = new HostWindow(window, window.Book.Now.Hosts.First(h => h.Id == desktopHost.Id));
                 editor.Show(window);

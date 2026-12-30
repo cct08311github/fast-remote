@@ -1,6 +1,6 @@
 # FastRemote 交接
 
-**接力棒：** 進行中，Codex，2026-12-30 11:28（UTC+8）接手 #35。目前在 `codex/19-release-verification`，接續 #4 的 `94c1c20` 與 #35 的 `39fbae0`。#37 已併入 #35，#31 仍是草稿，內容已包含在 #35。
+**接力棒：** 進行中，Codex，2026-12-30 11:28（UTC+8）接手 #35。目前在 `codex/26-rdp-options`，接續 #19 的 `be3d481`。#37 已併入 #35，#31 仍是草稿，內容已包含在 #35。
 
 **1.0 待審，不可發佈。** 全版審查通過前不合併到 `main`。合併與發佈各自先問。見 [AGENTS.md](../AGENTS.md)、[接力規則](relay.md)、[工作順序](release-1.0.md)與[歷程](handover/README.md)。
 
@@ -18,12 +18,12 @@
 | ai-review | #37 換版與 fast-common 定案版：1 輪通過。#35 錯誤日誌的整合部分：待審查，併入第三輪或全版審查。 |
 | Fable | 到 `c42e94f`（差異；`1dbc19f` 只改檢查的連線計數，由主代理讀過），紀錄見 [reviews/fable-0.1.md](reviews/fable-0.1.md) |
 | ai-review | 連線隔離這一段（`b42c49f` 之後）：結果看合回工作分支的 PR |
-| ai-review | SSH 階段與分割畫面（`453b27e` 之後）：待審查，前兩輪的發現已修，第三輪未送 |
+| ai-review | SSH 階段與分割畫面（`453b27e` 之後）：待審查，第三輪進行中 |
 | ai-review 全版審查 | 待審查；出版前要通過 |
 
 ## 下一步
 
-接續 [release-1.0.md](release-1.0.md)。先做第 5 項第三輪審查，再核對 #4 啟動耗時和 #26 連線選項。
+接續 [release-1.0.md](release-1.0.md)。第 5 項待審。核對 #4 耗時與 #26 [磁碟分享](design/rdp-options.md)及重連。
 
 ## 不可以做
 

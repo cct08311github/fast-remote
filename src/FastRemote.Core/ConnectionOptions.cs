@@ -55,10 +55,13 @@ public static class SettingText
         _ => "沿用：預設值",
     };
 
-    /// <summary>What a connection gives the remote computer of this one. Drives are never shared yet.</summary>
-    public static string Sharing(bool clipboard, bool printers, bool serialPorts, bool smartCards)
+    public static string DriveNames(string letters) => letters.Length == 0 ? "關" : string.Join("、", letters.Select(letter => $"{letter}:"));
+
+    /// <summary>What a connection offers the remote computer of this one.</summary>
+    public static string Sharing(bool clipboard, bool printers, bool serialPorts, bool smartCards, string drives = "")
     {
         var shared = new[] { (clipboard, "剪貼簿"), (printers, "印表機"), (serialPorts, "序列埠"), (smartCards, "智慧卡") }.Where(s => s.Item1).Select(s => s.Item2).ToArray();
-        return $"分享：{(shared.Length == 0 ? "無" : string.Join("、", shared))}　　磁碟分享：關";
+        var label = drives.Length == 0 ? "分享" : "其他分享";
+        return $"{label}：{(shared.Length == 0 ? "無" : string.Join("、", shared))}　　磁碟分享：{DriveNames(drives)}";
     }
 }

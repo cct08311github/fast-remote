@@ -218,7 +218,7 @@ internal sealed partial class RdpTab : Tab
             if (!IsChecked(settings.Host, settings.Port)) { Connect(); return; }
             // Here and not when the sign-in was decided on: what is shared is what the list says as it goes out.
             settings = settings.With(Book.Now.SettingsToSend(Host));
-            Sharing = SettingText.Sharing(settings.Clipboard, settings.Printers, settings.SerialPorts, settings.SmartCards);
+            Sharing = SettingText.Sharing(settings.Clipboard, settings.Printers, settings.SerialPorts, settings.SmartCards, settings.Drives);
             // For the status line.
             Set(State, Detail);
             if (turn != _turn || starting.IsCancellationRequested) return;

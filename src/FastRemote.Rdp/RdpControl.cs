@@ -120,6 +120,7 @@ internal sealed unsafe partial class RdpControl : IDisposable
         var target = Dispatch.Query(_client.Pointer, NonScriptable);
         try
         {
+            RdpDrives.Apply(target, settings.Drives);
             Secrets.Use(password, text =>
                 Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, nint, int>)(*(nint**)target)[PutPassword])(target, text)));
             // Otherwise a dialog belongs to the top window above the control, which is the main window. This process has
@@ -136,6 +137,24 @@ internal sealed unsafe partial class RdpControl : IDisposable
         finally { Marshal.Release(target); }
         _client.Call("Connect");
     }
+
+#if FASTREMOTE_CHECKS
+    // A new control in a disposable child, without a server, user name, password or Connect.
+    internal void CheckDrives()
+    {
+        using var advanced = _client.GetObject("AdvancedSettings9");
+        advanced.Set("RedirectDrives", false);
+        var target = Dispatch.Query(_client.Pointer, NonScriptable);
+        try
+        {
+            var letter = Path.GetPathRoot(Environment.SystemDirectory);
+            if (letter is not { Length: 3 } || !char.IsAsciiLetter(letter[0])) throw new InvalidOperationException();
+            RdpDrives.Apply(target, char.ToUpperInvariant(letter[0]).ToString());
+            RdpDrives.Apply(target, "", inspectEmpty: true);
+        }
+        finally { Marshal.Release(target); }
+    }
+#endif
 
     /// <summary>
     /// Ctrl+Alt+Del for the remote computer: Ctrl+Alt+End, which Remote Desktop takes for it, through the control's own

@@ -28,6 +28,7 @@ internal static class Necessary
         "A connection process runs at low integrity, without administrator rights",
         "A connection process is refused the list, the key, the program's memory and the person's folders",
         "What a connection process can open of another is told",
+        "One drive can be selected and cleared in a contained control before any connection",
         "In a container, a connection process gets no handle of this program but its pipes",
         "In a container, a connection process cannot start a process",
         "In a container, a connection process is refused the list, the key, the program's memory and the person's folders",

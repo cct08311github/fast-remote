@@ -8,8 +8,8 @@ using FastRemote.Terminal;
 namespace FastRemote.App;
 
 /// <summary>
-/// "連線設定" of a host or a group. Each option is one list: its first entry takes the value from above, the others set it
-/// here. Beside it stands who says the value in force. Nothing is written before "儲存".
+/// "連線設定" of a host or a group. The first entry takes the value from above, the others set it here. With drives each
+/// letter has its own check box. Beside the option stands who says the value in force. Nothing is written before "儲存".
 /// </summary>
 internal sealed class OptionsWindow : SmallWindow
 {
@@ -64,6 +64,8 @@ internal sealed class OptionsWindow : SmallWindow
             Add(Option.SerialPorts, "序列埠", s => s.SerialPorts, (o, v) => o with { SerialPorts = v }, both, OnOff, "遠端電腦可以和接在序列埠上的裝置收送資料。");
             Add(Option.SmartCards, "智慧卡", s => s.SmartCards, (o, v) => o with { SmartCards = v }, both, OnOff, "遠端電腦可以使用插在這台電腦的智慧卡，例如用來登入或簽章。");
 
+            Drives();
+
             Section("效能", "關掉這些，慢的網路上會比較順。畫面快取只放在記憶體，不寫入磁碟。");
             Add(Option.Wallpaper, "桌面背景圖", s => s.Wallpaper, (o, v) => o with { Wallpaper = v }, both, OnOff);
             Add(Option.Themes, "視窗佈景樣式", s => s.Themes, (o, v) => o with { Themes = v }, both, OnOff);
@@ -94,6 +96,70 @@ internal sealed class OptionsWindow : SmallWindow
         good.IsDefault = true;
         Fill("連線設定", 640, Look.Column(12, top, new ScrollViewer { MaxHeight = height, Content = _body }), Look.Button("取消", Close), good);
         Opened += (_, _) => _first?.Focus();
+    }
+
+    private void Drives()
+    {
+        var now = Current(Option.Drives, s => s.Drives);
+        var inherited = _now.SettingsInside(_above, _own.Without(Option.Drives)).Drives;
+        var own = now.Layer == Layer.Host;
+        var mode = new ComboBox
+        {
+            ItemsSource = new[] { "沿用", "關閉", "逐一選擇" },
+            SelectedIndex = !own ? 0 : now.Value.Length == 0 ? 1 : 2,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        Avalonia.Automation.AutomationProperties.SetName(mode, "磁碟分享");
+        var source = Look.Text("", size: 12);
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("150,*,150"), ColumnSpacing = 12 };
+        Grid.SetColumn(mode, 1);
+        Grid.SetColumn(source, 2);
+        row.Children.AddRange([Look.Text("磁碟分享"), mode, source]);
+        var choices = new WrapPanel { Margin = new Thickness(162, 0, 0, 0) };
+        var selected = Small("");
+        selected.Margin = choices.Margin;
+        // The list may also be opened on another computer. Keep a saved letter even when it is absent here.
+        // Do not open the volumes or ask a mapped drive for a label.
+        var letters = new List<(char Letter, CheckBox Box)>();
+        var present = new HashSet<char>();
+        try
+        {
+            foreach (var root in Environment.GetLogicalDrives())
+                if (root.Length >= 2 && root[1] == ':' && char.IsAsciiLetter(root[0])) present.Add(char.ToUpperInvariant(root[0]));
+        }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { }
+        foreach (var letter in present.Concat(now.Value).Concat(inherited.Value).Distinct().Order())
+        {
+            var box = new CheckBox
+            {
+                Content = present.Contains(letter) ? $"{letter}:" : $"{letter}:（未掛載）",
+                IsChecked = own && now.Value.Contains(letter), MinWidth = 68,
+            };
+            letters.Add((letter, box));
+            choices.Children.Add(box);
+            box.IsCheckedChanged += (_, _) => Show();
+        }
+        var note = Small("遠端電腦可以讀寫勾選的磁碟。代號相同時可能是另一個磁碟，連線前請核對。連線後插入的磁碟不會自動分享。");
+        note.Margin = choices.Margin;
+        _body.Children.Add(Look.Column(3, row, choices, selected, note));
+        mode.SelectionChanged += (_, _) => Show();
+        Show();
+
+        void Show()
+        {
+            if (mode.SelectedIndex < 0) return;
+            var here = mode.SelectedIndex != 0;
+            choices.IsVisible = mode.SelectedIndex == 2;
+            var value = !here ? inherited.Value : choices.IsVisible ? string.Concat(letters.Where(item => item.Box.IsChecked == true).Select(item => item.Letter)) : "";
+            selected.Text = $"磁碟分享：{SettingText.DriveNames(value)}";
+            if (choices.IsVisible && letters.Count == 0) selected.Text += "（目前找不到磁碟）";
+            source.Text = here ? SettingText.Source(Layer.Host, null) : SettingText.Source(inherited.Layer, inherited.Group);
+            (source.Foreground, source.FontWeight) = here ? (Look.Ink, FontWeight.SemiBold) : (Look.Quiet, FontWeight.Normal);
+            ToolTip.SetTip(source, source.Text);
+            Avalonia.Automation.AutomationProperties.SetHelpText(mode, $"{source.Text}。{selected.Text}");
+            if (here == own && (!here || value == now.Value)) _edits.Remove(Option.Drives);
+            else _edits[Option.Drives] = here ? o => o with { Drives = value } : o => o.Without(Option.Drives) ?? new HostOptions();
+        }
     }
 
     private void Terminal()
