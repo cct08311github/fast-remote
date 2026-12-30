@@ -68,6 +68,21 @@ public sealed class DriveSelectionTests
         Assert.DoesNotContain(list.Changes, c => c.Item2);
     }
 
+    [Theory]
+    [InlineData("", "NoDrives")]
+    [InlineData("X:", "Unavailable")]
+    [InlineData("X:/sample", "NameFormat")]
+    public void TheWindowsCheckCanExplainAStopWithoutLoggingTheDevice(string name, string expected)
+    {
+        var list = name.Length == 0 ? new Drives() : new Drives(name);
+        var error = Assert.Throws<InvalidDataException>(() => DriveSelection.Apply(list, "C"));
+        var cause = Assert.IsType<DriveError>(error.InnerException);
+        Assert.Equal(expected, cause.Step.ToString());
+        Assert.Equal(0, cause.Result);
+        if (name.Length > 0) Assert.DoesNotContain(name, error.ToString());
+        Assert.DoesNotContain(list.Changes, c => c.Item2);
+    }
+
     [Fact]
     public void AChangedListOrDisagreementStopsTheConnection()
     {

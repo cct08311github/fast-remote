@@ -149,8 +149,8 @@ internal sealed unsafe partial class RdpControl : IDisposable
         {
             var letter = Path.GetPathRoot(Environment.SystemDirectory);
             if (letter is not { Length: 3 } || !char.IsAsciiLetter(letter[0])) throw new InvalidOperationException();
-            RdpDrives.Apply(target, char.ToUpperInvariant(letter[0]).ToString());
-            RdpDrives.Apply(target, "", inspectEmpty: true);
+            RdpDrives.Apply(target, char.ToUpperInvariant(letter[0]).ToString(), inspect: true);
+            RdpDrives.Apply(target, "", inspect: true);
         }
         finally { Marshal.Release(target); }
     }
