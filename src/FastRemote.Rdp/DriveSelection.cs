@@ -64,7 +64,10 @@ internal static class DriveSelection
     private static char Letter(string name)
     {
         if (name.Length == 0) throw Stop(DriveStop.EmptyName);
-        if (name.Length > 3 || !char.IsAsciiLetter(name[0]) || name[1..] is not ("" or ":" or ":\\"))
+        // The Windows control may pad a root in its BSTR. Only NULs after a complete root are padding.
+        var root = name.AsSpan().TrimEnd('\0');
+        if (root.IsEmpty || !char.IsAsciiLetter(root[0]) ||
+            !(name.Length == 1 || root is [_, ':'] or [_, ':', '\\']))
         {
 #if FASTREMOTE_CHECKS
             throw Stop(NameProblem(name));

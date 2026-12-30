@@ -73,8 +73,12 @@ public sealed class DriveSelectionTests
     [InlineData("X:", "Unavailable")]
     [InlineData("X:/sample", "NameFormat")]
     [InlineData("\0", "NameAllNull")]
-    [InlineData("X:\0", "NamePaddedRoot")]
-    [InlineData("Z:\\\0\0", "NamePaddedRoot")]
+    [InlineData("X:\0", "Unavailable")]
+    [InlineData("Z:\\\0\0", "Unavailable")]
+    [InlineData("３:\0", "NamePaddedRoot")]
+    [InlineData("D\0", "NamePadded")]
+    [InlineData("D:\0Z:\0", "NamePadded")]
+    [InlineData("D:\\sub\0", "NamePadded")]
     [InlineData("sample\0", "NamePadded")]
     [InlineData("Z:\0text", "NameInnerNull")]
     [InlineData("X: ", "NameSpaced")]
@@ -93,6 +97,19 @@ public sealed class DriveSelectionTests
         Assert.Equal(0, cause.Result);
         if (name.Length > 0) Assert.DoesNotContain(name, error.ToString());
         Assert.DoesNotContain(list.Changes, c => c.Item2);
+    }
+
+    [Fact]
+    public void AWindowsRootMayEndInNullPaddingButMustStillBeUnique()
+    {
+        var list = new Drives("D:\0", "c:\\\0\0", "X:" + new string('\0', 257));
+        DriveSelection.Apply(list, "CX");
+        Assert.Equal([false, true, true], list.Shared);
+        DriveSelection.Apply(list, "");
+        Assert.All(list.Shared, Assert.False);
+        var duplicate = new Drives("C:", "c:\\\0");
+        Assert.Throws<InvalidDataException>(() => DriveSelection.Apply(duplicate, "C"));
+        Assert.DoesNotContain(duplicate.Changes, c => c.Item2);
     }
 
     [Fact]
