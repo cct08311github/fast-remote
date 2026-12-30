@@ -188,9 +188,11 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          Add-Type -AssemblyName System.Drawing
-          . ./tools/show-picture.ps1
-          Get-ChildItem artifacts/results/*.png | ForEach-Object { $p = [Drawing.Image]::FromFile($_.FullName); Show-Picture $_.BaseName $p; $p.Dispose() }
+          if (Test-Path -LiteralPath 'artifacts/results' -PathType Container) {
+            Add-Type -AssemblyName System.Drawing
+            . ./tools/show-picture.ps1
+            Get-ChildItem artifacts/results/*.png | ForEach-Object { $p = [Drawing.Image]::FromFile($_.FullName); Show-Picture $_.BaseName $p; $p.Dispose() }
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
