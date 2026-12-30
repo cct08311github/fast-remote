@@ -82,8 +82,20 @@ internal static class TerminalSelfTest
         require(Size().Columns < wide - 7 && view.Matches.Count == 0, "The narrower screen kept the old matches.");
         await settle(1200);
         require(find.Counted == "找不到" && view.CurrentMatch is null, $"The search after a resize says {find.Counted}.");
-        Key(find.Box, Avalonia.Input.Key.Escape);
+        tab.Pretend("\ec\e[3Jhit\r\nhit\r\nhit");
+        find.Box.Text = "hit";
+        await settle(800);
+        find.Step(-1);
+        find.Step(-1);
+        require(find.Counted == "1 / 3", "The older match could not be selected.");
+        var selected = view.CurrentMatch;
+        var narrow = Size().Columns;
         view.ZoomBack();
+        find.Step(1);
+        require(Size().Columns > narrow && view.Matches.Count == 0 && view.CurrentMatch is null, "A resize left old matches available.");
+        await settle(1200);
+        require(find.Counted == "1 / 3" && view.CurrentMatch == selected, "Widening the screen lost the selected match.");
+        Key(find.Box, Avalonia.Input.Key.Escape);
         await settle(200);
 
         // A line that was too long is copied as one.
