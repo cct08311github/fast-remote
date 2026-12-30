@@ -83,13 +83,15 @@ public interface IRemotePart : IAsyncDisposable
     Task<RemoteItem> Look(CancellationToken stop);
     Task SetMode(int mode, CancellationToken stop);
     Task SetOwner(int owner, int group, CancellationToken stop);
-    /// <summary>Not for what has been written through this object: it may hold what it read ahead.</summary>
+    /// <summary>Reads by offset, including after a write has completed.</summary>
     Task<int> Read(long offset, Memory<byte> into, CancellationToken stop);
     /// <summary>
     /// All of <paramref name="source"/> from <paramref name="offset"/> on. Reports how far the file has arrived without a
     /// gap, and nothing after it has returned. Nothing is still being sent when it returns.
     /// </summary>
     Task Write(Stream source, long offset, IProgress<long> arrived, CancellationToken stop);
+    /// <summary>Waits for the server to acknowledge the close. A failed close must prevent the rename.</summary>
+    Task Complete(CancellationToken stop);
 }
 
 /// <summary>Paths of the server, which have '/' between the parts whatever this computer uses.</summary>

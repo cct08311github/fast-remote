@@ -20,7 +20,7 @@ internal static class FilesSelfTest
 
         public static readonly DateTime Then = new(2026, 3, 4, 5, 6, 0, DateTimeKind.Utc);
         private readonly Lock _lock = new();
-        public Dictionary<string, Node> Nodes { get; } = new(StringComparer.Ordinal) { ["/"] = new(RemoteKind.Folder, [], Then) };
+        public System.Collections.Concurrent.ConcurrentDictionary<string, Node> Nodes { get; } = new(StringComparer.Ordinal) { ["/"] = new(RemoteKind.Folder, [], Then) };
         /// <summary>Reading this folder waits until the source is completed.</summary>
         public (string Folder, TaskCompletionSource Open)? Gate;
         /// <summary>Milliseconds that each block of a file takes, and the number of bytes after which the connection is lost.</summary>
@@ -64,11 +64,11 @@ internal static class FilesSelfTest
         private void Move(string from, string to)
         {
             Add(to, Existing(from));
-            Nodes.Remove(from);
+            Nodes.TryRemove(from, out _);
         }
 
         public Task MakeFolder(string path, CancellationToken stop) => Change(() => Add(path, new(RemoteKind.Folder, [], Then)));
-        public Task Delete(RemoteItem item, CancellationToken stop) => Breaks ? throw new InvalidOperationException("broken") : Change(() => Nodes.Remove(item.Path));
+        public Task Delete(RemoteItem item, CancellationToken stop) => Breaks ? throw new InvalidOperationException("broken") : Change(() => Nodes.TryRemove(item.Path, out _));
         public Task Rename(RemoteItem item, string newName, CancellationToken stop) => Change(() => Move(item.Path, RemotePath.Join(RemotePath.Parent(item.Path), newName)));
         public async Task<IRemotePart> Create(string path, CancellationToken stop)
         {
@@ -77,7 +77,7 @@ internal static class FilesSelfTest
         }
         public Task<IRemotePart> Reopen(string path, CancellationToken stop) => Task.FromResult<IRemotePart>(Do(() => { Existing(path); return new Part(this, path); }));
         public Task MoveNew(string from, string to, CancellationToken stop) => Change(() => Move(from, to));
-        public Task Replace(string from, string to, CancellationToken stop) => Change(() => { Nodes.Remove(to); Move(from, to); });
+        public Task Replace(string from, string to, CancellationToken stop) => Change(() => { Nodes.TryRemove(to, out _); Move(from, to); });
         public Task<bool> IsFull(string folder, CancellationToken stop) => Task.FromResult(false);
         public Task<Stream> OpenRead(string path, CancellationToken stop) => Task.FromResult<Stream>(Do(() => new Content(this, Existing(path).Data)));
 
@@ -106,6 +106,7 @@ internal static class FilesSelfTest
                 arrived.Report(offset + sent.Length);
             }
 
+            public Task Complete(CancellationToken stop) => Task.CompletedTask;
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
 
@@ -114,11 +115,14 @@ internal static class FilesSelfTest
             public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken stop = default)
             {
                 if (files.Slow > 0) await Task.Delay(files.Slow, stop);
-                if (files._sent >= files.LoseAfter) files._gone = true;
-                if (files._gone) throw new RemoteFault(RemoteProblem.Lost, "lost");
-                var count = Read(buffer.Span[..Math.Min(buffer.Length, 16 * 1024)]);
-                files._sent += count;
-                return count;
+                lock (files._lock)
+                {
+                    if (files._sent >= files.LoseAfter) files._gone = true;
+                    if (files._gone) throw new RemoteFault(RemoteProblem.Lost, "lost");
+                    var count = Read(buffer.Span[..Math.Min(buffer.Length, 16 * 1024)]);
+                    files._sent += count;
+                    return count;
+                }
             }
         }
     }
@@ -247,7 +251,7 @@ internal static class FilesSelfTest
         Choose(tab.Remote, "run.sh");
         Key(tab.Remote.List, Avalonia.Input.Key.F5);
         require(await Until(() => tab.Remote.Items.Any(e => e.Name == "new.txt")) && tab.Remote.Chosen.Select(e => e.Name).SequenceEqual(["run.sh"]), "F5 does not read again, or loses the choice.");
-        server.Nodes.Remove("/data/demo/new.txt");
+        server.Nodes.TryRemove("/data/demo/new.txt", out _);
         // A path that is being typed is not written over by reading the folder again.
         tab.Remote.PathBox.Focus();
         tab.Remote.PathBox.Text = "/data/de";
@@ -303,7 +307,7 @@ internal static class FilesSelfTest
         if (offered is not null) Press(offered, "確定");
         await settle(300);
         require(server.Nodes.ContainsKey(odd), "A name that was left as offered is changed.");
-        server.Nodes.Remove(odd);
+        server.Nodes.TryRemove(odd, out _);
         await tab.Remote.Go("/data/demo");
 
         // Very many entries.
@@ -450,10 +454,33 @@ internal static class FilesSelfTest
             source.LoseOnUpload = true;
             Choose(pending.Local, "安裝包.zip");
             Click(pending.UploadButton);
-            require(await Until(() => pending.State == TabState.Ended && pending.IsBusy), "The simulated upload did not pause.");
+            bool Paused() => pending.IsBusy && pending.State == TabState.Ended && pending.Panel.Contains("連線中斷，已傳 ", StringComparison.Ordinal);
+            require(await Until(Paused), "The simulated upload did not pause.");
             var resumed = Server();
             foreach (var (path, node) in source.Nodes) resumed.Nodes[path] = node;
             window.Book.Put(group);
+            window.Select(tab);
+            pending.Pretend(resumed);
+            require(await Until(() => pending.IsWaitingForAnswer), "The production question was not held for the active tab.");
+            pending.PretendLost();
+            require(await Until(() => !pending.IsWaitingForAnswer && Paused()),
+                "A second loss while waiting abandoned the upload.");
+            window.Select(pending);
+            pending.Pretend(resumed);
+            var lost = await Comes<Ask>();
+            require(lost is not null && Says(lost, "正式環境"), "The resumed production question is missing.");
+            pending.PretendLost();
+            if (lost is not null)
+            {
+                await settle(QuestionRule.SettleMilliseconds + 100);
+                Press(lost, "確認上傳");
+            }
+            if (!await Until(() => Paused() && Dialog<Ask>() is null))
+            {
+                lost?.Close();
+                throw new InvalidOperationException("The question about a lost connection did not close with the upload paused.");
+            }
+            require(!resumed.Nodes.ContainsKey("/data/demo/安裝包.zip"), "An answer applied to a connection that was lost.");
             pending.Pretend(resumed);
             var resume = await Comes<Ask>();
             require(resume is not null && Says(resume, "正式環境") && Says(resume, "/data/demo"), "Resuming did not ask about production.");
@@ -559,12 +586,16 @@ internal static class FilesSelfTest
         require(await Until(() => tab.Panel.Contains("連線中斷，已傳 ", StringComparison.Ordinal), 20000) && tab.State == TabState.Ended && tab.IsBusy, $"A lost connection is not said: {tab.Panel}");
         require(!tab.IsTransferring && PanelButton("重新連線並繼續").IsEnabled && Directory.EnumerateFiles(local, "*.part").Count() == 1, "After a lost connection the unfinished file or the button is missing.");
         // A chosen row has one colour also with the keyboard on it, which is shown by an outline.
-        if (tab.Local.List.GetVisualDescendants().OfType<ListBoxItem>().FirstOrDefault(r => r.IsSelected) is { } chosenRow)
+        Choose(tab.Local, "notes.txt");
+        tab.Local.List.ScrollIntoView(tab.Local.List.SelectedIndex);
+        ListBoxItem? ChosenRow() => tab.Local.List.GetVisualDescendants().OfType<ListBoxItem>().FirstOrDefault(r => r.IsSelected);
+        require(await Until(() => ChosenRow() is not null), "There is no selected row to check.");
+        if (ChosenRow() is { } chosenRow)
         {
             chosenRow.Focus(NavigationMethod.Directional);
             await settle(200);
             var painted = chosenRow.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.ContentPresenter>().First().Background as Avalonia.Media.ISolidColorBrush;
-            require(painted?.Color == (Look.Selected as Avalonia.Media.ISolidColorBrush)?.Color, "A chosen row with the keyboard has another colour.");
+            require(painted is not null && Look.Selected is Avalonia.Media.ISolidColorBrush expected && painted.Color == expected.Color, "A chosen row with the keyboard has another colour.");
         }
         await Sizes("files-lost");
 
@@ -684,7 +715,11 @@ internal static class FilesSelfTest
 
             // What does not fit into the bin: Windows has to ask, or the sink has to stop it. Each in a program of its own,
             // because the settings of the bin can be kept by one that is running.
-            if (!RecycleProbe.MayRun) Tell("recycle bin, too large or turned off: skipped, only on the build machine");
+            if (!RecycleProbe.MayRun)
+            {
+                require(Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true", "Recycle checks need a hosted runner.");
+                Tell("recycle bin, too large or turned off: skipped, only on the build machine");
+            }
             else
             {
                 foreach (var (what, bytes, settings) in new (string, int, (string, int)[])[]

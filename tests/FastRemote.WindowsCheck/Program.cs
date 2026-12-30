@@ -121,12 +121,21 @@ if (args is [_, _, "--release", var checks])
     return 0;
 }
 
+var driveSlotsChecked = false;
 Check("The members of the control are where this program expects them", () =>
 {
     var slots = TypeLibrary.Slots("mstscax.dll", RdpControl.NonScriptable);
     Require(slots["put_ClearTextPassword"] == RdpControl.PutPassword && slots["put_UIParentWindowHandle"] == RdpControl.PutParentWindow && slots["put_PromptForCredentials"] == RdpControl.PutPromptForCredentials
         && slots["SendKeys"] == RdpControl.SendKeys && slots["put_NegotiateSecurityLayer"] == RdpControl.PutNegotiateSecurity && slots["put_AllowPromptingForCredentials"] == RdpControl.PutAllowPrompting
         && TypeLibrary.Slots("mstscax.dll", RdpControl.Extended)["put_Property"] == RdpControl.PutProperty, "A member is somewhere else.");
+    var drives = TypeLibrary.Slots("mstscax.dll", RdpDrives.CollectionId);
+    var drive = TypeLibrary.Slots("mstscax.dll", RdpDrives.DriveId);
+    Require(slots["put_RedirectDynamicDrives"] == RdpDrives.PutDynamic && slots["get_RedirectDynamicDrives"] == RdpDrives.GetDynamic
+        && slots["get_DriveCollection"] == RdpDrives.GetCollection && drives["RescanDrives"] == RdpDrives.Rescan
+        && drives["get_DriveByIndex"] == RdpDrives.ByIndex && drives["get_DriveCount"] == RdpDrives.GetCount
+        && drive["get_Name"] == RdpDrives.GetName && drive["put_RedirectionState"] == RdpDrives.PutState
+        && drive["get_RedirectionState"] == RdpDrives.GetState, "A drive member is somewhere else.");
+    driveSlotsChecked = true;
 });
 
 Check("The published program asks for version 6 of the common controls", () =>
@@ -159,6 +168,16 @@ Check("What a connection process can open of another is told", () => Probe.Sibli
 // The same in a container as the program starts each connection: under a new name of the product, made and removed as the
 // product does it. The keys, hooks and other attacks that are not measured are left out.
 var containers = new Containers(Path.Combine(results, "check-containers"));
+
+Check("One drive can be selected and cleared in a contained control before any connection", () =>
+{
+    Require(driveSlotsChecked, "Drive member positions were not confirmed.");
+    using var session = new Session(program, "drive selection", container: AppContainer.Create(containers, Containers.NewName()));
+    session.Ready();
+    session.Send("check-drives");
+    var answer = session.Wait(15, "drives checked", "problem", "fatal", "asked");
+    Require(answer.Kind == "drives checked", "The selection did not match the request.");
+});
 
 Check("In a container, a connection process gets no handle of this program but its pipes", () => Isolation.Handles(program, Fact, containers));
 
@@ -446,6 +465,14 @@ void WholeProgram(string part, string at)
         }
         else if (line == "stage escape") MainWindow.Press(0x1B);
         else if (line == "stage next-tab") MainWindow.PressNextTab();
+        else if (line.Split(' ') is ["stage", "full-search", var target])
+        {
+            if (part == "frames" && uint.TryParse(target, out var child) && child != 0 && MainWindow.Focus().Process == child)
+            {
+                MainWindow.PressFullSearch();
+                ran.Add("frames: Ctrl+Alt+Space sent with RDP in front");
+            }
+        }
         else if (line == "stage press-break") MainWindow.PressBreak();
         else if (line == "stage other-program") other = MainWindow.ShowOther(600, 500);
         else if (line.Split(' ') is ["stage", "other-at", var fromLeft, var fromTop]) other = MainWindow.ShowOther(int.Parse(fromLeft), int.Parse(fromTop));

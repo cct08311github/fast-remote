@@ -8,7 +8,7 @@ Windows 用的遠端桌面管理工具，支援 RDP、SSH，之後加上 VNC。.
 
 **主責：** Codex
 
-**工作分支：** `codex/35-log-candidate`（從 `main` 開出，接續 PR #31 的錯誤日誌工作，見 #35）
+**工作分支：** 目前沒有，從最新的 `main` 開新分支
 
 **現況與下一步：** [docs/HANDOFF.md](docs/HANDOFF.md)
 

@@ -242,6 +242,7 @@ internal sealed partial class MainWindow : Window
     private Tab Make(Host host) => host.Protocol switch
     {
         Protocol.Ssh => new SshTab(this, host),
+        Protocol.Vnc => new VncTab(this, host),
         Protocol.Rdp when OperatingSystem.IsWindows() => new RdpTab(this, host),
         _ => new LaterTab(this, host),
     };
@@ -453,7 +454,10 @@ internal sealed partial class MainWindow : Window
                 item.Click += (_, _) =>
                 {
                     Select(tab);
-                    Dispatcher.UIThread.Post(open, DispatcherPriority.Background);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!_closing && _tabs.Contains(terminal) && Current == terminal && terminal.ShowsTerminal) open();
+                    }, DispatcherPriority.Background);
                 };
                 menu.Opening += (_, _) => item.IsEnabled = terminal.ShowsTerminal;
                 return item;
@@ -461,7 +465,10 @@ internal sealed partial class MainWindow : Window
             menu.Items.Add(Item("尋找（Ctrl+Shift+F）", terminal.OpenFind));
             menu.Items.Add(Item("常用指令（Ctrl+Shift+P）", terminal.OpenSnippets));
             var files = new MenuItem { Header = "傳送檔案" };
-            files.Click += (_, _) => Dispatcher.UIThread.Post(terminal.OpenFiles, DispatcherPriority.Background);
+            files.Click += (_, _) => Dispatcher.UIThread.Post(() =>
+            {
+                if (!_closing && _tabs.Contains(terminal)) terminal.OpenFiles();
+            }, DispatcherPriority.Background);
             menu.Items.Add(files);
         }
         if (OperatingSystem.IsWindows() && tab is RdpTab { State: TabState.Connected } remote)
@@ -479,9 +486,29 @@ internal sealed partial class MainWindow : Window
         return head;
     }
 
+    private TextBlock? _returned;
+    internal bool CanReconnect(RdpTab tab) => !_closing && !_closed && _tabs.Contains(tab);
+
+    // A background tab never activates a window to tell the person it has returned.
+    internal void Returned(RdpTab tab)
+    {
+        if (!CanReconnect(tab)) return;
+        var notice = _returned = Look.Text($"已重新連線　{tab.HostName}", Look.Ink, 12, FontWeight.SemiBold);
+        notice.MaxWidth = 220;
+        notice.TextTrimming = TextTrimming.CharacterEllipsis;
+        ShowStatus();
+        DispatcherTimer.RunOnce(() =>
+        {
+            if (_returned != notice) return;
+            _returned = null;
+            if (!_closing) ShowStatus();
+        }, TimeSpan.FromSeconds(8));
+    }
+
     private void ShowStatus()
     {
         _status.Children.Clear();
+        if (_returned is not null) _status.Children.Add(_returned);
         _status.Children.Add(Look.Text($"已連線 {_tabs.Count(t => t.State == TabState.Connected)} 台", Look.Quiet, 12));
         _sharing.Text = Current is { State: not TabState.Ended } shown ? shown.Sharing : "";
         if (Current is not { } tab) return;
@@ -551,6 +578,14 @@ internal sealed partial class MainWindow : Window
             if (_held == e.Key) return;
             _held = e.Key;
             ToggleFullScreen();
+            return;
+        }
+        // Only the frame itself. Ctrl+Alt is also AltGr in a terminal or a field. No added key registration.
+        if (e.Key == Key.Space && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Alt)
+            && sender is Window frame && e.Source == frame && IsFull(frame))
+        {
+            e.Handled = true;
+            SearchFromFrame(frame);
             return;
         }
         if (!control || e.KeyModifiers.HasFlag(KeyModifiers.Alt)) return;
@@ -650,6 +685,8 @@ internal sealed partial class MainWindow : Window
     private void ShowEnding(bool isBusy)
     {
         foreach (var part in _grid.Children) part.IsEnabled = false;
+        foreach (var window in _apart.Values.ToArray()) window.IsEnabled = false;
+        if (_commands is not null) _commands.IsEnabled = false;
         // In the line above the tabs, which no window of a remote desktop covers.
         _banner.Child = Look.Paragraph(isBusy ? "正在停止傳輸並清除暫存檔…" : "正在關閉…", Look.Danger);
         _banner.IsVisible = true;

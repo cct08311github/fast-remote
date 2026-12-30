@@ -2,7 +2,6 @@ using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
-using Avalonia.Input.Platform;
 using Avalonia.Input.TextInput;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
@@ -35,45 +34,22 @@ internal static class SplitSelfTest
 
     /// <param name="tab">A terminal that stays open.</param>
     /// <param name="other">A second one. It is closed on the way, and another one of its host is opened in its place.</param>
-    /// <summary>Puts the list, the size of the window and the clipboard back, however the check ends.</summary>
+    /// <summary>Restores both window and list without reading or writing the desktop clipboard.</summary>
     public static async Task Run(MainWindow window, SshTab tab, SshTab other, string folder, Action<bool, string> require, Action<Window, string> save, Func<int, Task> settle)
     {
         var before = window.Book.Now;
         var (width, height, minWidth, minHeight) = (window.Width, window.Height, window.MinWidth, window.MinHeight);
-        var clipboard = TopLevel.GetTopLevel(window)!.Clipboard!;
-        // The clipboard of the system can be held by another program for a moment.
-        async Task<bool> Clipboard(Func<Task<bool>> act)
-        {
-            for (var i = 0; i < 20; i++)
-            {
-                try
-                {
-                    if (await act()) return true;
-                }
-                catch (Exception problem) when (problem is System.Runtime.InteropServices.COMException or TimeoutException) { }
-                await settle(100);
-            }
-            return false;
-        }
-        string? had = null;
-        await Clipboard(async () => { had = await clipboard.TryGetTextAsync(); return true; });
-        try { await Check(window, tab, other, folder, Clipboard, require, save, settle); }
+        try { await Check(window, tab, other, folder, require, save, settle); }
         finally
         {
-            (window.MinWidth, window.MinHeight, window.Width, window.Height) = (minWidth, minHeight, width, height);
-            window.Book.Change(_ => before);
-            var restored = await Clipboard(async () =>
-            {
-                if (had is null) await clipboard.ClearAsync();
-                else await clipboard.SetTextAsync(had);
-                return true;
-            });
-            require(restored, "The clipboard was not put back.");
+            tab.View.TestPaste = other.View.TestPaste = null;
+            try { (window.MinWidth, window.MinHeight, window.Width, window.Height) = (minWidth, minHeight, width, height); }
+            finally { window.Book.Change(_ => before); }
             await settle(400);
         }
     }
 
-    private static async Task Check(MainWindow window, SshTab tab, SshTab other, string folder, Func<Func<Task<bool>>, Task<bool>> onClipboard,
+    private static async Task Check(MainWindow window, SshTab tab, SshTab other, string folder,
         Action<bool, string> require, Action<Window, string> save, Func<int, Task> settle)
     {
         require(window.Tabs.Count == 2 && window.Tabs.Contains(tab) && window.Tabs.Contains(other), "The check of the split does not start with its two terminals.");
@@ -210,13 +186,8 @@ internal static class SplitSelfTest
         require(!other.View.Focus() && ReferenceEquals(Focused(), had), "Focus() moves the focus to the terminal beside the one in front.");
 
         // A press in the other one chooses it and does nothing else.
-        var clipboard = TopLevel.GetTopLevel(window)!.Clipboard!;
-        var isCopied = await onClipboard(async () =>
-        {
-            await clipboard.SetTextAsync("pasted");
-            return await clipboard.TryGetTextAsync() == "pasted";
-        });
-        require(isCopied, "NOT MEASURED: the clipboard does not take the text for the paste.");
+        tab.View.TestPaste = "wrong terminal";
+        other.View.TestPaste = "pasted";
         foreach (var isReporting in new[] { false, true })
         {
             other.Pretend(isReporting ? "\e[?1000h\e[?1006h" : "\e[?1000l\e[?1006l");

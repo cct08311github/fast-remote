@@ -86,6 +86,7 @@ public sealed partial class Transfer
             try { File.Move(file.Part!, to, overwrite: false); }
             catch (IOException) when (File.Exists(to) || Directory.Exists(to) || new FileInfo(to).LinkTarget is not null) { throw new Failed("同名檔案剛剛出現"); }
         }
+        file.Part = null;
         // A file of size 0 was read to its end, not cut at the size that it had.
         return size > 0 && now.Size > size ? "傳輸期間檔案變大，內容只到開始時的大小" : null;
     }

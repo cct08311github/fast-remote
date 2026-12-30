@@ -120,8 +120,7 @@ internal sealed class SnippetsWindow : SmallWindow
         var text = Snippet.Cleaned(_text.Text ?? "");
         if (text.Trim().Length == 0) { Say("請輸入內容。"); return; }
         if (_edited is null && _book.Now.Snippets.Count >= Snippet.Most) { Say($"最多只能存 {Snippet.Most} 個常用指令。"); return; }
-        var name = (_name.Text ?? "").Trim();
-        if (name.Length == 0) name = text.Trim().Split('\n')[0];
+        var name = Snippet.Title(_name.Text ?? "", text);
         var next = new Snippet { Id = _edited?.Id ?? Guid.NewGuid(), Name = name, Text = text, Group = Scope, RunNow = _runNow.IsChecked == true };
         if (Try(() => _book.Step($"儲存常用指令「{next.Name}」",
             i => i with { Snippets = i.Snippets.Any(s => s.Id == next.Id) ? [.. i.Snippets.Select(s => s.Id == next.Id ? next : s)] : [.. i.Snippets, next] }))) Show(next);

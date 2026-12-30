@@ -357,7 +357,7 @@ internal sealed class Sidebar : Border
                 .. host.Protocol is Protocol.Rdp or Protocol.Ssh ? new (string, Func<Task>)[] { ("用其他帳號連線…", () => _window.OpenAs(Latest(host))) } : [],
                 .. host.Protocol == Protocol.Ssh ? new (string, Func<Task>)[] { ("傳送檔案", () => { _window.OpenFiles(Latest(host), another: false); return Task.CompletedTask; }) } : [],
                 (host.Favorite ? "移出常用" : "放進常用", () => ListCommands.Set(_window, [host.Id], !host.Favorite)), ("編輯…", () => _window.Edit(Latest(host))),
-                .. host.Protocol is Protocol.Rdp or Protocol.Ssh ? new (string, Func<Task>)[] { ("連線設定…", () => _window.EditOptions(Latest(host))) } : [],
+                ("連線設定…", () => _window.EditOptions(Latest(host))),
                 ("搬到群組…", () => ListCommands.Move(_window, [host.Id])), ("加上標籤…", () => ListCommands.Tag(_window, [host.Id], add: true)), ("移除標籤…", () => ListCommands.Tag(_window, [host.Id], add: false)), ("刪除…", () => _window.Remove(host))]);
         if (line.Host is null && _window.Book.Now.SmartGroups.FirstOrDefault(r => r.Id == line.Id) is { } rule)
             return Menu(("編輯規則…", () => _window.EditRule(rule)));

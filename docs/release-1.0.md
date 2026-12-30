@@ -32,13 +32,13 @@
 
 各項的完成範圍以實作與測試為準。動工前再對照 plan.md 的「1.0 版功能」與「比現用軟體多做的事」核對一次。
 
-6. **RDP 補完：** 斷線或主機重新開機後自動重連（設定欄位已有，還沒接上）、「等它回來」、分享磁碟（逐一指定磁碟，不可全部分享）、[預先備好一個連線程序](design/rdp-standby.md)（#4 已通過 Windows 程序檢查，目標電腦的速度待量）。
+6. **RDP 補完。** #26 已接上[自動重連、「等它回來」及逐一分享磁碟](design/rdp-options.md)，待 Windows 與跨機驗證。#4 [預先備好的連線程序](design/rdp-standby.md)已通過 Windows 程序檢查，目標電腦的速度待量。
 7. **VNC：** 檢視與操作、剪貼簿文字、經由 SSH 加密。解碼要用異常資料自動測試。清單與匯入已認得 VNC，還不能連線。複製時加上「不要記錄」標記。
 8. **總覽與多台操作：** 縮圖、整組連線或中斷、開啟程式時列出上次開著的主機。同一組帳號先連一台，成功才連其他台；正式環境每秒最多兩台。
 9. **日常功能：** [批次指令的結果分組](../src/FastRemote.App/CommandWindow.cs)已有[分組與差異測試](../tests/FastRemote.Tests/CommandResultsTests.cs)。待補巡視、工作組合、只看不動、未登出提醒、連線紀錄、主機便條、密碼到期提醒、搜尋不分輸入法、健康一覽。
 10. **外觀：** 深色與跟隨 Windows、設定頁、可調整的快速鍵與清單密度。顏色改用 `fast-common` 的 `look/csharp`。目前固定為淺色。
 11. **全家桶動作：** `search`、`open_item`、`workspace`，格式只看 `fast-common` 的 `protocol/SPEC.md`。`search` 不回傳位址與帳號，可關閉；`open_item` 只選取、不連線。
-12. 全螢幕時測 Ctrl+Alt+空白鍵。收不到就在全螢幕上方的列加「搜尋」按鈕，不改 `KeyboardHookMode`，也不加全域鍵盤攔截。
+12. **全螢幕搜尋。** #29 在主視窗和獨立視窗的全螢幕列加「搜尋」。焦點在視窗本身時，Ctrl+Alt+空白鍵也會開啟搜尋。焦點在終端機或文字欄位時保留原本的 AltGr 輸入。鍵盤在遠端桌面時可按 Ctrl+Shift+K 或點「搜尋」，不改 `KeyboardHookMode`，也不加全域鍵盤攔截。[Windows 檢查](../src/FastRemote.App/FrameLiveTest.cs)記錄遠端桌面取得鍵盤時 Ctrl+Alt+空白鍵能否開啟搜尋，另實際點按兩種視窗的按鈕，核對 Esc 返回原視窗及連線。
 
 「從保險箱取用」帳號不在 1.0 內。
 

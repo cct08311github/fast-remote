@@ -49,12 +49,17 @@ internal sealed partial class MainWindow
     /// </summary>
     public void RefuseEverywhere(Account tried, Tab? asking)
     {
-        if (!Book.Now.IsStillSaved(tried.Id, tried.Secret)) return;
-        // Marked first, so that nothing starts with it in between.
-        Refuse(tried.Id);
-        foreach (var other in _tabs.ToArray())
-            if (other != asking) other.StopRefused(tried);
-        _commands?.StopRefused(tried);
+        // Never mark a replacement. Other attempts with the old password still have to stop.
+        try
+        {
+            if (Book.Now.IsStillSaved(tried.Id, tried.Secret)) Refuse(tried.Id);
+        }
+        finally
+        {
+            foreach (var other in _tabs.ToArray())
+                if (other != asking) other.StopRefused(tried);
+            _commands?.StopRefused(tried);
+        }
     }
 
     private static (string Title, string Text) CloseQuestion(int open, int unfinished, bool busy)

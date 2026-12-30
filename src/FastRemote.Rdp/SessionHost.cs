@@ -167,6 +167,10 @@ public static unsafe class SessionHost
             case "disconnect" when _control!.State != 0: _control.Disconnect(); break;
             case "exit": Win32.DestroyWindow(_window); break;
 #if FASTREMOTE_CHECKS
+            case "check-drives" when _forTests && _shape is null:
+                _control!.CheckDrives();
+                Report("drives checked");
+                break;
             // To try out a sign-in that takes longer than a new size needs to settle.
             case "late" when _forTests: _lateSignIn = command.Width; break;
             // To see the size that the connection starts with: it is not corrected afterwards.

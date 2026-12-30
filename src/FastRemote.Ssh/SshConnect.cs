@@ -26,7 +26,8 @@ internal static class SshConnect
         var problem = SshProblem.Other;
         ConnectionInfo info;
         Func<bool> passwordSent = () => false;
-        try { info = new ConnectionInfo(settings.Host, settings.Port, settings.User, Methods(settings, file, ref passwordSent)) { Timeout = settings.Patience, RetryAttempts = 1 }; }
+        var anotherStep = false;
+        try { info = new ConnectionInfo(settings.Host, settings.Port, settings.User, Methods(settings, file, ref passwordSent, () => anotherStep = true)) { Timeout = settings.Patience, RetryAttempts = 1 }; }
         catch (ArgumentException inner) { throw new SshFailure(SshProblem.Other, "The address or the user name cannot be used.", inner); }
         foreach (var weak in Weak)
         {
@@ -60,6 +61,8 @@ internal static class SshConnect
         catch (Exception inner) when (inner is not OperationCanceledException)
         {
             client.Dispose();
+            if (anotherStep) throw new SshFailure(SshProblem.AnotherStep, "The server requires another sign-in step.", inner)
+                { SignInBegan = signInBegan, PasswordSent = true };
             throw Explain(problem, inner, signInBegan, passwordSent());
         }
         catch
@@ -84,17 +87,35 @@ internal static class SshConnect
         }
     }
 
+    // A partial success is not a refusal. Never present the same password for the next factor.
+    private static AuthenticationResult Checked(AuthenticationResult result, Action anotherStep)
+    {
+        if (result != AuthenticationResult.PartialSuccess) return result;
+        anotherStep();
+        throw new SshAuthenticationException("The server requires another sign-in step.");
+    }
+
+    private sealed class Password(string user, byte[] value, Action anotherStep) : PasswordAuthenticationMethod(user, value)
+    {
+        public override AuthenticationResult Authenticate(Session session) => Checked(base.Authenticate(session), anotherStep);
+    }
+
+    private sealed class Interactive(string user, Action anotherStep) : KeyboardInteractiveAuthenticationMethod(user)
+    {
+        public override AuthenticationResult Authenticate(Session session) => Checked(base.Authenticate(session), anotherStep);
+    }
+
     /// <param name="passwordSent">Set to what tells afterwards whether the password went to the server.</param>
-    private static AuthenticationMethod[] Methods(SshSettings settings, PrivateKeyFile? file, ref Func<bool> passwordSent)
+    private static AuthenticationMethod[] Methods(SshSettings settings, PrivateKeyFile? file, ref Func<bool> passwordSent, Action anotherStep)
     {
         var methods = new List<AuthenticationMethod>();
         if (file is not null) methods.Add(new PrivateKeyAuthenticationMethod(settings.User, file));
         if (settings.Password is { } password)
         {
-            var plain = new PasswordAuthenticationMethod(settings.User, password);
+            var plain = new Password(settings.User, password, anotherStep);
             // Some servers only take the password as the answer to a question. Those that have already refused it do not
             // get it a second time, because that would count as another failed sign-in.
-            var asked = new KeyboardInteractiveAuthenticationMethod(settings.User);
+            var asked = new Interactive(settings.User, anotherStep);
             var answered = false;
             asked.AuthenticationPrompt += (_, questions) =>
             {
