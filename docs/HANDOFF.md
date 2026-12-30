@@ -1,8 +1,8 @@
 # FastRemote 交接
 
-**接力棒：** 可接手（2026-12-30，交給 Codex 主責）。使用者的決定：不限一項任務，目標是發佈正式版。全部剩餘工作與順序在 [release-1.0.md](release-1.0.md)。
+**接力棒：** 進行中，Codex，2026-12-30 11:28（UTC+8）。#35 接手與基線確認。1.0 工作順序見 [release-1.0.md](release-1.0.md)。
 
-**從哪裡接：** 工作分支是 `codex/35-log-candidate`（#35）。fast-common 換版已由 [PR #37](https://github.com/cct08311github/fast-remote/pull/37) 併入（`94edcf6`）。這份交接在 `claude/project-thread-lycjwt`，只比工作分支多文件，先快轉過去再接手。PR #31 仍是草稿，未併入 `main`，內容已包含在工作分支裡。
+**從哪裡接：** 工作分支是 `codex/35-log-candidate`（#35）。[PR #37](https://github.com/cct08311github/fast-remote/pull/37) 已併入（`94edcf6`），交接文件已同步至 `3c11593`。PR #31 仍是草稿，未併入 `main`，內容已包含在工作分支裡。
 
 **審查規則（使用者 2026-12-29）：** 最多三輪，只剩低風險時列清單一次決定，合併和發佈前先問。見 [AGENTS.md](../AGENTS.md) 的「審查與交付」。
 
