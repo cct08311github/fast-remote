@@ -29,12 +29,12 @@ internal abstract class SmallWindow : Window
     protected void Say(string problem) => (Problem.Text, Problem.IsVisible) = (problem, true);
 
     /// <summary>Runs a change of the hosts, and says so when the file cannot be written.</summary>
-    protected bool Try(Action change)
+    protected bool Try(Action change, Stage stage = Stage.SaveHosts)
     {
         try { change(); return true; }
         catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
-            ErrorLog.Error(Stage.SaveHosts, problem);
+            ErrorLog.Error(stage, problem);
             Say("無法儲存：" + problem.Message);
             return false;
         }
@@ -183,7 +183,7 @@ internal sealed class AccountWindow : SmallWindow
                 if (password.Text is { Length: > 0 } text)
                 {
                     if (!OperatingSystem.IsWindows()) { Say("這個系統不能加密儲存密碼。"); return; }
-                    if (!Try(() => secret = Protect(text, id))) return;
+                    if (!Try(() => secret = Protect(text, id), Stage.ProtectPassword)) return;
                 }
                 // A saved password belongs to one user name. Under another one it would only be a failed sign-in.
                 else if (account is { Secret: not null } && Same(account.User, typedUser) && Same(account.Domain, typedDomain)) secret = account.Secret;
