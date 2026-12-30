@@ -24,7 +24,7 @@ Windows 用的遠端桌面管理工具，支援 RDP、SSH，之後加上 VNC。.
 - 主機名稱、IP、帳號與密碼不可放進儲存庫。測試帳號與密碼每次臨時產生。
 - RDP 一律要求 NLA；憑證第一次確認後記住，改變才警告；不提供「不警告就連線」。
 - 強制標籤設定後一定要讀回確認：FAT32 會回報成功，實際沒有標籤。
-- `ime` 檢查成功只代表「無法判定」，不代表中文輸入已通過。
+- 依同一次 `ime` 執行的 `facts.txt` 判讀。Windows 對照框與主程式四個欄位均收到中文，且結論為 `PASSED` 才通過。「無法判定」不可列為通過。
 - 停頓超過上限時先查原因，不可放寬上限。
 - 沒有 PR 時，用 `gh api -X POST repos/{owner}/{repo}/actions/workflows/windows.yml/dispatches -f ref=<分支>` 啟動（等於 `check-release`），`low-sign-in.yml` 同理。同一個提交的 `windows.yml` 要先全部通過，因為它測那次上傳的成品。
 - PR 只在貼標籤時檢查；要再跑一次，把標籤拿掉再貼上：
