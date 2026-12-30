@@ -31,7 +31,7 @@ Windows 用的遠端桌面管理工具，支援 RDP、SSH，之後加上 VNC。.
   - `check`：只跑 `build`。
   - `check-release`：`build`、`ime`、`ssh`。平常 SSH 用 `tools/ssh-check.sh` 在 Linux 檢查；改到輸入相關程式才需要 `ime`。
   - `run-low-sign-in`：同一個提交的 `check-release` 全部通過後才貼。它測的是那次上傳的 `FastRemote-trial`。
-- 出版的提交必須通過 `check-release` 與 `run-low-sign-in`，交付的就是 `run-low-sign-in` 紀錄中那次執行的成品，雜湊要相同。檢查項目不可減少。
+- 交付的正式版 SHA-256 必須與通過正式版檢查的成品相同，並與通過 `check-release`、`run-low-sign-in` 的檢查版來自同一提交、同一次 Windows 建置。依 `pair.sha256` 分別核對兩版所有檔案，檢查項目不可減少。
 - 看執行本身的結果，不要只看 PR 的綠燈：貼其他標籤會產生「略過」的同名工作，可能蓋掉失敗。
 - 同一輪的問題收齊，一次修完再觸發。連續兩次失敗，先在本機查清原因。
 

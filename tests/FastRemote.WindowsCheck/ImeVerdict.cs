@@ -11,6 +11,14 @@ internal enum Verdict { Passed, Failed, Inconclusive }
 /// <summary>The answer of the input method check. No calls to Windows, so that all combinations can be tried anywhere.</summary>
 internal static class ImeVerdict
 {
+    // The release job must distinguish an unavailable input method from success and from a failed check.
+    public static int ExitCode(Verdict verdict) => verdict switch
+    {
+        Verdict.Passed => 0,
+        Verdict.Inconclusive => 3,
+        _ => 1,
+    };
+
     public static Verdict Decide(Box box, Typed program)
     {
         if (box == Box.Broken || program == Typed.Broken) return Verdict.Failed;

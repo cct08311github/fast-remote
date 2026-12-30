@@ -1,15 +1,15 @@
 # FastRemote 交接
 
-**接力棒：** 進行中，Codex，2026-12-30 11:28（UTC+8）接手 #35。目前在 `codex/4-rdp-prewarm`，接續 `codex/39-ssh-regression` 的 `e257f27`。#37 已併入 #35，#31 仍是草稿，內容已包含在 #35。
+**接力棒：** 進行中，Codex，2026-12-30 11:28（UTC+8）接手 #35。目前在 `codex/19-release-verification`，接續 #4 的 `94c1c20` 與 #35 的 `39fbae0`。#37 已併入 #35，#31 仍是草稿，內容已包含在 #35。
 
 **1.0 待審，不可發佈。** 全版審查通過前不合併到 `main`。合併與發佈各自先問。見 [AGENTS.md](../AGENTS.md)、[接力規則](relay.md)、[工作順序](release-1.0.md)與[歷程](handover/README.md)。
 
 ## 現況
 
-- #4 [RDP 備用程序](design/rdp-standby.md) 本機 1,627 項通過，待 Windows 驗收和正式審查。
+- #19 [建置配對與注音驗收](design/input-and-builds.md) 已整合 #4 [RDP 備用程序](design/rdp-standby.md) 與 #35。本機 1,629 項通過，待 Windows 驗收和正式審查。
 - #39 [SSH 操作確認與回歸檢查](handover/ssh.md) `e257f27` [Windows](https://github.com/cct08311github/fast-remote/actions/runs/52686790978) 1,619 項通過，SSH 檢查通過，30 個檔案雜湊相符。IME 無法判定。
 - #22、#38 [鍵盤焦點與分開建置](design/input-and-builds.md) 已在 `81d7b65` 驗收。SDK 10.0.116，本機 1,609 項通過，Windows 與低權限流程完成，30 個檔案雜湊相符。IME 無法判定。低權限登入只在調整協商的檢查版成功，正式版跨機登入未驗證。
-- #35 錯誤日誌已整合到 `a063396`。後續分類修正 `39fbae0` 僅在 #35，1,584 項通過，未包含在上述驗收。fast-common 固定 `f60e38acaaefc259b5db16d2c0125065ba5cc706`，複製後執行 `git submodule update --init`。
+- #35 錯誤日誌的分類修正在 `e88da65` 併入 #19。fast-common 固定 `f60e38acaaefc259b5db16d2c0125065ba5cc706`，複製後執行 `git submodule update --init`。
 - 舊版 `fc6418b` 的 [Windows](https://github.com/cct08311github/fast-remote/actions/runs/52567543023) 和[低權限登入](https://github.com/cct08311github/fast-remote/actions/runs/52571751104)工作成功，但 IME 無法判定。另一版 `04f2c74` 的 [IME](https://github.com/cct08311github/fast-remote/actions/runs/52575927000) 才有主程式欄位輸入成功的證據。
 - 0.1.2 已交付（`5b354be`）。[連線隔離](handover/isolation.md)、[SSH](handover/ssh.md)、[分割畫面](handover/split-view.md) 的歷史證據不能代替新版驗收。
 
@@ -23,7 +23,7 @@
 
 ## 下一步
 
-接續 [release-1.0.md](release-1.0.md)。整合建置分流規則及中文輸入檢查，完成 Windows 驗收，再準備第 5 項第三輪審查。
+接續 [release-1.0.md](release-1.0.md)。核對同一提交的 Windows、SSH、注音與低權限結果，再準備第 5 項第三輪審查。
 
 ## 不可以做
 

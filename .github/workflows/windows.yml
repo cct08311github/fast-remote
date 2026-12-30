@@ -144,13 +144,13 @@ jobs:
           path: artifacts/results-nla
           retention-days: 14
 
-  # Typing Chinese with an input method. A job of its own, so that the others do not get slower. Where the input method
-  # does not work on the computer at all, as in run 51571997308, the job is green and says that nothing was decided.
+  # Only this disposable runner needs the Traditional Chinese input method. Give provisioning its own
+  # 30 minutes in addition to the original job budget. The limits inside the input checks stay the same.
   ime:
     needs: build
     if: github.event_name != 'pull_request' || github.event.label.name == 'check-release'
-    runs-on: windows-latest
-    timeout-minutes: 15
+    runs-on: windows-2025
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -174,9 +174,12 @@ jobs:
       - name: Which program is checked
         shell: pwsh
         run: '"FastRemote.exe sha256 $((Get-FileHash artifacts/trial/FastRemote/FastRemote.exe -Algorithm SHA256).Hash)"'
-      - name: Choose the Bopomofo input method
+      - name: Prepare Traditional Chinese and choose the Bopomofo input method
         # Windows PowerShell, because the commands for languages belong to it.
         shell: powershell
+        timeout-minutes: 30
+        env:
+          FASTREMOTE_IME_RUNNER: ${{ runner.environment }}
         run: ./tools/prepare-ime.ps1
       - name: Type Chinese into the program
         shell: pwsh

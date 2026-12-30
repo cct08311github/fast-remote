@@ -20,6 +20,7 @@
     <Compile Include="../../src/FastRemote.Rdp/AppContainer.cs" />
     <!-- What the Windows checks decide about containers from what they read, without Windows. -->
     <Compile Include="../FastRemote.WindowsCheck/ContainerVerdict.cs" />
+    <Compile Include="../FastRemote.WindowsCheck/ImeVerdict.cs" />
     <Compile Include="../FastRemote.WindowsCheck/ReleaseVerdict.cs" />
     <Compile Include="../FastRemote.WindowsCheck/ReleasePair.cs" />
   </ItemGroup>
