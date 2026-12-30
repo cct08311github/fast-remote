@@ -26,6 +26,17 @@ public sealed class TransferTextTests : IDisposable
     private Task<TransferPlan> Upload(params string[] names) => TransferPlan.Upload(_server, [.. names.Select(At)], "/srv", None);
 
     [Fact]
+    public async Task AnEmptyFolderHasAResultOfItsOwn()
+    {
+        Directory.CreateDirectory(At("empty"));
+        var plan = await Upload("empty");
+        var transfer = new Transfer(plan);
+        await transfer.Run(_server, None);
+        Assert.Equal(RemoteKind.Folder, _server.Nodes["/srv/empty"].Kind);
+        Assert.Contains("完成 1 個資料夾", WorkResult.Of(plan, transfer, false).Line);
+    }
+
+    [Fact]
     public async Task NothingIsReplacedUnlessThePersonSaysSo()
     {
         Local("tree/newer", 3, FakeFiles.Then.AddDays(1));

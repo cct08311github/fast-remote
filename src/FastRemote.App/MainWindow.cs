@@ -153,7 +153,7 @@ internal sealed partial class MainWindow : Window
     {
         if (host.Protocol != Protocol.Ssh) return;
         // Only a tab that is signed in the same way: with another account the rights on the host are others.
-        if (_tabs.OfType<FilesTab>().FirstOrDefault(t => t.Host.Id == host.Id && TabRule.IsSameSignIn(t.Another, t.Typed, another, typed)) is { } open) { Select(open); return; }
+        if (_tabs.OfType<FilesTab>().FirstOrDefault(t => t.Matches(host, another, typed)) is { } open) { Select(open); return; }
         var tab = new FilesTab(this, host, typed) { Another = another };
         Add(tab);
         _justOpened = tab;

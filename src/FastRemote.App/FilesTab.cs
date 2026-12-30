@@ -33,6 +33,8 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         public CancellationTokenSource Stop { get; } = new();
         public TransferPlan? Plan;
         public Transfer? Transfer;
+        /// <summary>Only a yes to a question that actually named production counts for this job.</summary>
+        public bool ConfirmedProduction;
         /// <summary>The connection was lost. It goes on after the next sign-in.</summary>
         public bool IsPaused;
     }
@@ -361,7 +363,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
     /// <summary>For the self-test: a server in memory, and a made-up folder of this computer.</summary>
     public void Pretend(IRemoteFiles files, string? localFolder = null, string user = "demo")
     {
-        Destination = new(Listed.Address, Listed.RealPort, user, "");
+        Destination = new(Listed.Address, Listed.RealPort, user, "", Another ? null : Book.Now.AccountOf(Listed)?.Id);
         if (localFolder is not null)
         {
             _localShown = true;
@@ -526,7 +528,8 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
 
     /// <summary>Whether what a question was about is still so: this tab, this connection and this host.</summary>
     private bool IsStillThere(Link link) =>
-        !_isClosed && _link == link && Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is { } now && Destination is { } at && now.Address == at.Address && now.RealPort == at.Port;
+        !_isClosed && ReferenceEquals(_link, link) && Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is { Protocol: Protocol.Ssh } now
+        && Destination is { } at && now.Address == at.Address && now.RealPort == at.Port;
 
     /// <summary>Waits until this tab may ask, as the sign-in does. False when the question is not wanted any more.</summary>
     private async Task<bool> WaitForTurn(Func<bool> isWanted)
@@ -551,6 +554,12 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
             }
         }
         return isWanted() && Window.MayAsk(this);
+    }
+
+    private string ProductionWarning(TransferPlan plan)
+    {
+        var what = plan.Files.Count > 0 ? $"{plan.Files.Count:N0} 個檔案，共 {FileList.Size(plan.TotalBytes)}" : $"{plan.Folders.Count:N0} 個資料夾";
+        return $"這是正式環境。要上傳到「{Listed.Name}」：{what}。\n目的地：{FileNames.Shown(plan.Root)}";
     }
 
     /// <summary>Plans, asks what has to be asked, and runs.</summary>
@@ -614,13 +623,14 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
                 if (!_isClosed) Over(stop.IsCancellationRequested ? "已取消，沒有傳輸任何東西。" : "沒有開始傳輸：連線或主機在回答前改變了。");
                 return;
             }
-            var what = plan.Files.Count > 0 ? $"{plan.Files.Count:N0} 個檔案，共 {FileList.Size(plan.TotalBytes)}" : $"{plan.Folders.Count:N0} 個資料夾";
-            var warning = isProduction ? $"這是正式環境。要上傳到「{Listed.Name}」：{what}。\n目的地：{FileNames.Shown(plan.Root)}" : null;
+            isProduction |= job.Direction == Direction.Upload && IsProduction;
+            var warning = isProduction ? ProductionWarning(plan) : null;
             var yes = conflicts.Items.Count > 0 ? await ConflictWindow.Ask(Window.Front, conflicts, warning, isUpload: job.Direction == Direction.Upload)
                 : await Ask.Show(Window.Front, "上傳到正式環境？", warning!, "開始上傳", careful: true);
             if (_isClosed) return;
-            if (!yes) { Over("已取消，沒有傳輸任何東西。"); return; }
+            if (!yes || stop.IsCancellationRequested) { Over("已取消，沒有傳輸任何東西。"); return; }
             if (!IsStillThere(link)) { Over("沒有開始傳輸：連線或主機在回答前改變了。"); return; }
+            active.ConfirmedProduction = isProduction;
             conflicts.Apply();
         }
         try { plan.RequireRoom(); }
@@ -653,6 +663,19 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
     private async Task Drive(Active active, Link link)
     {
         var (transfer, stop) = (active.Transfer!, active.Stop.Token);
+        // The list can change while the conflict dialog is open or while a transfer is interrupted.
+        // Both ways of resuming come through this point, before any more data is sent.
+        if (active.Job.Direction == Direction.Upload && !active.ConfirmedProduction && IsProduction)
+        {
+            bool Wanted() => _active == active && !stop.IsCancellationRequested && IsStillThere(link) && active.Job.Destination == Destination;
+            if (!await WaitForTurn(Wanted) ||
+                !await Ask.Show(Window.Front, "上傳到正式環境？", ProductionWarning(active.Plan!), "確認上傳", careful: true) || !Wanted())
+            {
+                if (!_isClosed && _active == active) await Abandon(active, transfer, active.Plan!);
+                return;
+            }
+            active.ConfirmedProduction = true;
+        }
         _pace = new();
         _clock.Restart();
         _timer.Start();
@@ -713,9 +736,11 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
         ShowPanel();
     }
 
-    private async Task GiveUp()
+    private Task GiveUp() => _active is { IsPaused: true, Transfer: { } transfer, Plan: { } plan } active
+        ? Abandon(active, transfer, plan) : Task.CompletedTask;
+
+    private async Task Abandon(Active active, Transfer transfer, TransferPlan plan)
     {
-        if (_active is not { IsPaused: true, Transfer: { } transfer, Plan: { } plan } active) return;
         _active = null;
         await Clean(active, _link);
         if (_isClosed) return;
@@ -885,9 +910,15 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
             RemoteItem[] items = [.. chosen.Select(e => e.Remote).OfType<RemoteItem>()];
             string[] paths = [.. chosen.Select(e => e.Path)];
             WorkCount? count;
+            RemoteDeletion? removal = null;
             try
             {
-                var counting = Task.Run(async () => isLocal ? FileList.CountLocal(paths, stop) : await FileWork.Count(link!.Files, items, stop).ConfigureAwait(false), stop);
+                var counting = Task.Run(async () =>
+                {
+                    if (isLocal) return FileList.CountLocal(paths, stop);
+                    removal = await FileWork.PrepareDelete(link!.Files, items, stop).ConfigureAwait(false);
+                    return removal.Count;
+                }, stop);
                 _deleting = counting;
                 count = await counting;
             }
@@ -906,7 +937,7 @@ internal sealed class FilesTab : SshSignInTab<SftpFiles>
             if (!yes || !IsWanted()) return;
             pane.Working(isLocal ? "正在移到資源回收筒…" : "正在刪除…");
             var owner = Window.Front.TryGetPlatformHandle()?.Handle ?? 0;
-            var deleting = isLocal && OperatingSystem.IsWindows() ? RecycleBin.Move(paths, owner, stop) : Task.Run(() => FileWork.DeleteTree(link!.Files, items, stop));
+            var deleting = isLocal && OperatingSystem.IsWindows() ? RecycleBin.Move(paths, owner, stop) : Task.Run(() => removal!.Delete(stop));
             _deleting = deleting;
             var report = await deleting;
             if (_isClosed) return;

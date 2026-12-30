@@ -33,6 +33,22 @@ public sealed class EdgeRuleTests
     public void OnlyATabWithTheSameSignInIsGoneTo(bool hasAnother, string? hasUser, bool wantsAnother, string? wantsUser, bool same) =>
         Assert.Equal(same, TabRule.IsSameSignIn(hasAnother, hasUser, wantsAnother, wantsUser));
 
+    [Fact]
+    public void AnOpenFileSessionDoesNotMoveWhenDefaultsChange()
+    {
+        var id = Guid.NewGuid();
+        var host = new Host { Id = Guid.NewGuid(), Address = "files.test", Name = "example", Protocol = Protocol.Ssh };
+        var session = new SshDestination(host.Address, host.RealPort, "demo", "", id);
+        Assert.True(session.Matches(host with { Port = 22 }, id, "demo"));
+        Assert.False(session.Matches(host with { Address = "other.test" }, id, "demo"));
+        Assert.False(session.Matches(host with { Port = 2222 }, id, "demo"));
+        Assert.False(session.Matches(host with { Protocol = Protocol.Rdp, Port = 22 }, id, "demo"));
+        Assert.False(session.Matches(host, Guid.NewGuid(), "demo"));
+        Assert.False(session.Matches(host, id, "Demo"));
+        Assert.False(session.Matches(host, id, null));
+        Assert.False(session.Matches(host, null, "demo"));
+    }
+
     private static Snippet Command(string name, string text = "df -h") => new() { Id = Guid.NewGuid(), Name = name, Text = text };
 
     [Fact]
@@ -86,7 +102,7 @@ public sealed class EdgeRuleTests
         server.Folder("/srv/d/closed");
         server.Denied.Add("/srv/d/closed");
         var items = (await server.List("/srv", default)).Items;
-        var count = await FileWork.Count(server, items, default);
+        var count = (await FileWork.PrepareDelete(server, items, default)).Count;
         Assert.NotNull(count);
         Assert.Equal(1, count.Unread);
         Assert.StartsWith("至少 ", count.Amount);

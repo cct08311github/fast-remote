@@ -49,3 +49,11 @@ public static class TabRule
     public static bool IsSameSignIn(bool hasAnother, string? hasUser, bool wantsAnother, string? wantsUser) =>
         hasAnother == wantsAnother && (!wantsAnother || wantsUser is not null && string.Equals(hasUser, wantsUser, StringComparison.Ordinal));
 }
+
+/// <summary>Where an SSH tab actually signed in. A changed default cannot rename that session.</summary>
+public sealed record SshDestination(string Address, int Port, string User, string Keys, Guid? AccountId)
+{
+    public bool Matches(Host requested, Guid? account, string? user) =>
+        requested.Protocol == Protocol.Ssh && requested.Address == Address && requested.RealPort == Port &&
+        account == AccountId && !string.IsNullOrEmpty(user) && User == user;
+}

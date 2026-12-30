@@ -40,6 +40,8 @@ internal abstract class Tab : ISigningIn
     public bool Another { get; set; }
     /// <summary>In such a tab, the user name that was typed last, for the tab and for the next question. Never a password.</summary>
     public string? Typed { get; protected set; }
+    /// <summary>The user of an established session, independent of later edits to the list.</summary>
+    public virtual string? SignedInUser => null;
 #if FASTREMOTE_CHECKS
     /// <summary>For the self-test: whether the attempt under way is one with a saved password.</summary>
     public bool UsesSavedPassword => _sent is not null;

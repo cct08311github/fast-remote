@@ -95,6 +95,9 @@ public sealed record WorkResult(string Line, IReadOnlyList<string> Details)
         details.AddRange(notes);
         details.AddRange(renamed);
         var line = $"完成 {done} 個，略過 {skipped} 個，失敗 {failed} 個";
+        if (transfer.CompletedFolders > 0) line = transfer.Files.Count == 0
+            ? $"完成 {transfer.CompletedFolders} 個資料夾，略過 {skipped} 個，失敗 {failed} 個"
+            : $"{line}，另完成 {transfer.CompletedFolders} 個資料夾";
         if (rest > 0) line += $"，沒有傳 {rest} 個";
         if (cancelled) line = "已取消：" + line;
         else if (transfer.Stopped is { } why) line = why + line;

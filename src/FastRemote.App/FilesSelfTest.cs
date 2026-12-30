@@ -160,7 +160,10 @@ internal static class FilesSelfTest
         var size = (window.Width, window.Height);
         var local = MakeLocal(folder);
         var server = Server();
-        var host = terminal.Host;
+        var account = new Account { Id = Guid.NewGuid(), Protocol = Protocol.Ssh, Name = "example", User = "demo" };
+        var host = terminal.Host with { Account = account.Id };
+        window.Book.Put(account);
+        window.Book.Put(host);
         var tab = new FilesTab(window, host);
         window.Add(tab);
         tab.Pretend(server, local);
@@ -216,6 +219,11 @@ internal static class FilesSelfTest
         window.OpenFiles(host, another: false);
         require(window.Current == tab, "Files for the saved account go to the tab of another one.");
         window.Close(asOther);
+        // Editing the default does not change a session that is already signed in.
+        window.Book.Put(account with { User = "second" });
+        require(!tab.Matches(host, false, null) && tab.SignedInUser == "demo", "An open file session moved to an edited account.");
+        window.Book.Put(account);
+        require(tab.Matches(host, false, null), "The same account no longer matches its open file tab.");
         window.Select(tab);
         require(tab.Local.Items[0].Kind == EntryKind.Folder && tab.Remote.Items.TakeWhile(e => e.Kind == EntryKind.Folder).Count() == 4, "Folders are not first.");
         require(!tab.Remote.Items.Single(e => e.Name.StartsWith("caf", StringComparison.Ordinal)).IsUsable, "A name that is not UTF-8 counts as usable.");
@@ -408,6 +416,53 @@ internal static class FilesSelfTest
         sure?.Close();
         await Until(() => !tab.IsBusy);
         window.Book.Change(_ => inProduction);
+
+        // Changing the group itself, including while another tab has the keyboard.
+        {
+            var group = inProduction.Groups.First(g => g.Id == host.Group);
+            var test = group with { Place = Place.Test };
+            var madeInProduction = new FilesTab(window, host);
+            window.Book.Put(test);
+            window.Add(madeInProduction);
+            madeInProduction.Pretend(Server(), local);
+            require(madeInProduction.IsProduction, "Editing a group erased the original place of a file tab.");
+            window.Close(madeInProduction);
+
+            var pending = new FilesTab(window, host);
+            var source = Server();
+            window.Add(pending);
+            window.Select(pending);
+            pending.Pretend(source, local);
+            require(!pending.IsProduction && await Shows(pending.Local, local) && await Shows(pending.Remote, "/data/demo"),
+                "The file tab for a test host is not ready.");
+            Choose(pending.Local, "notes.txt");
+            Click(pending.UploadButton);
+            window.Select(tab);
+            require(await Until(() => pending.IsWaitingForAnswer), "The conflict question did not wait.");
+            window.Book.Put(group);
+            window.Select(pending);
+            var later = await Comes<ConflictWindow>();
+            require(later is not null && Says(later, "正式環境"), "The question did not use the new place.");
+            if (later is not null) Key(later, Avalonia.Input.Key.Escape);
+            require(await Until(() => !pending.IsBusy), "The conflict question did not close.");
+
+            window.Book.Put(test);
+            source.LoseOnUpload = true;
+            Choose(pending.Local, "安裝包.zip");
+            Click(pending.UploadButton);
+            require(await Until(() => pending.State == TabState.Ended && pending.IsBusy), "The simulated upload did not pause.");
+            var resumed = Server();
+            foreach (var (path, node) in source.Nodes) resumed.Nodes[path] = node;
+            window.Book.Put(group);
+            pending.Pretend(resumed);
+            var resume = await Comes<Ask>();
+            require(resume is not null && Says(resume, "正式環境") && Says(resume, "/data/demo"), "Resuming did not ask about production.");
+            resume?.Close();
+            require(await Until(() => !pending.IsBusy) && !resumed.Nodes.ContainsKey("/data/demo/安裝包.zip"),
+                "A declined upload continued after a change of place.");
+            window.Close(pending);
+            window.Select(tab);
+        }
 
         // Given up while it was being counted, and the connection goes: it was cancelled, and is not planned again.
         var cut = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

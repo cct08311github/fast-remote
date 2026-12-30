@@ -574,7 +574,8 @@ internal static class FileChecks
 
         await check("files: the folder of the check is removed", async () =>
         {
-            var report = await FileWork.DeleteTree(files, [await Item(root)], None);
+            var removal = await FileWork.PrepareDelete(files, [await Item(root)], None);
+            var report = await removal.Delete(None);
             Require(report.Stopped is null, report.Stopped ?? "");
             // The name that is not UTF-8 cannot be said to the server, and the folders around it are left without a line.
             Require(report.Failed.Count == 1, string.Join("; ", report.Failed));

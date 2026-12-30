@@ -58,6 +58,19 @@ internal sealed class FindBar : Border
             if (_isStale && _running is not { IsCompleted: false }) Start();
         });
         _again.Stop();
+        _view.SizeInTextChanged += Resized;
+    }
+
+    private void Resized()
+    {
+        if (!IsVisible) return;
+        // A narrower screen can lose text without receiving any output. Do not show or step through
+        // matches of the old screen while the timer waits for the resize to settle.
+        _stop?.Cancel();
+        (_matches, _current, _found, _more) = ([], null, "", false);
+        _count.Text = Find.Clean(_query.Text ?? "").Length == 0 ? "" : "尋找中…";
+        _view.Mark([], null);
+        Stale();
     }
 
     private static Button Button(string icon, string name, Action click)

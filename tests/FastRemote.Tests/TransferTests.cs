@@ -1088,7 +1088,7 @@ public sealed class TransferTests : IDisposable
         var planning = () => Download("/srv/d");
         if (refused) await Assert.ThrowsAsync<PlanRefused>(planning);
         else Assert.Equal(depth, (await planning()).Folders.Count);
-        var work = async () => await FileWork.Count(_server, await Picked("/srv/d"), None);
+        var work = async () => (await FileWork.PrepareDelete(_server, await Picked("/srv/d"), None)).Count;
         if (refused) await Assert.ThrowsAsync<PlanRefused>(work);
         else Assert.Equal(depth, (await work()).Folders);
     }
@@ -1104,7 +1104,7 @@ public sealed class TransferTests : IDisposable
         _server.Cut.Add("/srv/cut");
         await Assert.ThrowsAsync<PlanRefused>(() => Download("/srv/cut"));
         var cut = await Picked("/srv/cut");
-        await Assert.ThrowsAsync<PlanRefused>(() => FileWork.Count(_server, cut, None));
+        await Assert.ThrowsAsync<PlanRefused>(() => FileWork.PrepareDelete(_server, cut, None));
     }
 
     private void Doomed()
@@ -1117,13 +1117,88 @@ public sealed class TransferTests : IDisposable
     }
 
     [Fact]
+    public async Task AFileAddedWhileTheQuestionIsOpenIsLeftAlone()
+    {
+        _server.Folder("/srv/reports");
+        var items = await Picked("/srv/reports");
+        var removal = await FileWork.PrepareDelete(_server, items, None);
+        Assert.Equal(new WorkCount(1, 0), removal.Count);
+        _server.File("/srv/reports/new.csv", Text("today"));
+        var report = await removal.Delete(None);
+        Assert.Empty(_server.Changes);
+        Assert.Equal(Text("today"), _server.Bytes("/srv/reports/new.csv"));
+        Assert.Contains(report.Failed, item => item.Reason.Contains("重新確認", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ANewRevisionIsNotTheOneConfirmedForRemoval(bool nested, bool sameSize)
+    {
+        const string FileName = "/srv/reports/one.csv";
+        _server.File(FileName, Text("first"));
+        var items = await Picked(nested ? "/srv/reports" : FileName);
+        var removal = await FileWork.PrepareDelete(_server, items, None);
+        Assert.Equal(1, removal.Count.Files);
+        var replacement = _server.File(FileName, Text(sameSize ? "later" : "revision"));
+        if (sameSize) replacement.Modified = FakeFiles.Then.AddMinutes(1);
+        var report = await removal.Delete(None);
+        Assert.Empty(_server.Changes);
+        Assert.Same(replacement, _server.Nodes[FileName]);
+        Assert.Contains(report.Failed, item => item.Reason.Contains("重新確認", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task TheQuestionCoversOnlyTheNamesThatWereCounted()
+    {
+        _server.File("/srv/folder/one", [1]);
+        var items = await Picked("/srv/folder");
+        var removal = await FileWork.PrepareDelete(_server, items, None);
+        _server.Nodes.Remove("/srv/folder/one");
+        _server.File("/srv/folder/two", [1]);
+        var report = await removal.Delete(None);
+        Assert.Empty(_server.Changes);
+        Assert.Contains(report.Failed, f => f.Path == "/srv/folder/two");
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await removal.Delete(None));
+    }
+
+    [Fact]
+    public async Task AnUnreadFolderIsNotIncludedWhenAccessComesBack()
+    {
+        _server.File("/srv/d/closed/note", [1]);
+        _server.Denied.Add("/srv/d/closed");
+        var removal = await FileWork.PrepareDelete(_server, await Picked("/srv/d"), None);
+        Assert.Equal(1, removal.Count.Unread);
+        _server.Denied.Clear();
+        var result = await removal.Delete(None);
+        Assert.Empty(_server.Changes);
+        Assert.Single(result.Failed);
+    }
+
+    [Fact]
+    public async Task AChildChangedAfterListingIsLeftAlone()
+    {
+        _server.File("/srv/d/note", [1]);
+        var removal = await FileWork.PrepareDelete(_server, await Picked("/srv/d"), None);
+        _server.Meanwhile = (action, path) =>
+        {
+            if (action == "find" && path == "/srv/d/note") _server.File(path, [2, 3]);
+        };
+        Assert.Single((await removal.Delete(None)).Failed);
+        Assert.Empty(_server.Changes);
+    }
+
+    [Fact]
     public async Task DeletingRemovesLinksAndNeverWhatTheyLeadTo()
     {
         Doomed();
         var items = await Picked("/srv/doomed", "/srv/link");
-        Assert.Equal(new WorkCount(2, 4), await FileWork.Count(_server, items, None));
+        var removal = await FileWork.PrepareDelete(_server, items, None);
+        Assert.Equal(new WorkCount(2, 4), removal.Count);
         Assert.Empty(_server.Changes);
-        var report = await FileWork.DeleteTree(_server, items, None);
+        var report = await removal.Delete(None);
         Assert.Equal((2, 4), (report.Folders, report.Files));
         Assert.Empty(report.Failed);
         Assert.Equal(["/", "/elsewhere", "/elsewhere/keep", "/srv"], _server.Nodes.Keys.Order(StringComparer.Ordinal));
@@ -1136,10 +1211,10 @@ public sealed class TransferTests : IDisposable
     {
         Doomed();
         var items = await Picked("/srv/doomed");
-        await FileWork.Count(_server, items, None);
+        var removal = await FileWork.PrepareDelete(_server, items, None);
         foreach (var path in _server.Nodes.Keys.Where(path => path.StartsWith(folder + "/", StringComparison.Ordinal)).ToArray()) _server.Nodes.Remove(path);
         _server.Link(folder, "/elsewhere");
-        await FileWork.DeleteTree(_server, items, None);
+        await removal.Delete(None);
         Assert.True(_server.Nodes.ContainsKey("/elsewhere/keep"));
     }
 
@@ -1148,13 +1223,14 @@ public sealed class TransferTests : IDisposable
     {
         Doomed();
         var items = await Picked("/srv/doomed");
+        var removal = await FileWork.PrepareDelete(_server, items, None);
         _server.Meanwhile = (what, path) =>
         {
             if (what != "list" || path != "/srv/doomed/sub") return;
             _server.Nodes.Remove("/srv/doomed/sub/b");
             _server.Link("/srv/doomed/sub", "/elsewhere");
         };
-        var report = await FileWork.DeleteTree(_server, items, None);
+        var report = await removal.Delete(None);
         Assert.True(_server.Nodes.ContainsKey("/elsewhere/keep"));
         Assert.Contains(report.Failed, failed => failed.Reason == "資料夾變成了連結");
     }
@@ -1169,7 +1245,8 @@ public sealed class TransferTests : IDisposable
             new("../victim", "/srv/victim", RemoteKind.File, 1, FakeFiles.Then, 420, 0, 0),
             new("x", "/srv/victim", RemoteKind.File, 1, FakeFiles.Then, 420, 0, 0),
         ];
-        var report = await FileWork.DeleteTree(_server, await Picked("/srv/bad"), None);
+        var removal = await FileWork.PrepareDelete(_server, await Picked("/srv/bad"), None);
+        var report = await removal.Delete(None);
         Assert.True(_server.Nodes.ContainsKey("/srv/victim"));
         Assert.Equal(2, report.Failed.Count);
     }
@@ -1180,12 +1257,14 @@ public sealed class TransferTests : IDisposable
         Doomed();
         var items = await Picked("/srv/doomed");
         _server.Denied.Add("/srv/doomed/a");
-        var report = await FileWork.DeleteTree(_server, items, None);
+        var removal = await FileWork.PrepareDelete(_server, items, None);
+        var report = await removal.Delete(None);
         // The folder around what is left is neither tried nor counted, and adds no line of its own.
         Assert.Equal((1, 2), (report.Folders, report.Files));
         Assert.Equal([new LeftOut("/srv/doomed/a", "沒有權限")], report.Failed);
+        var again = await FileWork.PrepareDelete(_server, items, None);
         _server.LoseAt = _server.Steps + 1;
-        Assert.Equal("連線中斷", (await FileWork.DeleteTree(_server, items, None)).Stopped);
+        Assert.Equal("連線中斷", (await again.Delete(None)).Stopped);
     }
 
     [Fact]
@@ -1193,9 +1272,10 @@ public sealed class TransferTests : IDisposable
     {
         _server.File("/srv/x", Text("x"));
         var items = await Picked("/srv/x");
+        var removal = await FileWork.PrepareDelete(_server, items, None);
         _server.Nodes.Remove("/srv/x");
         _server.File("/srv/x/precious", Text("p"));
-        var report = await FileWork.DeleteTree(_server, items, None);
+        var report = await removal.Delete(None);
         Assert.Single(report.Failed);
         Assert.Empty(_server.Changes);
     }

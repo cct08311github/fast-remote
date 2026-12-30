@@ -43,7 +43,7 @@ public sealed class TransferPlan
 {
     internal const int MostDeep = 64, MostEntries = 200_000, MostNamesTried = 100;
     // Of all paths of a plan together, which names from a server could make huge.
-    private const long MostPathCharacters = 64_000_000;
+    internal const long MostPathCharacters = 64_000_000;
 
     private readonly List<PlannedFolder> _folders = [];
     private readonly List<PlannedFile> _files = [];

@@ -72,6 +72,20 @@ internal static class TerminalSelfTest
         await settle(200);
         require(!find.IsVisible && Focused(view) && view.Matches.Count == 0 && sent.Length == 0, "Escape does not close the search.");
 
+        // Zooming narrows a quiet screen. No new output arrives to start another search.
+        tab.Pretend("\ec\e[3J" + new string('a', Size().Columns - 7) + "at-end");
+        find.Open("at-end");
+        await settle(800);
+        require(find.Counted == "1 / 1", "The match near the edge was missing before the resize.");
+        var wide = Size().Columns;
+        view.Zoom(6);
+        require(Size().Columns < wide - 7 && view.Matches.Count == 0, "The narrower screen kept the old matches.");
+        await settle(1200);
+        require(find.Counted == "找不到" && view.CurrentMatch is null, $"The search after a resize says {find.Counted}.");
+        Key(find.Box, Avalonia.Input.Key.Escape);
+        view.ZoomBack();
+        await settle(200);
+
         // A line that was too long is copied as one.
         view.ScrollTo(0);
         var (columns, _) = Size();

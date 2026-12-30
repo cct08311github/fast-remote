@@ -1,11 +1,12 @@
 # FastRemote 交接
 
-**接力棒：** 進行中，Codex，2026-12-30 11:28（UTC+8）接手 #35。目前在 `codex/38-release-builds`，接續 `codex/22-keyboard-focus` 的 `b5d2b1a`。#37 已併入 #35，#31 仍是草稿，內容已包含在 #35。
+**接力棒：** 進行中，Codex，2026-12-30 11:28（UTC+8）接手 #35。目前在 `codex/39-ssh-regression`，接續 `codex/38-release-builds` 的 `a5d1e04`。#37 已併入 #35，#31 仍是草稿，內容已包含在 #35。
 
 **1.0 待審，不可發佈。** 全版審查通過前不合併到 `main`。合併與發佈各自先問。見 [AGENTS.md](../AGENTS.md)、[接力規則](relay.md)、[工作順序](release-1.0.md)與[歷程](handover/README.md)。
 
 ## 現況
 
+- #39 [SSH 操作確認與回歸檢查](handover/ssh.md) 本機 1,619 項通過。Windows 及正式審查待做。
 - #22、#38 [鍵盤焦點與分開建置](design/input-and-builds.md) 已在 `81d7b65` 驗收。SDK 10.0.116，本機 1,609 項通過，Windows 與低權限流程完成，30 個檔案雜湊相符。IME 無法判定。低權限登入只在調整協商的檢查版成功，正式版跨機登入未驗證。
 - #35 錯誤日誌已整合到 `a063396`。後續分類修正 `39fbae0` 僅在 #35，1,584 項通過，未包含在上述驗收。fast-common 固定 `f60e38acaaefc259b5db16d2c0125065ba5cc706`，複製後執行 `git submodule update --init`。
 - 舊版 `fc6418b` 的 [Windows](https://github.com/cct08311github/fast-remote/actions/runs/52567543023) 和[低權限登入](https://github.com/cct08311github/fast-remote/actions/runs/52571751104)工作成功，但 IME 無法判定。另一版 `04f2c74` 的 [IME](https://github.com/cct08311github/fast-remote/actions/runs/52575927000) 才有主程式欄位輸入成功的證據。
@@ -21,7 +22,7 @@
 
 ## 下一步
 
-接續 [release-1.0.md](release-1.0.md) 第 2 項，待確認交付雜湊規則。第 4 項非公開清單須先向使用者確認並完成，才能送第 5 項第三輪審查。#22、#38 尚未正式送審。
+接續 [release-1.0.md](release-1.0.md)。第 2 項待確認交付雜湊規則。完成 #39 驗收及第 4 項非公開清單後，才能送第 5 項第三輪審查。#22、#38、#39 尚未正式送審。
 
 ## 不可以做
 
