@@ -76,13 +76,18 @@ internal abstract class Tab : ISigningIn
     /// <summary>Signs in, also a second time. Uses the host as it is in the list now.</summary>
     public void Connect()
     {
+        if (PrepareAttempt()) ConnectNow();
+    }
+
+    protected bool PrepareAttempt()
+    {
         var now = Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) ?? Host;
         // A tab speaks one protocol, and so does an account.
-        if (now.Protocol != Host.Protocol) { Window.Close(this); if (!Another && !IsFiles) Window.Open(now, byPerson: false); return; }
+        if (now.Protocol != Host.Protocol) { Window.Close(this); if (!Another && !IsFiles) Window.Open(now, byPerson: false); return false; }
         Host = now;
         NothingSent = true;
         (_sent, _proving, _attempt, _dontWait) = (null, false, null, false);
-        ConnectNow();
+        return true;
     }
 
     /// <summary>After each change of the list. A tab that is signed in already stays as it is.</summary>
@@ -100,6 +105,7 @@ internal abstract class Tab : ISigningIn
     protected void RaiseChanged() => Changed?.Invoke();
 
     protected virtual void AfterListChanged() { }
+    protected virtual void RestartAfterChange() => Connect();
     /// <summary>Stops what is under way. Nothing is shown here.</summary>
     protected virtual void CancelAttempt() { }
     protected abstract void ConnectNow();
@@ -167,7 +173,7 @@ internal abstract class Tab : ISigningIn
             case SavedSend.StartAgain:
                 // Other tabs must not wait for a turn that this attempt gives up.
                 Window.SignIns.Over(this, true);
-                Connect();
+                RestartAfterChange();
                 return false;
             default:
                 return MayStillSend(account);
@@ -227,7 +233,7 @@ internal abstract class Tab : ISigningIn
         // The host as it is now: it can have been changed since the attempt began. The caller says that it was deleted.
         if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } listed) return null;
         // A tab speaks one protocol, so another one takes its place.
-        if (listed.Protocol != Host.Protocol) { Connect(); return null; }
+        if (listed.Protocol != Host.Protocol) { RestartAfterChange(); return null; }
         Host = listed;
         if (Another) return (null, false);
         var account = Book.Now.AccountOf(Host);
@@ -289,7 +295,7 @@ internal abstract class Tab : ISigningIn
             // What would be asked is about the host and the account as they were.
             if (now.Protocol != Host.Protocol || now.Address != Host.Address || now.RealPort != Host.RealPort || now.KeyFile != Host.KeyFile || !Another && !ReferenceEquals(Book.Now.AccountOf(now), account))
             {
-                Connect();
+                RestartAfterChange();
                 return false;
             }
             Host = now;
@@ -324,7 +330,7 @@ internal abstract class Tab : ISigningIn
                 else NotSent($"另一台主機的登入沒有明確結果，不能確定帳號「{account.Name}」的密碼是否正確。為了避免連續失敗而鎖住帳號，這台沒有自動連線。", Again("連線"));
                 return false;
             }
-            if (Book.Now.AllowanceFor(host) != Book.Now.AllowanceFor(Host) || !Book.Now.MaySendPassword(host)) { Connect(); return false; }
+            if (Book.Now.AllowanceFor(host) != Book.Now.AllowanceFor(Host) || !Book.Now.MaySendPassword(host)) { RestartAfterChange(); return false; }
             var now = Book.Now.AccountOf(Host);
             if (now?.Refused == true || Window.SignIns.IsRefused(account.Id))
             {
@@ -332,7 +338,7 @@ internal abstract class Tab : ISigningIn
                 return false;
             }
             // The account was edited in the meantime.
-            if (!ReferenceEquals(now, account)) { Connect(); return false; }
+            if (!ReferenceEquals(now, account)) { RestartAfterChange(); return false; }
         }
         // The list can have changed, and another tab can have heard a refusal, since the question about the password.
         if (!MayStillSendHere(account)) return false;

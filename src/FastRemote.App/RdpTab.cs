@@ -47,13 +47,25 @@ internal sealed partial class RdpTab : Tab
 
     protected override Control Screen => _view;
 
-    protected override async void ConnectNow()
+    protected override void ConnectNow() => StartAttempt(null);
+
+    private async void StartAttempt(RdpReturn? request)
     {
+        var handedToStart = false;
         try
         {
             var began = System.Diagnostics.Stopwatch.GetTimestamp();
+            EndWait();
             EndProcess();
             (_wanted, _next) = (false, null);
+            _cameBack = request is not null;
+            if (request is not null)
+            {
+                _trial = null;
+                _waiting = request;
+                _waitTime.Restart();
+                Sharing = "";
+            }
             var turn = ++_turn;
             // A question that is still open belongs to the try before this one.
             _asking?.Drop();
@@ -68,9 +80,12 @@ internal sealed partial class RdpTab : Tab
             // behind another one or in a minimized window may get none, so this does not wait for long.
             for (var i = 0; i < 40 && LaidOut() is null; i++) await Task.Delay(50);
             if (turn != _turn || !await CheckCertificate(turn)) return;
-            var answer = await Credentials(() => turn == _turn);
+            if (!Wanted(turn)) return;
+            // Stop counting network time but keep the target bound through dialogs, the sign-in queue and Start.
+            _waitTime.Stop();
+            var answer = await Credentials(() => Wanted(turn));
             // The tab was closed or connected again while the question was open.
-            if (turn != _turn) return;
+            if (!Wanted(turn)) return;
             if (answer is not { } sign)
             {
                 if (!IsListed) { SayDeleted(); return; }
@@ -86,7 +101,7 @@ internal sealed partial class RdpTab : Tab
             {
                 saved = false;
                 typed = await AskHere(account);
-                if (turn != _turn) return;
+                if (!Wanted(turn)) return;
                 if (typed is null)
                 {
                     ShowCard("尚未連線", "沒有送出任何帳號或密碼。", Again("連線"));
@@ -101,10 +116,12 @@ internal sealed partial class RdpTab : Tab
                     Set(TabState.Ended, "已刪除");
                     return;
                 }
-                if (listed.Protocol != Host.Protocol || listed.Address != Host.Address || listed.RealPort != Host.RealPort) { Connect(); return; }
+                if (listed.Protocol != Host.Protocol || listed.Address != Host.Address || listed.RealPort != Host.RealPort) { RestartAfterChange(); return; }
                 if (typed.Keep && Keep(typed) is { } kept) (account, saved, typed) = (kept, true, null);
             }
-            if (saved && !await MayTry(account!, () => turn == _turn, waitingForProcess: true)) return;
+            if (!Wanted(turn)) return;
+            if (saved && !await MayTry(account!, () => Wanted(turn), waitingForProcess: true)) return;
+            if (!Wanted(turn)) return;
             (_account, _savedPassword, _wasIn) = (account, saved, false);
             _next = new ConnectionSettings
             {
@@ -115,7 +132,9 @@ internal sealed partial class RdpTab : Tab
             _trial.Attempt = began;
             _wanted = true;
             Set(TabState.Connecting, "連線中");
+            if (!Wanted(turn)) return;
             ShowScreen();
+            handedToStart = true;
             Start();
         }
         catch (Exception problem) when (problem is not OutOfMemoryException)
@@ -123,6 +142,7 @@ internal sealed partial class RdpTab : Tab
             ErrorLog.Error(Stage.StartRdp, problem);
             Fail(problem.Message);
         }
+        finally { if (!handedToStart && request is not null && request == _waiting) EndWait(); }
     }
 
     /// <summary>
@@ -171,6 +191,11 @@ internal sealed partial class RdpTab : Tab
             Array.Clear(text);
         }
         var next = isSame ? account! with { Secret = secret, Refused = false } : new Account { Id = id, Name = typed.User, User = typed.User, Domain = typed.Domain, Protocol = Protocol.Rdp, Secret = secret };
+        if (_waiting is { } request && (!typed.Keep || !request.ExpectKept(Book.Now, next, Window.SignIns.IsRefused)))
+        {
+            StopWait("連線資料已變更，請重新確認。");
+            return null;
+        }
         // In one step, so that the new password is never saved while another host may still get it without a question.
         Book.Change(i => i.WithTypedPassword(next, host.Id));
         Window.SignIns.NewPassword(id);
@@ -181,6 +206,7 @@ internal sealed partial class RdpTab : Tab
     protected override void CancelAttempt()
     {
         _turn++;
+        EndWait();
         _looking?.Cancel();
         (_wanted, _next, _account) = (false, null, null);
         EndProcess();
@@ -213,9 +239,10 @@ internal sealed partial class RdpTab : Tab
                 (_wanted, _next) = (true, settings);
                 return;
             }
+            if (!Wanted(turn)) return;
             if (_savedPassword && !MayStillSendHere(_account!)) return;
             if (!IsStillAt(settings.Host, settings.Port)) return;
-            if (!IsChecked(settings.Host, settings.Port)) { Connect(); return; }
+            if (!IsChecked(settings.Host, settings.Port)) { RestartAfterChange(); return; }
             // Here and not when the sign-in was decided on: what is shared is what the list says as it goes out.
             settings = settings.With(Book.Now.SettingsToSend(Host));
             Sharing = SettingText.Sharing(settings.Clipboard, settings.Printers, settings.SerialPorts, settings.SmartCards, settings.Drives);
@@ -243,6 +270,8 @@ internal sealed partial class RdpTab : Tab
 #if FASTREMOTE_CHECKS
             if (_windowOnly) return;
 #endif
+            if (!Wanted(turn) || starting.IsCancellationRequested) return;
+            EndWait();
             NothingSent = false;
             mine.Send(new SessionCommand("connect") { Settings = settings });
         }
@@ -264,6 +293,7 @@ internal sealed partial class RdpTab : Tab
         finally
         {
             if (_starting == starting) _starting = null;
+            if (turn == _turn && !_wanted && _waiting is not null) EndWait();
         }
     }
 
@@ -348,7 +378,8 @@ internal sealed partial class RdpTab : Tab
             case "signed in" when ReportRule.SignedIn(State == TabState.Connecting):
                 _wasIn = true;
                 _trial!.SignedIn = _trial.Clock.ElapsedMilliseconds;
-                Set(TabState.Connected, "已連線");
+                Set(TabState.Connected, _cameBack ? "已重新連線" : "已連線");
+                if (_cameBack) Window.Returned(this);
                 // Not while a search or a question is in front. The main window gives the keyboard on when it comes back.
                 if (Window.Current == this && Window.FrontIsActive)
                 {
@@ -392,6 +423,7 @@ internal sealed partial class RdpTab : Tab
                 Set(State, _failure);
                 break;
             case "disconnected":
+                var endedTurn = _turn;
                 var wasConnecting = State == TabState.Connecting;
                 EndProcess();
                 // These codes mean that there was no connection at all. A timeout is not one: it can come after the password.
@@ -410,14 +442,17 @@ internal sealed partial class RdpTab : Tab
                     if (report.Extended != 0) ErrorLog.Error(Stage.RdpDisconnectedMore, report.Extended);
                 }
                 if (ReportRule.Refuses(wrongPassword, wasConnecting, _savedPassword) && _account is { } tried) Refuse(tried);
+                var resume = RdpReturn.CanResume(report.Code, report.Extended, _wasIn && State == TabState.Connected, _savedPassword, Another)
+                    ? new RdpReturn(Host, _account, automatic: true) : null;
                 _account = null;
                 _trial!.End = $"{report.Code}/{report.Extended}";
                 // An own address that is not a loopback one is not refused beforehand: not measured.
                 if (LoopbackRule.IsOwnUnreached(report.Code, _wasIn, IsContained, () => ThisComputer.Is(Host.Address))) SayLoopback();
                 else
                 {
-                    ShowCard(title, text, Again());
+                    Offer(title, text, RdpReturn.MayOfferWait(report.Code, report.Extended));
                     Set(TabState.Ended, title);
+                    if (endedTurn == _turn && resume is not null && Current(resume) && PrepareAttempt()) StartAttempt(resume);
                 }
                 break;
             case "problem" or "fatal":
@@ -514,6 +549,7 @@ internal sealed partial class RdpTab : Tab
     public override void Close()
     {
         _turn++;
+        EndWait();
         _asking?.Drop();
         _looking?.Cancel();
         (_wanted, _next) = (false, null);

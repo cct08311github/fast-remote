@@ -479,9 +479,29 @@ internal sealed partial class MainWindow : Window
         return head;
     }
 
+    private TextBlock? _returned;
+    internal bool CanReconnect(RdpTab tab) => !_closing && !_closed && _tabs.Contains(tab);
+
+    // A background tab never activates a window to tell the person it has returned.
+    internal void Returned(RdpTab tab)
+    {
+        if (!CanReconnect(tab)) return;
+        var notice = _returned = Look.Text($"已重新連線　{tab.HostName}", Look.Ink, 12, FontWeight.SemiBold);
+        notice.MaxWidth = 220;
+        notice.TextTrimming = TextTrimming.CharacterEllipsis;
+        ShowStatus();
+        DispatcherTimer.RunOnce(() =>
+        {
+            if (_returned != notice) return;
+            _returned = null;
+            if (!_closing) ShowStatus();
+        }, TimeSpan.FromSeconds(8));
+    }
+
     private void ShowStatus()
     {
         _status.Children.Clear();
+        if (_returned is not null) _status.Children.Add(_returned);
         _status.Children.Add(Look.Text($"已連線 {_tabs.Count(t => t.State == TabState.Connected)} 台", Look.Quiet, 12));
         _sharing.Text = Current is { State: not TabState.Ended } shown ? shown.Sharing : "";
         if (Current is not { } tab) return;

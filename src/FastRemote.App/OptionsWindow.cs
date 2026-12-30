@@ -73,6 +73,8 @@ internal sealed class OptionsWindow : SmallWindow
             Add(Option.MenuAnimation, "選單動畫", s => s.MenuAnimation, (o, v) => o with { MenuAnimation = v }, both, OnOff);
 
             Section("進階");
+            Add(Option.Reconnect, "斷線後自動重連", s => s.Reconnect, (o, v) => o with { Reconnect = v }, both, OnOff,
+                "只在已用儲存的帳號登入後，遇上網路中斷或主機重開時等候。最多等十分鐘，登入被拒就停止。");
             Add(Option.AdminSession, "管理工作階段", s => s.AdminSession, (o, v) => o with { AdminSession = v }, both, OnOff, "用於伺服器維護；在遠端桌面工作階段主機上，時區與隨插即用裝置轉向等功能會停用。");
         }
         if (forTerminal) Terminal();

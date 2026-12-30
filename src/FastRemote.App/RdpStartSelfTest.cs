@@ -1,5 +1,8 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using FastRemote.Core;
 
 namespace FastRemote.App;
@@ -70,6 +73,10 @@ internal static class RdpStartSelfTest
         var id = spare.Id;
         var a = await Add(0);
         var b = await Add(1);
+        var focused = window.FocusManager?.GetFocusedElement();
+        window.Returned(a);
+        if (window.Current != b || window.FocusManager?.GetFocusedElement() != focused)
+            throw new InvalidOperationException("A return notice moved the selection or took the keyboard.");
         var both = Task.WhenAll(Ready(a), Ready(b));
         var clock = Stopwatch.StartNew();
         var first = a.CheckWindowOnly();
@@ -110,6 +117,116 @@ internal static class RdpStartSelfTest
         await Spare();
         if (closed.ProcessId is not null || e.ProcessId != 0)
             throw new InvalidOperationException("An attempt outlived its closed tab.");
+        await Waiting(window);
+        await Queued(window);
+        Kept(window);
         Console.WriteLine("fact RDP standby: hit, separate processes, replacement after exit, reconnect and close passed, exiting with a spare");
+    }
+
+    private static void Kept(MainWindow window)
+    {
+        var original = window.Book.Now;
+        foreach (var existing in new[] { false, true })
+        {
+            var account = new Account { Id = Guid.NewGuid(), Name = "儲存測試", User = "sample" };
+            var host = new Host { Id = Guid.NewGuid(), Name = "等候儲存測試", Address = "waiting.invalid", Account = existing ? account.Id : null };
+            RdpTab? tab = null;
+            try
+            {
+                window.Book.Change(i => i with { Accounts = [.. i.Accounts, account], Hosts = [.. i.Hosts, host] });
+                tab = new RdpTab(window, host);
+                window.Add(tab);
+                var id = Guid.NewGuid();
+                var secret = Secrets.Protect("Made-up-" + Guid.NewGuid().ToString("N"), id.ToString());
+                if (!tab.CheckKeptOnly(new TypedSignIn(account.User, "", id, secret, Keep: true))
+                    || window.Book.Now.AccountOf(tab.Host)?.Id != (existing ? account.Id : id))
+                    throw new InvalidOperationException("Saving the answer cancelled its own wait.");
+                window.Book.Put(tab.Host with { Port = 3391 });
+                if (tab.Detail != "已停止等待" || tab.ProcessId != 0 || !tab.NothingSent)
+                    throw new InvalidOperationException("Saving the answer let a wait follow another edit.");
+            }
+            finally
+            {
+                if (tab is not null) window.Close(tab);
+                window.Book.Change(_ => original);
+            }
+        }
+    }
+
+    private sealed record First(string HostName) : ISigningIn;
+
+    private static async Task Queued(MainWindow window)
+    {
+        var original = window.Book.Now;
+        foreach (var edit in new[] { "address", "port", "account", "disabled" })
+        {
+            var account = new Account { Id = Guid.NewGuid(), Name = "輪次", User = "sample", Secret = [1] };
+            var host = new Host { Id = Guid.NewGuid(), Name = "等候測試", Address = "waiting.invalid", Account = account.Id, Options = new() { Reconnect = true } };
+            var first = new First("第一台");
+            RdpTab? tab = null;
+            try
+            {
+                window.Book.Change(i => i with { Accounts = [.. i.Accounts, account], Hosts = [.. i.Hosts, host] });
+                host = host with { Allowed = window.Book.Now.AllowanceFor(host) };
+                window.Book.Put(host);
+                tab = new RdpTab(window, host);
+                window.Add(tab);
+                if (window.SignIns.Before(account.Id, first) is not null) throw new InvalidOperationException("Another first turn is left over.");
+                var queued = tab.CheckReturnTurnOnly(account);
+                if (queued.IsCompleted || tab.Detail != "等待中") throw new InvalidOperationException("The returning tab skipped the queue.");
+                window.Book.Put(edit switch
+                {
+                    "address" => host with { Address = "changed.invalid" },
+                    "port" => host with { Port = 3391 },
+                    "account" => host with { Account = null },
+                    _ => host with { Options = new() { Reconnect = false } },
+                });
+                if (tab.State != TabState.Ended) throw new InvalidOperationException($"A queued return survived {edit}.");
+                window.SignIns.Worked(account.Id);
+                if (await queued.WaitAsync(TimeSpan.FromSeconds(2)) || tab.State != TabState.Ended || tab.ProcessId != 0 || !tab.NothingSent)
+                    throw new InvalidOperationException($"The queued return restarted after {edit}.");
+            }
+            finally
+            {
+                window.SignIns.Over(first, true);
+                if (tab is not null) window.Close(tab);
+                window.Book.Change(_ => original);
+            }
+        }
+        Console.WriteLine("fact RDP return: changes while queued for another sign-in cancelled the wait before sending");
+    }
+
+    private static async Task Waiting(MainWindow window)
+    {
+        var original = window.Book.Now;
+        var host = new Host { Id = Guid.NewGuid(), Name = "等候測試", Address = "waiting.invalid" };
+        var tab = new RdpTab(window, host);
+        try
+        {
+            window.Book.Change(i => i with { Hosts = [.. i.Hosts, host] });
+            window.Add(tab);
+            var first = tab.CheckWaitOnly();
+            if (first.IsCompleted) throw new InvalidOperationException("The tab did not wait.");
+            var stop = tab.Content.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "停止等待");
+            stop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var soon = TimeSpan.FromSeconds(1);
+            if (await first.WaitAsync(soon) || tab.State != TabState.Ended) throw new InvalidOperationException("Stop did not end the wait.");
+
+            var second = tab.CheckWaitOnly();
+            if (second.IsCompleted) throw new InvalidOperationException("The next wait did not start.");
+            window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == host.Id ? h with { Port = 3390 } : h)] });
+            if (await second.WaitAsync(soon) || tab.State != TabState.Ended) throw new InvalidOperationException("A wait followed an edit.");
+            window.Book.Change(i => i with { Hosts = [.. i.Hosts.Select(h => h.Id == host.Id ? host : h)] });
+            var third = tab.CheckWaitOnly();
+            if (third.IsCompleted) throw new InvalidOperationException("The last wait did not start.");
+            window.Close(tab);
+            if (await third.WaitAsync(soon) || tab.ProcessId != 0 || !tab.NothingSent) throw new InvalidOperationException("Closing the tab did not end its wait.");
+            Console.WriteLine("fact RDP return: stop, changed destination, close and background notice passed without a connection");
+        }
+        finally
+        {
+            window.Close(tab);
+            window.Book.Change(_ => original);
+        }
     }
 }

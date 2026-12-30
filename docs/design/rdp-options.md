@@ -8,8 +8,19 @@
 
 [分頁](../../src/FastRemote.App/RdpTab.cs)在送出前重讀主機和群組設定。[連線程序](../../src/FastRemote.Rdp/RdpDrives.cs)關閉整批轉向與後續插入的磁碟，重新列出控制項認得的磁碟，先逐一取消，再只選取指定的代號。代號不足、重複、讀回的狀態不符或控制項不支援時停止，不會改成全部分享或改用更高權限。
 
+## 斷線後接回
+
+「進階」裡的「斷線後自動重連」沿用群組設定，原有預設值為開啟。它只適用於已用核准的儲存帳號登入、接著遇上網路中斷或主機關機及重開的工作階段。暫用其他帳號、手動登出、管理員中斷、登入或原則拒絕、加密與畫面解壓縮錯誤都不會觸發自動重連。
+
+在無法連上主機或連線逾時的分頁，可以按「等它回來」只等這一台。即使關閉自動重連也可單獨要求等候。等候間隔依序為 3、5、10、20 秒，接著每隔 30 秒再試，最多等十分鐘。按「停止等待」、關閉分頁、刪除主機或改變目的地與帳號都會停止。等待中的自動重連也可從連線設定關閉。
+
+每次仍走[原本的憑證核對](../../src/FastRemote.App/RdpCertificate.cs)。只有主機無法連上或逾時才繼續等候，不會重複送密碼。最後一次核對最多只用剩餘的時間。主機可用後依原有規則核對身分及登入，憑證變更時仍須確認。若還在等同帳號另一台先登入，原主機和帳號的限制會保留到送出前。以臨時帳號要求等候時，不使用清單上儲存的帳號。工作階段接回時，主視窗下方會顯示主機名稱，不切換分頁。
+
+[斷線原因分類](../../src/FastRemote.Core/RdpReturn.cs)依據 Microsoft 的 [OnDisconnected](https://learn.microsoft.com/windows/win32/termserv/imstscaxevents-ondisconnected)、[ExtendedDisconnectReasonCode](https://learn.microsoft.com/windows/win32/termserv/extendeddisconnectreasoncode) 及 [Set Error Info PDU Data](https://learn.microsoft.com/openspecs/windows_protocols/ms-rdpbcgr/a21a1bd9-2303-49c1-90ec-3932435c248c)。間隔由程式安排。
+
 ## 驗證範圍
 
 - [單元測試](../../tests/FastRemote.Tests/DriveSelectionTests.cs)使用合成清單，涵蓋分享範圍、設定變動和回讀不符。
 - Windows 檢查先比對系統的型別程式庫，再用未連線的低權限控制項選取及取消單一磁碟。設定視窗另驗證逐一選擇、關閉和沿用。
-- 尚待跨機驗證。只使用測試磁碟和合成檔案，核對指定的代號可用，未選的代號和連線後新插入的裝置均不可用。
+- [斷線與重連測試](../../tests/FastRemote.Tests/RdpReturnTests.cs)核對代碼、設定和上限。Windows 分頁檢查在計時階段取消，驗證停止、修改目的地、關閉分頁與背景通知。
+- 尚待跨機驗證。只使用測試磁碟和合成檔案，核對指定的代號可用，未選的代號和連線後新插入的裝置均不可用。另以測試工作階段確認斷網恢復、主機重開、手動登出、被拒後停止及變更設定的時點。
