@@ -14,7 +14,11 @@ internal enum DriveStop
 {
     InvalidRequest, DynamicWrite, DynamicRead, DynamicOn, Collection, MissingCollection, Rescan, Count, CountRange,
     ByIndex, Name, EmptyName, NameFormat, Duplicate, Unavailable, NoDrives, Read, Select, Clear, StillSelected,
-    CountChanged, NameChanged, StateMismatch, FlagOne, FlagOther
+    CountChanged, NameChanged, StateMismatch, FlagOne, FlagOther,
+#if FASTREMOTE_CHECKS
+    NameAllNull, NamePaddedRoot, NamePadded, NameInnerNull, NameSpaced, NameEndsWithDrive, NameStartsWithDrive,
+    NameDriveAndLabel, NameDriveAndPath, NameNetwork, NameNoColon,
+#endif
 }
 
 internal sealed class DriveError(DriveStop step, int result = 0) : Exception
@@ -37,10 +41,37 @@ internal static class DriveSelection
         return true;
     }
 
+#if FASTREMOTE_CHECKS
+    // Identify only the form the control used. Never send a drive name, a label, a path or a machine identifier.
+    private static DriveStop NameProblem(string name)
+    {
+        var end = name.AsSpan().TrimEnd('\0');
+        if (end.IsEmpty) return DriveStop.NameAllNull;
+        if (end.Length != name.Length)
+            return end is [_, ':'] or [_, ':', '\\'] ? DriveStop.NamePaddedRoot : DriveStop.NamePadded;
+        if (end.Contains('\0')) return DriveStop.NameInnerNull;
+        if (end.Length != end.Trim().Length) return DriveStop.NameSpaced;
+        if (end is [.., '(', var after, ':', ')'] && char.IsAsciiLetter(after)) return DriveStop.NameEndsWithDrive;
+        if (end is ['(', var before, ':', ')', ..] && char.IsAsciiLetter(before)) return DriveStop.NameStartsWithDrive;
+        if (end is [var letter, ':', ' ', ..] && char.IsAsciiLetter(letter)) return DriveStop.NameDriveAndLabel;
+        if (end is [var root, ':', '\\', ..] && char.IsAsciiLetter(root)) return DriveStop.NameDriveAndPath;
+        if (end is ['\\', '\\', ..]) return DriveStop.NameNetwork;
+        if (!end.Contains(':')) return DriveStop.NameNoColon;
+        return DriveStop.NameFormat;
+    }
+#endif
+
     private static char Letter(string name)
     {
-        if (name.Length is < 1 or > 3 || !char.IsAsciiLetter(name[0]) || name[1..] is not ("" or ":" or ":\\"))
-            throw Stop(name.Length == 0 ? DriveStop.EmptyName : DriveStop.NameFormat);
+        if (name.Length == 0) throw Stop(DriveStop.EmptyName);
+        if (name.Length > 3 || !char.IsAsciiLetter(name[0]) || name[1..] is not ("" or ":" or ":\\"))
+        {
+#if FASTREMOTE_CHECKS
+            throw Stop(NameProblem(name));
+#else
+            throw Stop(DriveStop.NameFormat);
+#endif
+        }
         return char.ToUpperInvariant(name[0]);
     }
 

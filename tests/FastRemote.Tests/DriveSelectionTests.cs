@@ -72,6 +72,18 @@ public sealed class DriveSelectionTests
     [InlineData("", "NoDrives")]
     [InlineData("X:", "Unavailable")]
     [InlineData("X:/sample", "NameFormat")]
+    [InlineData("\0", "NameAllNull")]
+    [InlineData("X:\0", "NamePaddedRoot")]
+    [InlineData("Z:\\\0\0", "NamePaddedRoot")]
+    [InlineData("sample\0", "NamePadded")]
+    [InlineData("Z:\0text", "NameInnerNull")]
+    [InlineData("X: ", "NameSpaced")]
+    [InlineData("sample (X:)", "NameEndsWithDrive")]
+    [InlineData("(X:) sample", "NameStartsWithDrive")]
+    [InlineData("X: sample", "NameDriveAndLabel")]
+    [InlineData(@"X:\sample", "NameDriveAndPath")]
+    [InlineData(@"\\sample", "NameNetwork")]
+    [InlineData("sample", "NameNoColon")]
     public void TheWindowsCheckCanExplainAStopWithoutLoggingTheDevice(string name, string expected)
     {
         var list = name.Length == 0 ? new Drives() : new Drives(name);
