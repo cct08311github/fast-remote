@@ -19,7 +19,7 @@ internal sealed class TrialWindow : SmallWindow
         var text = new StringBuilder();
         void Add(string name, string value) => text.Append(name).Append("：").AppendLine(value);
         using var own = Process.GetCurrentProcess();
-        Add("程式版本", typeof(TrialWindow).Assembly.GetName().Version?.ToString(3) ?? "");
+        Add("程式版本", typeof(TrialWindow).Assembly.GetName().Version?.ToString(4) ?? "");
         Add("Windows", Environment.OSVersion.Version.ToString());
         if (Trial.RdpVersion.Length > 0) Add("遠端桌面元件", Trial.RdpVersion);
         Add("進入 Main 前", Trial.BeforeMain is { } before ? $"{before:0} 毫秒" : "尚無資料");

@@ -50,7 +50,7 @@ jobs:
           $versions = @(([xml](Get-Content Directory.Build.props -Raw)).SelectNodes('/Project/PropertyGroup/Version'))
           if ($versions.Count -ne 1) { throw "not one version: $($versions.Count)" }
           $version = $versions[0].InnerText
-          if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+\z') { throw "not a version: $version" }
+          if ($version -cnotmatch '^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){3}\z') { throw "not a version: $version" }
           # Read without dropping a byte order mark, which the release would not accept either.
           $title = [Text.UTF8Encoding]::new($false).GetString([IO.File]::ReadAllBytes("$PWD/tools/release-notes.md")).Split("`n")[0]
           if ($title.EndsWith("`r")) { $title = $title.Substring(0, $title.Length - 1) }
