@@ -1,24 +1,15 @@
 # FastRemote 交接
 
-**接力棒：** 進行中，Codex，2026-12-30 11:28（UTC+8）。#35 接手與基線確認。1.0 工作順序見 [release-1.0.md](release-1.0.md)。
+**接力棒：** 進行中，Codex，2026-12-30 11:28（UTC+8）接手 #35。目前在 `codex/22-keyboard-focus`（#22），基底為 `codex/35-log-candidate` 的 `a063396`。#37 已併入 #35，#31 仍是草稿，內容已包含在 #35。
 
-**從哪裡接：** 工作分支是 `codex/35-log-candidate`（#35）。[PR #37](https://github.com/cct08311github/fast-remote/pull/37) 已併入（`94edcf6`），交接文件已同步至 `3c11593`。PR #31 仍是草稿，未併入 `main`，內容已包含在工作分支裡。
-
-**審查規則（使用者 2026-12-29）：** 最多三輪，只剩低風險時列清單一次決定，合併和發佈前先問。見 [AGENTS.md](../AGENTS.md) 的「審查與交付」。
-
-**fast-common 已換到定案版** `f60e38acaaefc259b5db16d2c0125065ba5cc706`（取代候選版 `f4ea945`）。複製後執行 `git submodule update --init`。兩邊都用 .NET SDK 10.0.116。這個工具只用到它的 `log/csharp`，兩版之間沒有差異，所以程式不用改。
-
-**不可發佈。** 主線尚未完成全版審查。全版審查通過前不合併到 `main`。合併前須有對應版本的 ai-review 收據與必要檢查。
-
-步驟見 [relay.md](relay.md)，歷程、決定與各項細節見 [handover/README.md](handover/README.md)，SSH 見 [handover/ssh.md](handover/ssh.md)，分割畫面見 [handover/split-view.md](handover/split-view.md)。
+**1.0 待審，不可發佈。** 全版審查通過前不合併到 `main`。合併與發佈各自先問。見 [AGENTS.md](../AGENTS.md)、[接力規則](relay.md)、[工作順序](release-1.0.md)與[歷程](handover/README.md)。
 
 ## 現況
 
-- #35 錯誤日誌（[說明](handover/README.md)）：已整合，做過 Code Review 並複驗。
-- 換版後的 `fc6418b`（和合併後的 `94edcf6` 內容相同）：[Windows 檢查](https://github.com/cct08311github/fast-remote/actions/runs/52567543023)的 `build`、`ime`、`ssh` 與[低權限登入](https://github.com/cct08311github/fast-remote/actions/runs/52571751104)全部通過。`ime` 通過只代表「無法判定」。
-- 本機：鎖定還原、Release 建置通過。FastRemote 1,584 項中 1,582 項通過，另 2 項要求資料夾不可寫，以 root 執行會失敗，改用一般帳號單獨執行就通過。日誌 35 項通過、2 項限 Windows。
-- 推送檢查（`.githooks/pre-push`）固定的版本也換到定案版。用它查過全部歷史，沒有發現。在 Linux 與 [Windows](https://github.com/cct08311github/fast-remote/actions/runs/52567282879) 實際推送試過：正常內容放行、假金鑰擋下、下載到的檔案不符時停下、兩個工作樹同時推送。
-- 0.1.2 已交付（`5b354be`）。1.0 尚未交付。[連線隔離](handover/isolation.md)、SSH 與分割畫面分別在 `25577a7`、`631da48`、`0c341ac` 通過四項檢查。
+- #22 [鍵盤焦點](design/input-and-builds.md) 已整合。SDK 10.0.116，接棒時 1,584 項通過。調整後 Release 建置與 1,598 項測試通過，含新增 14 項。Windows 驗收與正式審查待做。
+- #35 錯誤日誌已整合。fast-common 固定 `f60e38acaaefc259b5db16d2c0125065ba5cc706`，複製後執行 `git submodule update --init`。
+- 舊版 `fc6418b` 的 [Windows](https://github.com/cct08311github/fast-remote/actions/runs/52567543023) 和[低權限登入](https://github.com/cct08311github/fast-remote/actions/runs/52571751104)工作成功，但 IME 無法判定。另一版 `04f2c74` 的 [IME](https://github.com/cct08311github/fast-remote/actions/runs/52575927000) 才有主程式欄位輸入成功的證據。
+- 0.1.2 已交付（`5b354be`）。[連線隔離](handover/isolation.md)、[SSH](handover/ssh.md)、[分割畫面](handover/split-view.md) 的歷史證據不能代替新版驗收。
 
 | 審查 | 範圍 |
 |---|---|
@@ -30,9 +21,7 @@
 
 ## 下一步
 
-照 [release-1.0.md](release-1.0.md) 的順序做：收斂保護與測試的做法 → 補審已合併的部分 → 還沒做的功能 → 出版前的證據 → 全版審查與發佈。
-
-使用者 2026-12-30 決定：連線跳出 Windows 提示時維持現在的做法，不自動中斷；保護停止加新層，只在不減少保護的前提下整理（第 1 項，可以動工）。測試指令分成檢查版與正式版（第 2 項，可以動工）。兩項都要在整批送審之前做完。
+接續 [release-1.0.md](release-1.0.md) 第 2、3 項。檢查版與正式版分開建置，保留全部檢查並實測同一提交的兩份成品，再補齊驗收說明。第三輪送審前核對非公開清單。
 
 ## 不可以做
 
