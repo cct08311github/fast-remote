@@ -2,6 +2,9 @@
 # it as a person does, after which nothing may be left to say.
 param([Parameter(Mandatory)][string]$Program)
 $ErrorActionPreference = 'Stop'
+$props = [xml](Get-Content -LiteralPath (Join-Path $PSScriptRoot '../Directory.Build.props') -Raw)
+$version = $props.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+if ($version -cnotmatch '^[0-9]+(?:\.[0-9]+){3}\z') { throw 'Expected a four-part version.' }
 $data = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'FastRemote'
 $logs = Join-Path $data 'Logs'
 # Use a fresh profile. The self-tests before this check must not have started the real log.
@@ -34,6 +37,7 @@ try {
     if ((Get-Item "$logs\running").Length -eq 0) { throw 'The second start left no mark.' }
     $text = Read-Log
     if (@($text.Trim() -split "`n").Count -ne 1 -or $text -notmatch ' kind=interrupted previousStart=\d{4}-') { throw 'The end by force was not noted, or more than that was.' }
+    if (-not $text.Contains(" version=$version kind=interrupted ")) { throw 'The log did not keep the full build version.' }
     if (-not $second.CloseMainWindow() -or -not $second.WaitForExit(30000)) { throw 'The second instance did not close normally.' }
     if ($second.ExitCode -ne 0 -or (Get-Item "$logs\running").Length -ne 0) { throw 'A plain end counts as interrupted.' }
     if ((Read-Log) -cne $text) { throw 'A plain end added an error.' }

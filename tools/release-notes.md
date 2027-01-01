@@ -1,7 +1,10 @@
-## 尚未發佈
+## 0.2.0.1　修正主機清單、分頁操作與錯誤日誌
+
+> 更新前請備份完整的主機清單資料夾，並先用測試主機確認連線。這一版依限時授權略過 ai-review，實機驗證範圍見下方已知限制。
 
 ## 修正項目
 
+- 錯誤日誌會記錄完整的四碼版本號，方便分辨不同修正版。
 - 找不到金鑰檔時，原始清單與備份必須完整另存，才能繼續寫入。舊副本會保留。儲存後若清理舊檔失敗，程式仍會使用剛存好的清單。
 - 匯入 SSH 主機時會區分帳號大小寫，也會保留帳號中的反斜線。升級後首次使用已存的 SSH 密碼時，請重新確認位址和使用者名稱。若曾用舊版匯入，請先核對帳號。
 - 遠端桌面的分割畫面顯示這次連線使用的帳號。
@@ -21,15 +24,17 @@ FastRemote 是 Windows（x64）用的遠端桌面管理工具，支援 RDP、SSH
 
 ## 怎麼用
 
-下載 `FastRemote-0.2.0.0-win-x64.zip`，解壓縮後執行 `FastRemote.exe`，不需要安裝。操作方式見裡面的「使用說明.txt」。
+下載 `FastRemote-0.2.0.1-win-x64.zip`，解壓縮後執行 `FastRemote.exe`，不需要安裝。操作方式見裡面的「使用說明.txt」。
+
+從 0.2.0.0 更新時，先關閉 FastRemote，另存一份完整的 `%LOCALAPPDATA%\FastRemote` 資料夾，再換成新版。請一併保留資料夾裡的金鑰檔。
 
 從 0.1.2 更新時，先關閉 FastRemote，並備份 `%LOCALAPPDATA%\FastRemote`，再換成新版。第一次開啟會把主機清單轉成新格式，舊的清單檔仍留在原處，裡面也有加密的密碼。以前由 Windows 遠端桌面記住的憑證，在這裡接受新的憑證後會被取代。
 
 ## 核對下載
 
 ```powershell
-Get-FileHash FastRemote-0.2.0.0-win-x64.zip -Algorithm SHA256   # 和 .sha256 檔的值相同
-gh attestation verify FastRemote-0.2.0.0-win-x64.zip --repo cct08311github/fast-remote
+Get-FileHash FastRemote-0.2.0.1-win-x64.zip -Algorithm SHA256   # 和 .sha256 檔的值相同
+gh attestation verify FastRemote-0.2.0.1-win-x64.zip --repo cct08311github/fast-remote
 ```
 
 程式沒有數位簽章，Windows 可能會顯示警告。

@@ -1,45 +1,23 @@
 # FastRemote 交接
 
-**接力棒：** 進行中，Codex，2027-01-01 15:38 +08:00。[#42 登記](https://github.com/cct08311github/fast-remote/issues/42#issuecomment-8276135205)。工作分支 `codex/42-release-fixes` 從 `main` 的 `f323d38` 開出，處理 0.2.0.0 複核確認的問題與測試。#35 另行整合。驗收未完成，禁止合併與發佈。
-
-**0.2.0.0（2026-12-31）：** 使用者決定先發佈，全版審查與下面的驗收在發佈後補做，待辦在 [#42 到 #47](https://github.com/cct08311github/fast-remote/issues)。只限這一次，之後的版本仍要先審完、先問使用者。以下「不可發佈」的舊敘述以這段為準。版本號規則見 [release.md](release.md#版本號)。
-
-**主線只作整合，未完成全版審查，不可從這一版發佈（2026-12-31）：** 使用者要求先把完成的分支併入主線，審查留到發佈前。以下「不併入 main」的舊敘述以這段為準。#29 與 #40 的 RDP 啟動流程合併時有衝突（`RdpTab.cs`），發佈前審查時要看這一段。
-
-**1.0 待審，不可發佈。** 全版審查通過前不併入 main。合併與發佈各自先問。見 [規範](../AGENTS.md)、[接力](relay.md)、[工作順序](release-1.0.md)與[歷程](handover/README.md)。
+**接力棒**　進行中（送審凍結）。Codex，2027-01-01 20:53 +08:00。[#35 登記](https://github.com/cct08311github/fast-remote/issues/35#issuecomment-8270090844)。`codex/35-log-revision` 從 `f323d38` 開出，已同步 `main` 的 `3dc987c`。合併後由最新主線接手。
 
 ## 現況
 
-- #42 的[檔案小視窗](https://github.com/cct08311github/fast-remote/actions/runs/53122343325)捲到目前的分頁後，左端另一個分頁只露出關閉鍵。現在分頁開頭捲出視窗時，隱藏其關閉鍵並停用中鍵關閉。選回分頁或放寬視窗後再顯示。以合成連線測縮放、切頁和切回視窗，並核對按鍵是否能操作。
-- #42 的 [760×480 畫面](https://github.com/cct08311github/fast-remote/actions/runs/53111027079)截掉「檔案」與關閉鍵。加上切頁與縮窗後的定位，[再驗](https://github.com/cct08311github/fast-remote/actions/runs/53117950263)發現 SSH 工具會擠掉標題左端。空間不足時工具改排到下一列。Linux 虛擬桌面 41 組定位檢查通過，完整視窗檢查仍有焦點與分割操作失敗。最後提交的原生 Windows 與低權限登入驗收見對應 PR。
-- #42 以 `f323d38` 為起點，核對清單副本、匯入、終端與視窗。獨立複核後加驗 SSH 名稱與升級後重新確認。兩批各四項先重現再修正，主程式 1,781 項、共用日誌 35 項及額外 27 組對照通過，日誌另兩項須在 Windows 執行。此分支只整合修正，Windows、SSH、注音、低權限登入與正式版封裝須核對各自的提交。真實跨機等驗收仍見 #43。
-- 本批依使用者指示，台北時間 2027-01-03 16:00 前暫免 ai-review 全版與差異審查。保留舊紀錄，未執行部分不列通過。獨立 Code Review、安全檢查和驗收仍須完成。
-
-- #40 `3761bc7` [Windows](https://github.com/cct08311github/fast-remote/actions/runs/52729660198) 1,716 項、SSH 及 30 個檔案的雜湊均通過，Windows 對照框與程式四欄注音通過。
-- #40 `cb75274` 已接上 VNC 分頁。每次輸入密碼，可直接連線或經同一台主機的 SSH，剪貼簿純文字須手動收送。已檢查合成資料與取消。本機 12 組建置及 1,722 項測試通過，獨立程式碼審查及本機防護檢查通過。Windows 待做。尚未在不同廠牌的實機驗收。
-
-- #26 `35d181a` 的[磁碟分享與重連](design/rdp-options.md)、SSH、注音與套件核對通過。低權限登入只在調整協商的檢查版成功，原設定跨機未驗。#4 [RDP 備用程序](design/rdp-standby.md)仍須量測。
-- 尚未整合的修正分支請先看對應 Issue。#39 `2b16c9e` [Windows](https://github.com/cct08311github/fast-remote/actions/runs/52727537982) 建置及 SSH 通過，IME 無法判定。#19 `50626d1` [Windows](https://github.com/cct08311github/fast-remote/actions/runs/52723723675) 建置、SSH、注音通過。#29 `c5375d6` 包含 #4 `7bbba80`。
-- #22、#38 已分開[兩種建置](design/input-and-builds.md)並整理鍵盤焦點。
-- #35 日誌修正已併入 #19。fast-common 固定 `f60e38acaaefc259b5db16d2c0125065ba5cc706`。
-- 舊版 `fc6418b` 的 52567543023 無法判定 IME。52575927000 的結果只適用於 `04f2c74`。
-- 0.1.2 已交付（`5b354be`）。歷史證據不能替代新版驗收。
-
-| 審查 | 範圍 |
-|---|---|
-| ai-review | #37 換版與 fast-common 定案版已審。#35 整合與各分支交付待審。 |
-| Fable | 到 `c42e94f`（差異；`1dbc19f` 只改檢查的連線計數，由主代理讀過），紀錄見 [reviews/fable-0.1.md](reviews/fable-0.1.md) |
-| ai-review | 連線隔離這一段（`b42c49f` 之後）：結果看合回工作分支的 PR |
-| ai-review | SSH 階段與分割畫面（`453b27e` 之後）第三輪及修正複審報告已收齊，收尾待確認。不可重送。 |
-| ai-review 全版審查 | 待審查；出版前要通過 |
+- 0.2.0.1 修正清單保全、匯入、終端、分頁、連線提示和日誌。版本說明已指定版本，合併會啟動發佈。以 [GitHub 發佈紀錄](https://github.com/cct08311github/fast-remote/releases)核對實際狀態。
+- [#42](https://github.com/cct08311github/fast-remote/issues/42) 的 [#50](https://github.com/cct08311github/fast-remote/pull/50) 已合併。保留[交接及驗收歷程](https://github.com/cct08311github/fast-remote/blob/3dc987c546dec8f2de7fa822054f299dcea59ca6/docs/HANDOFF.md)。`1a7d983` 的 Windows、SSH、注音和低權限登入檢查通過，不能代替本版驗收。
+- #35 固定 [fast-common 的 #25](https://github.com/cct08311github/fast-common/pull/25) 驗收過的 `40ea51434aad8f9f46bd3e7ea3bfe74cba5bfe16`，與合併後 `96423b7` 內容相同。只引用 C# 日誌，保留完整四碼，中斷記錄使用本次啟動版本。舊紀錄不補寫第四碼。
+- 本批經限時授權，臺北時間 2027-01-03 16:00 前暫免 ai-review 全版及差異審查，未審部分不列通過。保留舊報告及停止紀錄，含 `453b27e` 之後的既有報告，不重送。獨立 Code Review、安全檢查及驗收照常。期限後恢復原規則。
 
 ## 下一步
 
-續 [1.0 順序](release-1.0.md)。先查 #40 最新分支是否已有 Windows build，未執行才啟動。核對合成桌面、焦點、注音與兩套件。依各分支收據整合。合併後重驗注音、登入、關閉及封裝，保留每份證據的原版本。
+1. 核對 [#35](https://github.com/cct08311github/fast-remote/issues/35) 及對應 PR 的驗收和審查。保留 #43 跨機驗收及 #47 量測。新功能暫緩。
+2. [發佈前](release.md)確認當次授權、同一提交的 [兩種建置](design/input-and-builds.md) 和 `pair.sha256`、注音、登入、關閉與封裝。調整協商的檢查版無法證明原設定跨機可用。發佈後核對標籤、檔案與來源證明。
+3. 1.0 仍待審。見[規範](../AGENTS.md)、[接力](relay.md)、[工作順序](release-1.0.md)與[歷程](handover/README.md)。
 
 ## 不可以做
 
-- 沒有使用者當次同意，不合併、不發佈、不改儲存庫設定。#35 在全版審查通過前不併入 `main`。
+- 沒有使用者當次同意，不合併、不發佈、不改儲存庫設定。按當次授權核對審查與驗收範圍。
 - 不放寬 NLA、`AuthenticationLevel`、憑證核對、低完整性與鍵盤保護，也不提供關閉隔離的開關。
 - 不做本機轉送。1.0 連不到 `127.0.0.1` 這類位址，只顯示說明，清單資料保留。
 - 掛鉤、監看按鍵、代打、剪貼簿、擷取畫面的攻擊測試維持「未量測」，不改說法重試，也不寫成已擋住。
