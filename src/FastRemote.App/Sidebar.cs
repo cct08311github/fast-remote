@@ -39,7 +39,7 @@ internal sealed class Sidebar : Border
     private bool _dragging;
     private IPointer? _held;
     private Border? _marked;
-    // The rows that were chosen before the press, and what the hint said, to be put back when a drag is given up.
+    // A cancelled drag restores the previous selection. Every drag restores the search hint.
     private HashSet<(Guid, Guid)> _was = [];
     private string? _said, _carrying;
     private Border _bottom = null!;
@@ -322,10 +322,10 @@ internal sealed class Sidebar : Border
         if (_dragging)
         {
             (_bottom.Child, _bottom.Background) = (_buttons, null);
-            if (_said is { } said && !keep) _hint.Text = said;
+            _hint.Text = _said;
             var was = _was;
             if (!keep) Choose(l => was.Contains((l.Id, l.Under)));
-            _said = null;
+            _said = _carrying = null;
         }
         var held = _held;
         (_press, _dragging, _held) = (null, false, null);

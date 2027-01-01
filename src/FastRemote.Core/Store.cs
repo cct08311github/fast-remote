@@ -80,6 +80,9 @@ public sealed partial class Store(string folder, IProtection protection)
     /// <summary>For the tests: called before each step that changes a file, so that any one of them can be made to fail.</summary>
     internal Action<string>? BeforeStep { get; set; }
 
+    /// <summary>Tests can also fail the listing after a successful save.</summary>
+    internal Func<string, string, string[]> ListFiles { get; set; } = Directory.GetFiles;
+
     /// <summary>Waits between two tries. The tests bring one that does not take time.</summary>
     internal Action<int> Wait { get; set; } = Thread.Sleep;
 
@@ -134,12 +137,10 @@ public sealed partial class Store(string folder, IProtection protection)
         list = list.WithoutStaleApprovals();
         if (!File.Exists(KeyPath))
         {
-            if (!goOnWithoutKey)
-            {
-                _readOnly = KeyIsMissing;
-                return (list, Trust.NoKey);
-            }
+            _readOnly = KeyIsMissing;
+            if (!goOnWithoutKey) return (list, Trust.NoKey);
             KeepOriginals();
+            _readOnly = null;
         }
         // Not "changed by somebody" when it is only that the signature cannot be checked.
         else if (trust == Trust.Changed && OpenKey(ReadAll(KeyPath)) is null)
@@ -154,10 +155,15 @@ public sealed partial class Store(string folder, IProtection protection)
     private void KeepOriginals()
     {
         var time = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
-        var kept = Directory.GetFiles(folder, "hosts2.nokey-*.json").Select(TryBytes).ToList();
+        var kept = Directory.GetFiles(folder, "hosts2.nokey-*.json");
         foreach (var path in new[] { FilePath, BackupPath, OldPath, OldBackupPath })
-            if (BytesOf(path) is { } bytes && !kept.Any(k => k.AsSpan().SequenceEqual(bytes)))
-                Replace(Path.Combine(folder, $"hosts2.nokey-{time}-{Path.GetFileName(path)}"), bytes);
+        {
+            // A file too big to parse is not an empty original. If a full copy cannot be made, stay read-only.
+            if (BytesOf(path, forCopy: true) is not { } bytes) continue;
+            if (kept.Any(p => TryBytes(p, forCopy: true) is { } copy && copy.AsSpan().SequenceEqual(bytes))) continue;
+            var name = $"hosts2.nokey-{time}-{Guid.NewGuid():N}-{Path.GetFileName(path)}";
+            Replace(Path.Combine(folder, name), bytes, overwrite: false);
+        }
     }
 
     /// <summary>What the person is told when <see cref="Load"/> fails.</summary>
@@ -191,10 +197,24 @@ public sealed partial class Store(string folder, IProtection protection)
         catch (JsonException) { return null; }
     }
 
-    /// <summary>Null when there is no such file, and nothing for one that is too large to be a list.</summary>
-    private byte[]? BytesOf(string path)
+    /// <summary>Null for a missing file. Only the reader may treat an oversized file as a broken list.</summary>
+    private byte[]? BytesOf(string path, bool forCopy = false)
     {
-        try { return new FileInfo(path).Length > LargestFile ? [] : ReadAll(path); }
+        try
+        {
+            if (!forCopy) return new FileInfo(path).Length > LargestFile ? [] : ReadAll(path);
+            byte[] bytes = [];
+            Patiently(() =>
+            {
+                using var file = File.OpenRead(path);
+                var length = file.Length;
+                if (length > LargestFile) throw new IOException("主機清單或備份超過 32 MiB，無法完整另存原檔。清單仍為唯讀。");
+                bytes = new byte[(int)length];
+                file.ReadExactly(bytes);
+                if (file.ReadByte() != -1) throw new IOException(WrittenElsewhere);
+            }, IsHeld);
+            return bytes;
+        }
         catch (Exception problem) when (problem is FileNotFoundException or DirectoryNotFoundException) { return null; }
     }
 
@@ -378,8 +398,9 @@ public sealed partial class Store(string folder, IProtection protection)
     /// </summary>
     private bool CleanOld(HashSet<string> held)
     {
-        var all = true;
-        foreach (var path in new[] { OldPath, OldBackupPath }.Concat(BrokenFiles("hosts")))
+        string[] broken = [];
+        var all = Possible(() => broken = BrokenFiles("hosts"));
+        foreach (var path in new[] { OldPath, OldBackupPath }.Concat(broken))
         {
             if (!File.Exists(path)) continue;
             if (TryBytes(path) is not { } bytes) { all = false; continue; }
@@ -473,9 +494,9 @@ public sealed partial class Store(string folder, IProtection protection)
         Accounts = [.. old.Accounts.Select(a => a.Secret is { } secret && !held.Contains(Convert.ToBase64String(secret)) ? a with { Secret = null } : a)],
     };
 
-    private byte[]? TryBytes(string path)
+    private byte[]? TryBytes(string path, bool forCopy = false)
     {
-        try { return BytesOf(path); }
+        try { return BytesOf(path, forCopy); }
         catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { return null; }
     }
 
@@ -587,7 +608,7 @@ public sealed partial class Store(string folder, IProtection protection)
         }
     }
 
-    private void Replace(string path, byte[] bytes, Action? lastLook = null)
+    private void Replace(string path, byte[] bytes, Action? lastLook = null, bool overwrite = true)
     {
         var fresh = $"{path}.{Guid.NewGuid():N}.new";
         Step("write", path + ".new");
@@ -598,7 +619,7 @@ public sealed partial class Store(string folder, IProtection protection)
                 file.Write(bytes);
                 file.Flush(true);
             }
-            MoveIntoPlace(fresh, path, true, lastLook);
+            MoveIntoPlace(fresh, path, overwrite, lastLook);
         }
         catch (Exception)
         {
@@ -647,7 +668,7 @@ public sealed partial class Store(string folder, IProtection protection)
     private void Step(string what, string path) => BeforeStep?.Invoke($"{what} {Path.GetFileName(path)}");
 
     private string[] BrokenFiles(string list) =>
-        Directory.Exists(folder) ? [.. Directory.GetFiles(folder, list + ".broken-*").Where(f => KeptName().IsMatch(Path.GetFileName(f)))] : [];
+        Directory.Exists(folder) ? [.. ListFiles(folder, list + ".broken-*").Where(f => KeptName().IsMatch(Path.GetFileName(f)))] : [];
 
     /// <summary>Keeps a copy of a file that cannot be used.</summary>
     private void KeepFile()

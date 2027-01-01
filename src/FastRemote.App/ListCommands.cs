@@ -31,13 +31,23 @@ internal static class ListCommands
 
     public static Task Tag(MainWindow main, IReadOnlyList<Guid> hosts, bool add) => new TagWindow(main, hosts, add).ShowDialog(main);
 
+    internal static string DeleteWarning(MainWindow main, IReadOnlyList<Guid> hosts)
+    {
+        var open = main.Tabs.Where(t => hosts.Contains(t.Host.Id)).ToArray();
+        var text = "只從清單移除，不影響主機本身。";
+        if (open.Length == 0) return text;
+        text += $"\n目前開著的 {open.Length} 個分頁會保留。";
+        if (open.Any(t => t.Host.Protocol == Protocol.Vnc)) text += "這些主機的 VNC 連線會停止。";
+        if (open.Any(t => t.Host.Protocol != Protocol.Vnc)) text += "已連上的 RDP 和 SSH 不會中斷。正在使用儲存密碼登入的連線會取消。";
+        return text;
+    }
+
     public static async Task Delete(MainWindow main, IReadOnlyList<Guid> hosts)
     {
-        var open = main.Tabs.Count(t => hosts.Contains(t.Host.Id));
         const int Named = 5;
         var names = string.Join('\n', main.Book.Now.Hosts.Where(h => hosts.Contains(h.Id)).Take(Named).Select(h => $"「{h.Name}」"));
         if (hosts.Count > Named) names += $"\n另有 {hosts.Count - Named} 台";
-        var text = names + "\n只從清單移除，不影響主機本身。" + (open == 0 ? "" : $"\n其中有 {open} 個開著的分頁：分頁和已經連上的連線不會中斷；正在用儲存密碼登入中的連線會取消。");
+        var text = names + "\n" + DeleteWarning(main, hosts);
         if (await Ask.Show(main, $"刪除 {hosts.Count} 台主機？", text, "刪除", danger: true)) await main.Change(() => main.Book.Step($"刪除 {hosts.Count} 台主機", i => i.WithoutHosts(hosts)));
     }
 

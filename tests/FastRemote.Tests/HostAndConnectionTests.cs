@@ -101,6 +101,31 @@ public sealed class SavedSendTests
     }
 
     [Fact]
+    public void ACaseOnlySshUserChangeRequiresASeparateConfirmation()
+    {
+        var (list, host, account) = Make();
+        Assert.True(list.MaySendPassword(host));
+        var changed = list with { Accounts = [account with { User = "U" }] };
+        Assert.False(changed.MaySendPassword(host));
+        Assert.Null(changed.WithoutStaleApprovals().Hosts.Single().Allowed);
+        var confirmed = host with { Allowed = changed.AllowanceFor(host) };
+        Assert.True(changed.MaySendPassword(confirmed));
+        Assert.False(list.MaySendPassword(confirmed));
+    }
+
+    [Fact]
+    public void AnOlderSshConfirmationDoesNotSayWhichCaseWasSeen()
+    {
+        var (list, host, account) = Make();
+        var old = host with { Allowed = $"Ssh 9:192.0.2.1 22 1:u 0: {account.Id}" };
+        Assert.False(list.MaySendPassword(old));
+        Assert.Null((list with { Hosts = [old] }).WithoutStaleApprovals().Hosts.Single().Allowed);
+        var rdp = host with { Protocol = Protocol.Rdp, Allowed = $"Rdp 9:192.0.2.1 3389 1:u 0: {account.Id}" };
+        var windows = list with { Hosts = [rdp], Accounts = [account with { Protocol = Protocol.Rdp, User = "U" }] };
+        Assert.True(windows.MaySendPassword(rdp));
+    }
+
+    [Fact]
     public void AHostThatIsAsItWasGetsThePassword()
     {
         var (list, host, account) = Make();
@@ -186,6 +211,19 @@ public sealed class ApprovalTests
         var group = new Group { Id = Guid.NewGuid(), Name = "g", Account = Account.Id };
         var grouped = Host with { Account = null, Group = group.Id };
         Assert.False((List with { Hosts = [grouped], Groups = [group with { Account = null }] }).IsAsItWas(grouped, Account));
+    }
+
+    [Theory]
+    [InlineData(Protocol.Ssh, false)]
+    [InlineData(Protocol.Rdp, true)]
+    public void OnlyTheCaseOfTheUserNameChanged(Protocol protocol, bool same)
+    {
+        var account = new Account { Id = Guid.NewGuid(), Protocol = protocol, Name = "sample", User = "demo" };
+        var host = new Host { Id = Guid.NewGuid(), Protocol = protocol, Name = "one", Address = "192.0.2.21", Account = account.Id };
+        var list = new Inventory { Hosts = [host], Accounts = [account] };
+        Assert.True(list.IsAsItWas(host, account));
+        var changed = list with { Accounts = [account with { User = "Demo" }] };
+        Assert.Equal(same, changed.IsAsItWas(host, account));
     }
 
     [Fact]

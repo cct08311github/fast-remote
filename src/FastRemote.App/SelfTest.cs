@@ -597,6 +597,7 @@ internal static class SelfTest
             if (giveUp) list.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
             list.RaiseEvent(new PointerReleasedEventArgs(list, pointer, window, goal, 0, let, KeyModifiers.None, MouseButton.Left));
             await settle(100);
+            require(Says($"搜尋 {window.Book.Now.Hosts.Count} 台主機") && !Says($"搬移 {carried.Length} 台（Esc 取消）"), "The search hint did not return after dragging.");
         }
         Guid[] both = [three[0].Id, three[1].Id], third = [three[2].Id];
         int In(Guid group) => window.Book.Now.Hosts.Count(h => h.Group == group);
@@ -788,6 +789,15 @@ internal static class SelfTest
                     dialog.Show(window);
                     await Settle(300);
                     Save(dialog, name);
+                    if (dialog is AccountsWindow)
+                    {
+                        dialog.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == "刪除").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                        await Settle(200);
+                        var question = dialog.OwnedWindows.OfType<Ask>().SingleOrDefault(w => w.IsVisible);
+                        Require(question is not null && question.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("上層群組的共用帳號") == true),
+                            "Removing an account does not warn that a host may inherit another one.");
+                        question?.Close();
+                    }
                     if (dialog is OptionsWindow)
                     {
                         // It is longer than the window.

@@ -377,6 +377,83 @@ public sealed class UpgradeTests : IDisposable
     }
 
     [Fact]
+    public void GoingOnWithoutAKeyCannotReplaceAnOversizedOriginalWithAnEmptyCopy()
+    {
+        var store = Store();
+        store.Save(Sample.Inventory());
+        File.Delete(At("file.key"));
+        var path = At("hosts2.backup.json");
+        const int limit = 32 * 1024 * 1024;
+        using (var source = File.Create(path))
+        {
+            source.Position = limit - 1;
+            source.WriteByte(71);
+            source.WriteByte(72);
+        }
+        var main = Bytes("hosts2.json");
+        var (list, trust) = store.Load();
+        Assert.Equal(Trust.NoKey, trust);
+        Assert.Throws<IOException>(() => store.Load(goOnWithoutKey: true));
+        Assert.Throws<IOException>(() => store.Save(list));
+        Assert.Equal(Cleaning.NotLooked, store.Clean(list));
+        Assert.Equal(main, Bytes("hosts2.json"));
+        Assert.Equal(limit + 1, new FileInfo(path).Length);
+        Assert.Empty(Directory.GetFiles(_folder, "hosts2.nokey-*-hosts2.backup.json"));
+
+        using (var source = File.OpenWrite(path)) source.SetLength(limit);
+        store.Load(goOnWithoutKey: true);
+        store.Load(goOnWithoutKey: true);
+        var copy = Assert.Single(Directory.GetFiles(_folder, "hosts2.nokey-*-hosts2.backup.json"));
+        using var saved = File.OpenRead(copy);
+        Assert.Equal(limit, saved.Length);
+        saved.Position = limit - 1;
+        Assert.Equal(71, saved.ReadByte());
+    }
+
+    [Fact]
+    public void AnExistingOriginalIsNeverReplacedEvenWhenItsNameIsTakenDuringTheCopy()
+    {
+        var store = Store();
+        store.Save(Sample.Inventory());
+        File.Delete(At("file.key"));
+        var (list, _) = store.Load();
+        var main = Bytes("hosts2.json");
+        string? taken = null;
+        store.BeforeStep = step =>
+        {
+            if (taken is null && step.StartsWith("replace hosts2.nokey-", StringComparison.Ordinal))
+            {
+                taken = At(step["replace ".Length..]);
+                File.WriteAllText(taken, "earlier");
+            }
+        };
+        Assert.Throws<IOException>(() => store.Load(goOnWithoutKey: true));
+        Assert.Throws<IOException>(() => store.Save(list));
+        Assert.NotNull(taken);
+        Assert.Equal("earlier", File.ReadAllText(taken));
+        Assert.Empty(Directory.GetFiles(_folder, "*.new"));
+        store.BeforeStep = null;
+        store.Load(goOnWithoutKey: true);
+        Assert.Equal("earlier", File.ReadAllText(taken));
+        Assert.Contains(Directory.GetFiles(_folder, "hosts2.nokey-*"), f => File.ReadAllBytes(f).AsSpan().SequenceEqual(main));
+    }
+
+    [Fact]
+    public void FailingToListOldCopiesAfterCommitLeavesTheNewListInUse()
+    {
+        var store = Store();
+        store.Save(Sample.Inventory());
+        var list = store.Load().Inventory;
+        store.ListFiles = (folder, pattern) =>
+            pattern == "hosts.broken-*" ? throw new UnauthorizedAccessException() : Directory.GetFiles(folder, pattern);
+        Assert.False(store.Save(Renamed(list, "changed")));
+        Assert.Equal("changed", Name(Store()));
+        store.ListFiles = Directory.GetFiles;
+        Assert.True(store.Save(Renamed(list, "again")));
+        Assert.Equal("again", Name(Store()));
+    }
+
+    [Fact]
     public void ABackupThatHadToBeUsedIsSaid()
     {
         var store = Store();

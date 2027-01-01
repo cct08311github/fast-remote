@@ -52,6 +52,18 @@ public sealed class TerminalTests
     public void Shows_what_programs_send(string sent, string expected) => Assert.Equal(expected, All(Show(sent)));
 
     [Fact]
+    public void A_Back_Tab_After_The_Last_Column_Cancels_The_Pending_Wrap()
+    {
+        foreach (var (command, expected) in new[] { ("\e[Z", "abcdefghXjkl"), ("\e[2Z", "Xbcdefghijkl") })
+        {
+            var screen = Show("abcdefghijkl" + command + "X", 12);
+            Assert.Equal(expected, Text(screen, 0));
+            Assert.Empty(Text(screen, 1));
+            Assert.False(screen.IsWrapped(0));
+        }
+    }
+
+    [Fact]
     public void Wide_characters_take_two_places_and_wrap_whole()
     {
         var screen = Show("主機資料庫", 5);

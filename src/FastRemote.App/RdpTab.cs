@@ -26,6 +26,9 @@ internal sealed partial class RdpTab : Tab
     private static string Elapsed(long began) => $"{System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds:0.0} ms";
 #endif
     private ConnectionSettings? _next;
+    // Keep just the name for the pane. The account in the list can change during this session.
+    private string? _sessionUser;
+    public override string? SignedInUser => State == TabState.Ended ? null : _sessionUser;
     private Trial.Connection? _trial;
     private Account? _account;
     // _sentCtrlAltDel: one refusal may be reported for what was sent last.
@@ -57,6 +60,8 @@ internal sealed partial class RdpTab : Tab
     }
 
     protected override Control Screen => _view;
+
+    private static string DisplayUser(string user, string domain) => domain.Length > 0 ? $"{domain}\\{user}" : user;
 
     protected override void ConnectNow() => StartAttempt(null);
 
@@ -126,7 +131,7 @@ internal sealed partial class RdpTab : Tab
                     Set(TabState.Ended, "尚未連線");
                     return;
                 }
-                if (Another) Typed = typed.Domain.Length > 0 ? $"{typed.Domain}\\{typed.User}" : typed.User;
+                if (Another) Typed = DisplayUser(typed.User, typed.Domain);
                 // The password was typed for the address that was shown, not for one that has been written since.
                 if (Book.Now.Hosts.FirstOrDefault(h => h.Id == Host.Id) is not { } listed)
                 {
@@ -263,6 +268,7 @@ internal sealed partial class RdpTab : Tab
             if (!IsChecked(settings.Host, settings.Port)) { RestartAfterChange(); return; }
             // Here and not when the sign-in was decided on: what is shared is what the list says as it goes out.
             settings = settings.With(Book.Now.SettingsToSend(Host));
+            _sessionUser = DisplayUser(settings.User, settings.Domain);
             Sharing = SettingText.Sharing(settings.Clipboard, settings.Printers, settings.SerialPorts, settings.SmartCards, settings.Drives);
             // For the status line.
             Set(State, Detail);
@@ -367,14 +373,14 @@ internal sealed partial class RdpTab : Tab
     private bool _windowOnly;
 
     /// <summary>Exercise the real tab and the control, without giving the child a destination or a connect command.</summary>
-    public Trial.Connection CheckWindowOnly()
+    public Trial.Connection CheckWindowOnly(string user = "", string domain = "")
     {
         if (!Program.IsSelfTest) throw new InvalidOperationException();
         CancelAttempt();
         _windowOnly = true;
         _checked = (Host.Address, Host.RealPort, null);
         _trial = Trial.Begin("RDP");
-        _next = new ConnectionSettings { Host = Host.Address, Port = Host.RealPort };
+        _next = new ConnectionSettings { Host = Host.Address, Port = Host.RealPort, User = user, Domain = domain };
         _wanted = true;
         ShowScreen();
         Start();
@@ -576,6 +582,7 @@ internal sealed partial class RdpTab : Tab
 
     private void EndProcess()
     {
+        _sessionUser = null;
         _firstLayout?.TrySetResult(SizeResult.Cancelled);
         _starting?.Cancel();
         _limitLook.Stop();

@@ -279,6 +279,7 @@ public sealed class Screen
 
     internal void TabBack(int count)
     {
+        _wrapNext = false;
         for (; count > 0 && CursorColumn > 0; count--)
             do CursorColumn--;
             while (CursorColumn > 0 && !_tabs[CursorColumn]);

@@ -204,6 +204,7 @@ internal sealed partial class MainWindow
         var parts = FullScreenRule.Parts(FullScreen);
         _sidebar.IsVisible = parts.Sidebar;
         _grid.ColumnDefinitions[0].Width = new GridLength(parts.Sidebar ? SidebarWidth : 0);
+        if (parts.Tabs && !_top.IsVisible) ShowChosenHead();
         _top.IsVisible = parts.Tabs;
         _foot.IsVisible = parts.Status;
         _bar.IsVisible = parts.Bar;

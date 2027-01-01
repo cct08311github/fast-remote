@@ -51,6 +51,11 @@ public sealed record Account
     public bool Refused { get; init; }
     /// <summary>An account is for one protocol, so that a Windows password never goes to an SSH or VNC server.</summary>
     public Protocol Protocol { get; init; }
+
+    internal static bool UserIsCaseSensitive(Protocol protocol) => protocol == Protocol.Ssh;
+
+    internal bool HasUser(string user) =>
+        string.Equals(User, user, UserIsCaseSensitive(Protocol) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed record KnownServer(string Host, int Port, string Kind, string Fingerprint)
@@ -106,8 +111,15 @@ public sealed partial record Inventory
     public string? AllowanceFor(Host host) =>
         AccountOf(host) is { } account ? Allowance(host, account) : null;
 
-    private static string Allowance(Host host, Account account) =>
-        $"{host.Protocol} {Counted(host.Address)} {host.RealPort} {Counted(account.User)} {Counted(account.Domain)} {account.Id}";
+    private static string Allowance(Host host, Account account)
+    {
+        // Earlier SSH confirmations folded case. Even a lowercase name cannot tell us
+        // which spelling the person saw then. The marker makes those ask again once.
+        var user = Account.UserIsCaseSensitive(account.Protocol)
+            ? $"={account.User.Length}:{account.User}"
+            : Counted(account.User);
+        return $"{host.Protocol} {Counted(host.Address)} {host.RealPort} {user} {Counted(account.Domain)} {account.Id}";
+    }
 
     // The length in front tells where a value ends, whatever is in it. The account id stays last.
     private static string Counted(string value) => $"{value.Length}:{value.ToLowerInvariant()}";
@@ -209,7 +221,7 @@ public sealed partial record Inventory
     public bool IsAsItWas(Host then, Account account) =>
         Hosts.FirstOrDefault(h => h.Id == then.Id) is { } now && now.Protocol == then.Protocol && now.RealPort == then.RealPort
         && string.Equals(now.Address, then.Address, StringComparison.OrdinalIgnoreCase) && AccountOf(now) is { } used && used.Id == account.Id
-        && string.Equals(used.User, account.User, StringComparison.OrdinalIgnoreCase) && string.Equals(used.Domain, account.Domain, StringComparison.OrdinalIgnoreCase);
+        && used.HasUser(account.User) && string.Equals(used.Domain, account.Domain, StringComparison.OrdinalIgnoreCase);
 
     public Place PlaceOf(Host host) => GroupsOf(host).Select(g => g.Place).FirstOrDefault(p => p != Place.None);
 

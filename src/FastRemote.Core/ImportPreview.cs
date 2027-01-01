@@ -167,7 +167,7 @@ public static partial class Import
         {
             if (id is not { } one || !wanted.TryGetValue(one, out var account)) return null;
             if (taken.TryGetValue(one, out var already)) return already;
-            var same = accounts.FirstOrDefault(a => a.Secret is null && a.Protocol == account.Protocol && Same(a.User, account.User) && Same(a.Domain, account.Domain));
+            var same = accounts.FirstOrDefault(a => a.Secret is null && a.Protocol == account.Protocol && a.HasUser(account.User) && Same(a.Domain, account.Domain));
             if (same is null)
             {
                 same = account with { Id = accounts.Any(a => a.Id == one) ? Guid.NewGuid() : one, Secret = null, Refused = false };

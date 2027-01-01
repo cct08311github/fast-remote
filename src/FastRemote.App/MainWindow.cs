@@ -29,6 +29,7 @@ internal sealed partial class MainWindow : Window
     private readonly DockPanel _top;
     private readonly Border _foot;
     private readonly ScrollViewer _headsView;
+    private readonly List<(Border Head, Button Close)> _headButtons = [];
     private readonly Button _enter;
     private readonly StackPanel _tools = new() { Orientation = Orientation.Horizontal };
     private readonly SearchWindow _search;
@@ -73,16 +74,37 @@ internal sealed partial class MainWindow : Window
         _contents.SizeChanged += (_, _) => { if (IsTooSmall()) Dispatcher.UIThread.Post(GoBackToOne, DispatcherPriority.Background); };
 
         var heads = _headsView = new ScrollViewer { Content = _heads, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Height = 40 };
+        heads.ScrollChanged += (_, _) =>
+        {
+            foreach (var (head, close) in _headButtons) ShowHeadClose(head, close);
+        };
+        heads.SizeChanged += (_, e) =>
+        {
+            if (e.NewSize.Width < e.PreviousSize.Width) ShowChosenHead();
+        };
         _enter = Look.Button("全螢幕", ToggleFullScreen, "quiet");
         (_enter.Height, _enter.Focusable, _enter.IsVisible, _enter.VerticalAlignment) = (26, false, false, VerticalAlignment.Center);
         ToolTip.SetTip(_enter, "目前分頁全螢幕（F11）");
         _split = MakeSplitButton();
-        var top = _top = new DockPanel { Margin = new Thickness(8, 0), Children = { _enterAll, _enter, _split, _tools, heads } };
         (_enterAll.Height, _enterAll.Focusable, _enterAll.IsVisible, _enterAll.VerticalAlignment) = (26, false, false, VerticalAlignment.Center);
-        DockPanel.SetDock(_enterAll, Dock.Right);
-        DockPanel.SetDock(_enter, Dock.Right);
-        DockPanel.SetDock(_split, Dock.Right);
-        DockPanel.SetDock(_tools, Dock.Right);
+        var actions = new WrapPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
+            Children = { _tools, _split, _enter, _enterAll },
+        };
+        var top = _top = new DockPanel { Margin = new Thickness(8, 0), Children = { actions, heads } };
+        DockPanel.SetDock(actions, Dock.Right);
+        // Scrolling cannot reveal both ends of a tab wider than the strip.
+        // Leave room for a name (up to 170), its markers and the close button.
+        void FitActions(object? sender, SizeChangedEventArgs e)
+        {
+            var dock = top.Bounds.Width - actions.Bounds.Width < 280 ? Dock.Bottom : Dock.Right;
+            if (DockPanel.GetDock(actions) == dock) return;
+            DockPanel.SetDock(actions, dock);
+            ShowChosenHead();
+        }
+        top.SizeChanged += FitActions;
+        actions.SizeChanged += FitActions;
         var foot = _foot = new Border { Background = Look.Panel, BorderBrush = Look.Line, BorderThickness = new Thickness(0, 1, 0, 0), Height = 27, Padding = new Thickness(14, 0), Child = new DockPanel { Children = { _sharing, _status } } };
         DockPanel.SetDock(_sharing, Dock.Right);
         _bar = MakeBar();
@@ -156,10 +178,10 @@ internal sealed partial class MainWindow : Window
     public FirstSignIns SignIns { get; } = new();
     public event Action? TabsChanged;
 
-#if FASTREMOTE_CHECKS
-    /// <summary>What shows this tab in the strip, for the self-tests. Null when there is none.</summary>
+    /// <summary>What shows this tab in the strip. Null when there is none.</summary>
     public Control? HeadOf(Tab tab) => _tabs.IndexOf(tab) is >= 0 and var at && at < _heads.Children.Count ? _heads.Children[at] : null;
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-tests, which click where a press does nothing.</summary>
     public Control StatusLine => _foot;
     public Control Side => _sidebar;
@@ -322,7 +344,7 @@ internal sealed partial class MainWindow : Window
         {
             // The question comes over the tab that it is about.
             Select(tab);
-            if (await Ask.Show(Front, "傳輸或刪除還沒完成", $"關閉「{tab.Host.Name}」的檔案分頁會停止檔案傳輸或刪除。已經傳完的檔案會留著，未完成的暫存檔會清除。", "停止並關閉", danger: true) && _tabs.Contains(tab)) CloseNow(tab);
+            if (await Ask.Show(Front, "傳輸或刪除還沒完成", $"關閉「{tab.Host.Name}」的檔案分頁{FileStopNotice}", "停止並關閉", danger: true) && _tabs.Contains(tab)) CloseNow(tab);
         }
         finally { _asked = null; }
     }
@@ -385,6 +407,22 @@ internal sealed partial class MainWindow : Window
 
     // What the heads show and what their menus offer. Without the detail, which a connection can change at any moment.
     private string _headsShow = "";
+    private Tab? _chosenHead;
+    private bool _showHeadPending;
+
+    // Wait for the new heads and tools to be laid out. A status update must not
+    // scroll away from a different head whose menu the user is opening.
+    private void ShowChosenHead()
+    {
+        if (_showHeadPending) return;
+        _showHeadPending = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _showHeadPending = false;
+            if (Current is { } tab && _headsView.IsEffectivelyVisible && _headsView.Bounds.Width > 0
+                && HeadOf(tab) is { Bounds.Width: > 0 } head) head.BringIntoView();
+        }, DispatcherPriority.Background);
+    }
 
     private void ShowHeads()
     {
@@ -393,8 +431,14 @@ internal sealed partial class MainWindow : Window
         if (show != _headsShow || _heads.Children.Count != _tabs.Count)
         {
             _headsShow = show;
+            _headButtons.Clear();
             _heads.Children.Clear();
             foreach (var tab in _tabs) _heads.Children.Add(Head(tab));
+        }
+        if (_chosenHead != Current)
+        {
+            _chosenHead = Current;
+            if (Current is not null) ShowChosenHead();
         }
         for (var i = 0; i < _tabs.Count; i++)
         {
@@ -403,21 +447,39 @@ internal sealed partial class MainWindow : Window
         }
     }
 
+    // Keep the space for the button, so hiding it cannot change the scroll offset.
+    // The button at the trailing edge can otherwise be the only visible part of a tab.
+    private bool HeadStartsInView(Border head) => head.Bounds.Width > 0 && head.Bounds.Left >= _headsView.Offset.X;
+
+    private void ShowHeadClose(Border head, Button close)
+    {
+        var show = HeadStartsInView(head);
+        close.Opacity = show ? 0.7 : 0;
+        close.IsHitTestVisible = close.IsEnabled = show;
+    }
+
     private Control Head(Tab tab)
     {
         var place = PlaceOf(tab);
         var current = tab == Current;
         var name = Look.Text(tab.Host.Name, current ? Look.Ink : Look.Quiet, weight: current ? FontWeight.SemiBold : FontWeight.Normal);
         name.MaxWidth = 170;
-        var close = Look.IconButton(Look.CloseIcon, $"關閉 {tab.Host.Name}", () => Close(tab));
-        (close.Height, close.Padding, close.Opacity) = (22, new Thickness(3, 0), 0.7);
-        var square = Look.Square(place);
-        square.Opacity = tab.State == TabState.Connected ? 1 : 0.45;
         var head = new Border
         {
             Background = current ? Look.Panel : Brushes.Transparent, BorderBrush = current ? Look.Of(place) : Brushes.Transparent, BorderThickness = new Thickness(0, 3, 0, 0),
-            CornerRadius = new CornerRadius(5, 5, 0, 0), Height = 35, Padding = new Thickness(12, 0, 5, 0), Child = Look.Row(8, square, name, close),
+            CornerRadius = new CornerRadius(5, 5, 0, 0), Height = 35, Padding = new Thickness(12, 0, 5, 0),
         };
+        void CloseHere()
+        {
+            if (HeadOf(tab) == head && HeadStartsInView(head)) Close(tab);
+        }
+        var close = Look.IconButton(Look.CloseIcon, $"關閉 {tab.Host.Name}", CloseHere);
+        (close.Height, close.Padding, close.Opacity) = (22, new Thickness(3, 0), 0.7);
+        var square = Look.Square(place);
+        square.Opacity = tab.State == TabState.Connected ? 1 : 0.45;
+        head.Child = Look.Row(8, square, name, close);
+        _headButtons.Add((head, close));
+        head.SizeChanged += (_, _) => ShowHeadClose(head, close);
         if (tab.Another) ((StackPanel)head.Child).Children.Insert(2, Look.Text(tab.Typed is { } who ? $"帳號 {who}" : "其他帳號", Look.Quiet, 11));
         if (tab.IsFiles) ((StackPanel)head.Child).Children.Insert(2, Look.Text("檔案", Look.Quiet, 11));
         // A question waits until the person comes here.
@@ -480,7 +542,7 @@ internal sealed partial class MainWindow : Window
         head.PointerPressed += (_, e) =>
         {
             var button = e.GetCurrentPoint(head).Properties;
-            if (button.IsMiddleButtonPressed) Close(tab);
+            if (button.IsMiddleButtonPressed) CloseHere();
             else if (button.IsLeftButtonPressed) Select(tab);
         };
         return head;
@@ -671,7 +733,7 @@ internal sealed partial class MainWindow : Window
             finally { _askingToClose = false; }
             _closing = true;
             ShowEnding(_tabs.Any(t => t.IsBusy));
-            // The unfinished files are removed while the connections are still there, but a server that is gone is not waited for long.
+            // Give cleanup a chance while connected. A lost connection or timeout can leave an upload on the server.
             await Task.WhenAny(Task.WhenAll(_tabs.Select(t => t.Finish())), Task.Delay(TimeSpan.FromSeconds(8)));
             _closed = true;
             Close();
@@ -688,7 +750,7 @@ internal sealed partial class MainWindow : Window
         foreach (var window in _apart.Values.ToArray()) window.IsEnabled = false;
         if (_commands is not null) _commands.IsEnabled = false;
         // In the line above the tabs, which no window of a remote desktop covers.
-        _banner.Child = Look.Paragraph(isBusy ? "正在停止傳輸並清除暫存檔…" : "正在關閉…", Look.Danger);
+        _banner.Child = Look.Paragraph(isBusy ? "正在停止傳輸或刪除，並嘗試清除暫存檔…" : "正在關閉…", Look.Danger);
         _banner.IsVisible = true;
     }
 
@@ -720,7 +782,7 @@ internal sealed partial class MainWindow : Window
 
     public async Task Remove(Host host)
     {
-        if (await Ask.Show(this, $"刪除「{host.Name}」？", "只從清單移除，不影響主機本身。", "刪除", danger: true)) await Change(() => Book.Step($"刪除「{host.Name}」", i => i.WithoutHosts([host.Id])));
+        if (await Ask.Show(this, $"刪除「{host.Name}」？", ListCommands.DeleteWarning(this, [host.Id]), "刪除", danger: true)) await Change(() => Book.Step($"刪除「{host.Name}」", i => i.WithoutHosts([host.Id])));
     }
 
     public async Task Remove(Group group)
