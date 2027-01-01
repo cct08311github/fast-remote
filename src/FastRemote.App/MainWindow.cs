@@ -73,6 +73,10 @@ internal sealed partial class MainWindow : Window
         _contents.SizeChanged += (_, _) => { if (IsTooSmall()) Dispatcher.UIThread.Post(GoBackToOne, DispatcherPriority.Background); };
 
         var heads = _headsView = new ScrollViewer { Content = _heads, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Height = 40 };
+        heads.SizeChanged += (_, e) =>
+        {
+            if (e.NewSize.Width < e.PreviousSize.Width) ShowChosenHead();
+        };
         _enter = Look.Button("全螢幕", ToggleFullScreen, "quiet");
         (_enter.Height, _enter.Focusable, _enter.IsVisible, _enter.VerticalAlignment) = (26, false, false, VerticalAlignment.Center);
         ToolTip.SetTip(_enter, "目前分頁全螢幕（F11）");
@@ -156,10 +160,10 @@ internal sealed partial class MainWindow : Window
     public FirstSignIns SignIns { get; } = new();
     public event Action? TabsChanged;
 
-#if FASTREMOTE_CHECKS
-    /// <summary>What shows this tab in the strip, for the self-tests. Null when there is none.</summary>
+    /// <summary>What shows this tab in the strip. Null when there is none.</summary>
     public Control? HeadOf(Tab tab) => _tabs.IndexOf(tab) is >= 0 and var at && at < _heads.Children.Count ? _heads.Children[at] : null;
 
+#if FASTREMOTE_CHECKS
     /// <summary>For the self-tests, which click where a press does nothing.</summary>
     public Control StatusLine => _foot;
     public Control Side => _sidebar;
@@ -385,6 +389,22 @@ internal sealed partial class MainWindow : Window
 
     // What the heads show and what their menus offer. Without the detail, which a connection can change at any moment.
     private string _headsShow = "";
+    private Tab? _chosenHead;
+    private bool _showHeadPending;
+
+    // Wait for the new heads and tools to be laid out. A status update must not
+    // scroll away from a different head whose menu the user is opening.
+    private void ShowChosenHead()
+    {
+        if (_showHeadPending) return;
+        _showHeadPending = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _showHeadPending = false;
+            if (Current is { } tab && _headsView.IsEffectivelyVisible && _headsView.Bounds.Width > 0
+                && HeadOf(tab) is { Bounds.Width: > 0 } head) head.BringIntoView();
+        }, DispatcherPriority.Background);
+    }
 
     private void ShowHeads()
     {
@@ -395,6 +415,11 @@ internal sealed partial class MainWindow : Window
             _headsShow = show;
             _heads.Children.Clear();
             foreach (var tab in _tabs) _heads.Children.Add(Head(tab));
+        }
+        if (_chosenHead != Current)
+        {
+            _chosenHead = Current;
+            if (Current is not null) ShowChosenHead();
         }
         for (var i = 0; i < _tabs.Count; i++)
         {

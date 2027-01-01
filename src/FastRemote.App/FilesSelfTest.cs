@@ -196,6 +196,17 @@ internal static class FilesSelfTest
             return Dialog<T>();
         }
         Button PanelButton(string text) => tab.Content.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == text && b.IsEffectivelyVisible);
+        void CheckHead(Tab current)
+        {
+            var head = window.HeadOf(current) ?? throw new InvalidOperationException("No head for the chosen tab.");
+            var close = head.GetVisualDescendants().OfType<Button>().Single();
+            bool Hits(double x) => CheckPlaces.IsOnHead(window, current, head.PointToScreen(new Point(x, head.Bounds.Height / 2)));
+            var middle = close.PointToScreen(new Point(close.Bounds.Width / 2, close.Bounds.Height / 2));
+            require(window.Current == current && Hits(2) && Hits(head.Bounds.Width - 2)
+                && window.InputHitTest(window.PointToClient(middle)) is Visual hit && (hit == close || close.IsVisualAncestorOf(hit)),
+                "A narrow window hides part of the chosen tab or its close button.");
+        }
+
         // What has no room is cut with an ellipsis; names may be, nothing else.
         async Task Sizes(string name)
         {
@@ -204,7 +215,32 @@ internal static class FilesSelfTest
             save(window, name);
             (window.Width, window.Height) = (760, 480);
             await settle(500);
+            CheckHead(tab);
             save(window, name + "-small");
+            if (name == "files")
+            {
+                var first = window.Tabs.First();
+                window.Select(first);
+                await settle(300);
+                CheckHead(first);
+                window.Select(tab);
+                await settle(300);
+                CheckHead(tab);
+                // Choosing a different tab while the strip is hidden.
+                window.Select(first);
+                await settle(300);
+                CheckHead(first);
+                window.ToggleFullScreen();
+                await settle(1500);
+                require(window.FullScreen == FullScreenMode.OneMonitor, "The tab strip was not hidden.");
+                window.Select(tab);
+                await settle(300);
+                window.ToggleFullScreen();
+                await settle(1500);
+                require(window.FullScreen == FullScreenMode.Off && Math.Abs(window.Width - 760) < 2,
+                    "The narrow window was not restored.");
+                CheckHead(tab);
+            }
             (window.Width, window.Height) = (1280, 800);
             await settle(300);
         }
