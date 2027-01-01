@@ -51,7 +51,9 @@ public sealed class Upgrade012Tests : IDisposable
         var store = Store();
         store.Wait = _ => { };
         using var held = new FileStream(At("hosts.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        Assert.Null(store.Load().Inventory.Hosts[1].Allowed);
+        var list = store.Load().Inventory;
+        Assert.Null(list.Hosts[1].Allowed);
+        Assert.Null(list.Hosts[2].Allowed);
     }
 
     [Fact]
@@ -61,14 +63,26 @@ public sealed class Upgrade012Tests : IDisposable
         var (main, backup) = (File.ReadAllBytes(At("hosts.json")), File.ReadAllBytes(At("hosts.backup.json")));
         var (list, trust) = Store().Load();
         Assert.Equal(Trust.Intact, trust);
-        Assert.Equal([true, false, true, false], list.Hosts.Select(list.MaySendPassword));
+        // 0.1.2 did not record the case of the SSH user. Ask again without
+        // changing the account itself or any of its saved data.
+        Assert.Equal(Protocol.Ssh, list.Hosts[2].Protocol);
+        Assert.Equal([true, false, false, false], list.Hosts.Select(list.MaySendPassword));
         Assert.Null(list.Hosts[1].Allowed);
+        Assert.Null(list.Hosts[2].Allowed);
         // Old lists keep the clipboard of 0.1.2.
         Assert.All(list.Hosts, h => Assert.True(list.SettingsOf(h).Clipboard.Value));
 
         var store = Store();
         Assert.True(store.Save(store.Load().Inventory));
-        HasAll(Json(main), Json(File.ReadAllBytes(At("hosts2.json"))), "", path => path == ".hosts[1].allowed");
+        var saved = Json(File.ReadAllBytes(At("hosts2.json")));
+        Assert.Null(saved["hosts"]![1]!["allowed"]);
+        Assert.Null(saved["hosts"]![2]!["allowed"]);
+        HasAll(Json(main), saved, "", path => path is ".hosts[1].allowed" or ".hosts[2].allowed");
+        var host = list.Hosts[2];
+        var approved = host with { Allowed = list.AllowanceFor(host) };
+        Assert.True(store.Save(list with { Hosts = [.. list.Hosts.Select(h => h.Id == host.Id ? approved : h)] }));
+        var reopened = Store().Load().Inventory;
+        Assert.Equal([true, false, true, false], reopened.Hosts.Select(reopened.MaySendPassword));
         Assert.Equal(main, File.ReadAllBytes(At("hosts.json")));
         Assert.Equal(backup, File.ReadAllBytes(At("hosts.backup.json")));
     }

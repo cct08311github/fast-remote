@@ -62,10 +62,12 @@ internal sealed partial class MainWindow
         }
     }
 
+    private const string FileStopNotice = "會停止檔案傳輸或刪除。已傳完的檔案會保留。程式會嘗試清除暫存檔。若連線中斷或逾時，上傳的暫存檔可能留在主機上。";
+
     private static (string Title, string Text) CloseQuestion(int open, int unfinished, bool busy)
     {
         var parts = new List<string>();
-        if (busy) parts.Add("關閉 FastRemote 會停止檔案傳輸或刪除，未完成的暫存檔會清除。");
+        if (busy) parts.Add("關閉 FastRemote " + FileStopNotice);
         if (open > 0) parts.Add("遠端桌面上開著的程式會留在主機上。SSH 裡正在執行的指令可能會停止。");
         if (unfinished > 0) parts.Add($"還有 {unfinished} 台的指令沒有完成，結果不會保留。已經送出的指令可能還在主機上執行。");
         var title = busy ? "傳輸或刪除還沒完成" : open > 0 ? $"關閉並中斷 {open} 條連線？" : "中斷指令並關閉？";

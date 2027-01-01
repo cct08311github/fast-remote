@@ -1,17 +1,17 @@
 # FastRemote 交接
 
-**接力棒**　進行中。2027-01-01，Codex 完成 [#35 的日誌修改](https://github.com/cct08311github/fast-remote/issues/35#issuecomment-8270090844)。`codex/35-log-revision` 從 `main` 的 `f323d38` 開出。待 #42 必修項目處理後再合併，合併後從 `main` 接續。舊分支不再提交。
+**接力棒**　進行中（送審凍結）。Codex，2027-01-01 20:53 +08:00。[#35 登記](https://github.com/cct08311github/fast-remote/issues/35#issuecomment-8270090844)。`codex/35-log-revision` 從 `f323d38` 開出，已同步 `main` 的 `3dc987c`。合併後由最新主線接手。
 
 ## 現況
 
-- **尚未發佈。** 0.2.0.0（`f323d38`）的先發佈決定僅限該版。完整的[舊版交接及驗收紀錄](https://github.com/cct08311github/fast-remote/blob/f323d38244d69d8b91c63f1df7c9f251ead3078a/docs/HANDOFF.md)保留，不能替代新版驗收。
+- 0.2.0.1 修正清單保全、匯入、終端、分頁、連線提示和日誌。版本說明已指定版本，合併會啟動發佈。以 [GitHub 發佈紀錄](https://github.com/cct08311github/fast-remote/releases)核對實際狀態。
+- [#42](https://github.com/cct08311github/fast-remote/issues/42) 的 [#50](https://github.com/cct08311github/fast-remote/pull/50) 已合併。保留[交接及驗收歷程](https://github.com/cct08311github/fast-remote/blob/3dc987c546dec8f2de7fa822054f299dcea59ca6/docs/HANDOFF.md)。`1a7d983` 的 Windows、SSH、注音和低權限登入檢查通過，不能代替本版驗收。
 - #35 固定 [fast-common 的 #25](https://github.com/cct08311github/fast-common/pull/25) 驗收過的 `40ea51434aad8f9f46bd3e7ea3bfe74cba5bfe16`，與合併後 `96423b7` 內容相同。只引用 C# 日誌，保留完整四碼，中斷記錄使用本次啟動版本。舊紀錄不補寫第四碼。
-- `69c5737` 的 [Windows、SSH 與輸入法](https://github.com/cct08311github/fast-remote/actions/runs/53070632690)通過。1,764 項測試、兩包 32 個檔案及 Windows 對照框和程式四欄均已核對。該版使用 `c60028f`，引用的日誌程式與上述定案版相同。新提交的檢查結果另記在 #35。
 - 本批經限時授權，臺北時間 2027-01-03 16:00 前暫免 ai-review 全版及差異審查，未審部分不列通過。保留舊報告及停止紀錄，含 `453b27e` 之後的既有報告，不重送。獨立 Code Review、安全檢查及驗收照常。期限後恢復原規則。
 
 ## 下一步
 
-1. [#42](https://github.com/cct08311github/fast-remote/issues/42) 接續複核與修補。含 #29、#40 合併時的 `RdpTab.cs`、SSH、檔案傳輸、批次操作、分割畫面和 VNC。保留 #43 實機待辦及 #4、#47 量測。新功能暫緩。
+1. 核對 [#35](https://github.com/cct08311github/fast-remote/issues/35) 及對應 PR 的驗收和審查。保留 #43 跨機驗收及 #47 量測。新功能暫緩。
 2. [發佈前](release.md)確認當次授權、同一提交的 [兩種建置](design/input-and-builds.md) 和 `pair.sha256`、注音、登入、關閉與封裝。調整協商的檢查版無法證明原設定跨機可用。發佈後核對標籤、檔案與來源證明。
 3. 1.0 仍待審。見[規範](../AGENTS.md)、[接力](relay.md)、[工作順序](release-1.0.md)與[歷程](handover/README.md)。
 

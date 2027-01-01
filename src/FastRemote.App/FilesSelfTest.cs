@@ -196,6 +196,43 @@ internal static class FilesSelfTest
             return Dialog<T>();
         }
         Button PanelButton(string text) => tab.Content.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == text && b.IsEffectivelyVisible);
+        void CheckHead(Tab current)
+        {
+            var head = window.HeadOf(current) ?? throw new InvalidOperationException("No head for the chosen tab.");
+            var close = head.GetVisualDescendants().OfType<Button>().Single();
+            bool Hits(double x) => CheckPlaces.IsOnHead(window, current, head.PointToScreen(new Point(x, head.Bounds.Height / 2)));
+            var middle = close.PointToScreen(new Point(close.Bounds.Width / 2, close.Bounds.Height / 2));
+            var left = Hits(2);
+            var right = Hits(head.Bounds.Width - 2);
+            var onClose = window.InputHitTest(window.PointToClient(middle)) is Visual hit && (hit == close || close.IsVisualAncestorOf(hit));
+            var view = head.GetVisualAncestors().OfType<ScrollViewer>().First();
+            require(window.Current == current && left && right && onClose,
+                $"A narrow window hides part of the chosen tab or its close button. Files={current.IsFiles} " +
+                $"head={head.Bounds.Width} viewport={view.Viewport.Width} left={left} right={right} close={onClose}");
+            // A left-clipped name must never leave a live, anonymous close button.
+            foreach (var other in window.Tabs.Where(t => t != current))
+            {
+                var item = window.HeadOf(other) ?? throw new InvalidOperationException("Missing tab.");
+                var button = item.GetVisualDescendants().OfType<Button>().Single();
+                var origin = view.PointToClient(item.PointToScreen(default));
+                if (origin.X >= 0 || origin.X + item.Bounds.Width <= 0) continue;
+                var point = button.PointToScreen(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2));
+                var target = window.InputHitTest(window.PointToClient(point)) as Visual;
+                require(button.Opacity == 0 && !button.IsEnabled && !button.IsHitTestVisible &&
+                    (target is null || (target != button && !button.IsVisualAncestorOf(target))),
+                    "A clipped name left a live close button.");
+                if (!button.IsEnabled)
+                {
+                    Click(button);
+                    var mouse = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, true);
+                    var middlePress = new PointerPointProperties(RawInputModifiers.MiddleMouseButton, PointerUpdateKind.MiddleButtonPressed);
+                    var at = item.TranslatePoint(new Point(item.Bounds.Width - 2, item.Bounds.Height / 2), window)!.Value;
+                    item.RaiseEvent(new PointerPressedEventArgs(item, mouse, window, at, 0, middlePress, KeyModifiers.None));
+                    require(window.Tabs.Contains(other) && window.Current == current, "A clipped tab could be closed.");
+                }
+            }
+        }
+
         // What has no room is cut with an ellipsis; names may be, nothing else.
         async Task Sizes(string name)
         {
@@ -204,9 +241,44 @@ internal static class FilesSelfTest
             save(window, name);
             (window.Width, window.Height) = (760, 480);
             await settle(500);
+            CheckHead(tab);
             save(window, name + "-small");
+            if (name == "files")
+            {
+                var first = window.Tabs.First();
+                window.Select(first);
+                await settle(300);
+                CheckHead(first);
+                save(window, "terminal-small");
+                foreach (var tool in first.Tools)
+                {
+                    var centre = tool.PointToScreen(new Point(tool.Bounds.Width / 2, tool.Bounds.Height / 2));
+                    require(tool.IsEffectivelyVisible && window.InputHitTest(window.PointToClient(centre)) is Visual hit
+                        && (hit == tool || tool.IsVisualAncestorOf(hit)), "A narrow window hides a terminal tool.");
+                }
+                window.Select(tab);
+                await settle(300);
+                CheckHead(tab);
+                // Choosing a different tab while the strip is hidden.
+                window.Select(first);
+                await settle(300);
+                CheckHead(first);
+                window.ToggleFullScreen();
+                await settle(1500);
+                require(window.FullScreen == FullScreenMode.OneMonitor, "The tab strip was not hidden.");
+                window.Select(tab);
+                await settle(300);
+                window.ToggleFullScreen();
+                await settle(1500);
+                require(window.FullScreen == FullScreenMode.Off && Math.Abs(window.Width - 760) < 2,
+                    "The narrow window was not restored.");
+                CheckHead(tab);
+            }
             (window.Width, window.Height) = (1280, 800);
             await settle(300);
+            CheckHead(tab);
+            var restored = window.HeadOf(window.Tabs.First())!.GetVisualDescendants().OfType<Button>().Single();
+            require(restored.IsEnabled && restored.Opacity > 0 && restored.IsHitTestVisible, "A close button stayed hidden after widening the window.");
         }
 
         require(await Shows(tab.Local, local) && await Shows(tab.Remote, "/data/demo"), "The panes do not show the two folders.");
@@ -621,6 +693,11 @@ internal static class FilesSelfTest
                 Press(upload, "開始上傳");
             }
             require(await Until(() => first.Panel.Contains("連線中斷，已傳 ", StringComparison.Ordinal)), $"The upload does not lose its connection: {first.Panel}");
+            window.Close();
+            var closing = await Comes<Ask>();
+            require(closing is not null && Says(closing, "上傳的暫存檔可能留在主機上"), "Closing the app after an interrupted upload omits the cleanup warning.");
+            if (closing is not null) Press(closing, "取消");
+            require(first.IsBusy && window.IsVisible, "Cancelling the close discarded the interrupted upload.");
             var other = Server();
             foreach (var (path, node) in own.Nodes) other.Nodes[path] = node;
             var parts = other.Nodes.Keys.Count(path => path.EndsWith(".part", StringComparison.Ordinal));
@@ -782,6 +859,7 @@ internal static class FilesSelfTest
         require(sure is not null && Says(sure, "傳輸或刪除還沒完成") && window.Tabs.Contains(tab), "A tab with a transfer closes without a question.");
         if (sure is not null)
         {
+            require(Says(sure, "上傳的暫存檔可能留在主機上"), "Closing a file tab promises cleanup even after a disconnect.");
             await settle(300);
             save(sure, "files-close");
             Press(sure, "取消");

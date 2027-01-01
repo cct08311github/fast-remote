@@ -21,11 +21,15 @@ internal sealed partial class MainWindow
             _shown is not null && Current == _shown, [.. _tabs.Where(tab => !IsApart(tab))], LineOf);
     }
 
-    private PaneLine LineOf(Tab tab)
+    internal PaneLine LineOf(Tab tab)
     {
-        var listed = Book.Now.Hosts.FirstOrDefault(h => h.Id == tab.Host.Id);
-        var user = tab.SignedInUser ?? tab.Typed ?? (tab.Another ? "其他帳號" : listed is null ? "" : Book.Now.AccountOf(listed)?.User ?? "");
-        return new(PlaceOf(tab), tab.Host.Name, user, tab.IsFiles, tab.IsWaitingForAnswer);
+        var user = tab.SignedInUser;
+        if (user is null && tab.Host.Protocol == Protocol.Ssh)
+        {
+            var listed = Book.Now.Hosts.FirstOrDefault(h => h.Id == tab.Host.Id);
+            user = tab.Typed ?? (tab.Another || listed is null ? null : Book.Now.AccountOf(listed)?.User);
+        }
+        return new(PlaceOf(tab), tab.Host.Name, user ?? (tab.Another ? "其他帳號" : ""), tab.IsFiles, tab.IsWaitingForAnswer);
     }
 
     /// <summary>A press in a place that is not in front. It chooses the tab there, as a press on its head does.</summary>
