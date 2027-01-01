@@ -322,7 +322,7 @@ internal sealed partial class MainWindow : Window
         {
             // The question comes over the tab that it is about.
             Select(tab);
-            if (await Ask.Show(Front, "傳輸或刪除還沒完成", $"關閉「{tab.Host.Name}」的檔案分頁會停止檔案傳輸或刪除。已經傳完的檔案會留著，未完成的暫存檔會清除。", "停止並關閉", danger: true) && _tabs.Contains(tab)) CloseNow(tab);
+            if (await Ask.Show(Front, "傳輸或刪除還沒完成", $"關閉「{tab.Host.Name}」的檔案分頁{FileStopNotice}", "停止並關閉", danger: true) && _tabs.Contains(tab)) CloseNow(tab);
         }
         finally { _asked = null; }
     }
@@ -671,7 +671,7 @@ internal sealed partial class MainWindow : Window
             finally { _askingToClose = false; }
             _closing = true;
             ShowEnding(_tabs.Any(t => t.IsBusy));
-            // The unfinished files are removed while the connections are still there, but a server that is gone is not waited for long.
+            // Give cleanup a chance while connected. A lost connection or timeout can leave an upload on the server.
             await Task.WhenAny(Task.WhenAll(_tabs.Select(t => t.Finish())), Task.Delay(TimeSpan.FromSeconds(8)));
             _closed = true;
             Close();
@@ -688,7 +688,7 @@ internal sealed partial class MainWindow : Window
         foreach (var window in _apart.Values.ToArray()) window.IsEnabled = false;
         if (_commands is not null) _commands.IsEnabled = false;
         // In the line above the tabs, which no window of a remote desktop covers.
-        _banner.Child = Look.Paragraph(isBusy ? "正在停止傳輸並清除暫存檔…" : "正在關閉…", Look.Danger);
+        _banner.Child = Look.Paragraph(isBusy ? "正在停止傳輸或刪除，並嘗試清除暫存檔…" : "正在關閉…", Look.Danger);
         _banner.IsVisible = true;
     }
 
@@ -720,7 +720,7 @@ internal sealed partial class MainWindow : Window
 
     public async Task Remove(Host host)
     {
-        if (await Ask.Show(this, $"刪除「{host.Name}」？", "只從清單移除，不影響主機本身。", "刪除", danger: true)) await Change(() => Book.Step($"刪除「{host.Name}」", i => i.WithoutHosts([host.Id])));
+        if (await Ask.Show(this, $"刪除「{host.Name}」？", ListCommands.DeleteWarning(this, [host.Id]), "刪除", danger: true)) await Change(() => Book.Step($"刪除「{host.Name}」", i => i.WithoutHosts([host.Id])));
     }
 
     public async Task Remove(Group group)

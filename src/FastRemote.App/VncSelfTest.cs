@@ -79,6 +79,9 @@ internal sealed partial class VncTab
             await settle(100);
             require(tab._view.IsFocused && tab._view.Bounds.Width > 0 && tab._view.Bounds.Height > 0, "VNC did not take focus.");
             require(tab._transport.Text?.Contains("未加密") == true && tab._send.IsEnabled && !tab._receive.IsEnabled, "Wrong VNC sharing state.");
+            var warning = ListCommands.DeleteWarning(window, [previous.Host.Id, host.Id]);
+            require(warning.Contains("VNC 連線會停止") && warning.Contains("已連上的 RDP 和 SSH 不會中斷")
+                && !ListCommands.DeleteWarning(window, [previous.Host.Id]).Contains("VNC"), "Removing hosts does not distinguish the selected VNC connection.");
             save(window, "viewer-frame");
             void Press(Key key) => tab._view.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key });
             tab._view.RaiseEvent(new TextInputEventArgs { RoutedEvent = InputElement.TextInputEvent, Text = "中" });

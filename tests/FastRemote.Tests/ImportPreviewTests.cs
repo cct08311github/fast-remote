@@ -64,6 +64,67 @@ public sealed class ImportPreviewTests
         Assert.Equal(account.Id, saved.Hosts.Single().Account);
     }
 
+    [Theory]
+    [InlineData(Protocol.Ssh, "", @"EXAMPLE\Demo")]
+    [InlineData(Protocol.Rdp, "EXAMPLE", "Demo")]
+    public void ABackslashSeparatesADomainOnlyForRemoteDesktop(Protocol protocol, string domain, string user)
+    {
+        var empty = new Inventory();
+        var preview = Import.Pasted(empty, "位址\t帳號\n192.0.2.21\tEXAMPLE\\Demo\n192.0.2.22\texample\\Demo", protocol, null);
+        Assert.Equal(@"EXAMPLE\Demo", preview.Lines[0].User);
+        var saved = Import.Save(empty, preview, All(preview)).Inventory;
+        var first = saved.AccountOf(saved.Hosts[0])!;
+        Assert.Equal((domain, user), (first.Domain, first.User));
+        Assert.Equal(protocol == Protocol.Ssh ? 2 : 1, saved.Accounts.Count);
+        if (protocol == Protocol.Ssh) Assert.Equal(@"example\Demo", saved.AccountOf(saved.Hosts[1])!.User);
+    }
+
+    [Fact]
+    public void AManuallyEnteredSshNameComesBackWholeFromCsv()
+    {
+        var account = new Account { Id = Guid.NewGuid(), Name = "sample", Protocol = Protocol.Ssh, User = @"EXAMPLE\Demo" };
+        var host = new Host { Id = Guid.NewGuid(), Name = "one", Address = "192.0.2.21", Protocol = Protocol.Ssh, Account = account.Id };
+        var original = new Inventory { Hosts = [host], Accounts = [account] };
+        var back = Import.Add(new Inventory(), "sample.csv", Export.Csv(original)).Inventory;
+        var imported = back.AccountOf(Assert.Single(back.Hosts))!;
+        Assert.Equal((account.User, ""), (imported.User, imported.Domain));
+    }
+
+    [Theory]
+    [InlineData(Protocol.Ssh, false, "Demo")]
+    [InlineData(Protocol.Ssh, true, "Demo")]
+    [InlineData(Protocol.Rdp, false, "demo")]
+    [InlineData(Protocol.Rdp, true, "demo")]
+    public void User_name_case_in_a_new_or_existing_list_follows_the_protocol(Protocol protocol, bool existing, string second)
+    {
+        var first = new Account { Id = Guid.NewGuid(), Protocol = protocol, Name = "sample", User = "demo" };
+        var before = new Inventory { Accounts = existing ? [first] : [] };
+        var preview = Import.Pasted(before, "位址\t帳號\n192.0.2.21\tdemo\n192.0.2.22\tDemo\n192.0.2.23\tdemo", protocol, null);
+        Assert.Equal(["demo", second, "demo"], preview.Lines.Select(l => l.User));
+        if (existing) Assert.Equal(first.Id, preview.After.Hosts[0].Account);
+
+        var saved = Import.Save(before, preview, All(preview)).Inventory;
+        Assert.Equal(["demo", second, "demo"], saved.Hosts.Select(h => saved.AccountOf(h)!.User));
+        Assert.Equal(protocol == Protocol.Ssh ? 2 : 1, saved.Accounts.Count);
+        Assert.Equal(saved.Hosts[0].Account, saved.Hosts[2].Account);
+        if (existing) Assert.Equal(first.Id, saved.Hosts[0].Account);
+    }
+
+    [Theory]
+    [InlineData(Protocol.Ssh, "Demo")]
+    [InlineData(Protocol.Rdp, "demo")]
+    public void Saving_rechecks_user_name_case_if_the_list_changed_after_preview(Protocol protocol, string expected)
+    {
+        var before = new Inventory();
+        var preview = Import.Pasted(before, "位址\t帳號\n192.0.2.21\tDemo", protocol, null);
+        var added = new Account { Id = Guid.NewGuid(), Protocol = protocol, Name = "sample", User = "demo" };
+        var now = before with { Accounts = [added] };
+        var saved = Import.Save(now, preview, All(preview)).Inventory;
+        var host = Assert.Single(saved.Hosts);
+        Assert.Equal(expected, saved.AccountOf(host)!.User);
+        Assert.Equal(protocol == Protocol.Rdp, host.Account == added.Id);
+    }
+
     [Fact]
     public void A_group_column_gives_a_new_group_that_shares_nothing()
     {

@@ -391,7 +391,8 @@ internal sealed class AccountsWindow : SmallWindow
                 var edit = Look.Button("編輯", async () => { await new AccountWindow(main, account, account.Protocol).ShowDialog(this); Show(); });
                 var remove = Look.Button("刪除", async () =>
                 {
-                    if (await Ask.Show(this, $"刪除帳號「{account.Name}」？", $"{uses} 台主機會改成連線時再輸入。儲存的密碼會一併刪除。", "刪除", danger: true) && Try(() => main.Book.Remove(account))) Show();
+                    var warning = $"目前有 {uses} 台主機使用這個帳號。儲存的密碼會一併刪除。刪除後，主機可能改用上層群組的共用帳號。若沒有適用的帳號，連線時會再詢問。";
+                    if (await Ask.Show(this, $"刪除帳號「{account.Name}」？", warning, "刪除", danger: true) && Try(() => main.Book.Remove(account))) Show();
                 });
                 foreach (var button in new[] { remove, edit }) { DockPanel.SetDock(button, Dock.Right); button.Margin = new Thickness(6, 0, 0, 0); button.VerticalAlignment = VerticalAlignment.Center; }
                 list.Children.Add(new Border { Padding = new Thickness(0, 8), BorderBrush = Look.Line, BorderThickness = new Thickness(0, 0, 0, 1), Child = new DockPanel { Children = { remove, edit, text } } });

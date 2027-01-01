@@ -81,7 +81,7 @@ public static partial class Import
         var (added, known, over, unreadable) = (0, 0, 0, 0);
         var made = new Dictionary<(Guid, string), Guid>();
         var secretless = new Dictionary<(Protocol, string, string), Guid>();
-        foreach (var a in accounts.Where(a => a.Secret is null)) secretless.TryAdd((a.Protocol, a.Domain.ToUpperInvariant(), a.User.ToUpperInvariant()), a.Id);
+        foreach (var a in accounts.Where(a => a.Secret is null)) secretless.TryAdd(AccountKey(a.Protocol, a.Domain, a.User), a.Id);
         foreach (var one in found)
         {
             Check(cancel);
@@ -120,11 +120,15 @@ public static partial class Import
             return parent;
         }
 
+        static (Protocol, string, string) AccountKey(Protocol protocol, string domain, string user) =>
+            (protocol, domain.ToUpperInvariant(), Account.UserIsCaseSensitive(protocol) ? user : user.ToUpperInvariant());
+
         Guid? AccountFor(string user, Protocol protocol)
         {
             if (user.Length == 0) return null;
-            var (domain, name) = user.IndexOf('\\') is > 0 and var at ? (user[..at], user[(at + 1)..]) : ("", user);
-            var key = (protocol, domain.ToUpperInvariant(), name.ToUpperInvariant());
+            var (domain, name) = protocol == Protocol.Rdp && user.IndexOf('\\') is > 0 and var at
+                ? (user[..at], user[(at + 1)..]) : ("", user);
+            var key = AccountKey(protocol, domain, name);
             if (!secretless.TryGetValue(key, out var id))
             {
                 secretless[key] = id = Guid.NewGuid();

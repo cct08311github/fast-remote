@@ -126,13 +126,18 @@ internal static class RdpStartSelfTest
         // Give up the first attempt in the same turn, once by reconnecting and once by closing.
         var d = await Add(0);
         await Spare();
-        var replaced = d.CheckWindowOnly();
+        var replaced = d.CheckWindowOnly(Guid.NewGuid().ToString("N"));
         var again = Ready(d);
-        var current = d.CheckWindowOnly();
+        var user = Guid.NewGuid().ToString("N");
+        var current = d.CheckWindowOnly(user, "EXAMPLE");
         await again.WaitAsync(limit);
         if (replaced.ProcessId is not null || current.ProcessId != d.ProcessId || d.ProcessId == 0)
             throw new InvalidOperationException("A replaced attempt got a process.");
+        if (window.LineOf(d).User != $@"EXAMPLE\{user}")
+            throw new InvalidOperationException("The pane used the listed or replaced account instead of this attempt.");
         window.Close(d);
+        if (d.SignedInUser is not null || window.LineOf(d).User.Length != 0)
+            throw new InvalidOperationException("The closed RDP tab kept a user or picked one from the list.");
         var e = await Add(1);
         await Spare();
         var closed = e.CheckWindowOnly();

@@ -621,6 +621,11 @@ internal static class FilesSelfTest
                 Press(upload, "開始上傳");
             }
             require(await Until(() => first.Panel.Contains("連線中斷，已傳 ", StringComparison.Ordinal)), $"The upload does not lose its connection: {first.Panel}");
+            window.Close();
+            var closing = await Comes<Ask>();
+            require(closing is not null && Says(closing, "上傳的暫存檔可能留在主機上"), "Closing the app after an interrupted upload omits the cleanup warning.");
+            if (closing is not null) Press(closing, "取消");
+            require(first.IsBusy && window.IsVisible, "Cancelling the close discarded the interrupted upload.");
             var other = Server();
             foreach (var (path, node) in own.Nodes) other.Nodes[path] = node;
             var parts = other.Nodes.Keys.Count(path => path.EndsWith(".part", StringComparison.Ordinal));
@@ -782,6 +787,7 @@ internal static class FilesSelfTest
         require(sure is not null && Says(sure, "傳輸或刪除還沒完成") && window.Tabs.Contains(tab), "A tab with a transfer closes without a question.");
         if (sure is not null)
         {
+            require(Says(sure, "上傳的暫存檔可能留在主機上"), "Closing a file tab promises cleanup even after a disconnect.");
             await settle(300);
             save(sure, "files-close");
             Press(sure, "取消");
