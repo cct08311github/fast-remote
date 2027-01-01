@@ -81,12 +81,25 @@ internal sealed partial class MainWindow : Window
         (_enter.Height, _enter.Focusable, _enter.IsVisible, _enter.VerticalAlignment) = (26, false, false, VerticalAlignment.Center);
         ToolTip.SetTip(_enter, "目前分頁全螢幕（F11）");
         _split = MakeSplitButton();
-        var top = _top = new DockPanel { Margin = new Thickness(8, 0), Children = { _enterAll, _enter, _split, _tools, heads } };
         (_enterAll.Height, _enterAll.Focusable, _enterAll.IsVisible, _enterAll.VerticalAlignment) = (26, false, false, VerticalAlignment.Center);
-        DockPanel.SetDock(_enterAll, Dock.Right);
-        DockPanel.SetDock(_enter, Dock.Right);
-        DockPanel.SetDock(_split, Dock.Right);
-        DockPanel.SetDock(_tools, Dock.Right);
+        var actions = new WrapPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
+            Children = { _tools, _split, _enter, _enterAll },
+        };
+        var top = _top = new DockPanel { Margin = new Thickness(8, 0), Children = { actions, heads } };
+        DockPanel.SetDock(actions, Dock.Right);
+        // Scrolling cannot reveal both ends of a tab wider than the strip.
+        // Leave room for a name (up to 170), its markers and the close button.
+        void FitActions(object? sender, SizeChangedEventArgs e)
+        {
+            var dock = top.Bounds.Width - actions.Bounds.Width < 280 ? Dock.Bottom : Dock.Right;
+            if (DockPanel.GetDock(actions) == dock) return;
+            DockPanel.SetDock(actions, dock);
+            ShowChosenHead();
+        }
+        top.SizeChanged += FitActions;
+        actions.SizeChanged += FitActions;
         var foot = _foot = new Border { Background = Look.Panel, BorderBrush = Look.Line, BorderThickness = new Thickness(0, 1, 0, 0), Height = 27, Padding = new Thickness(14, 0), Child = new DockPanel { Children = { _sharing, _status } } };
         DockPanel.SetDock(_sharing, Dock.Right);
         _bar = MakeBar();

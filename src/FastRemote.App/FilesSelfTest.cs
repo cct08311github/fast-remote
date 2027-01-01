@@ -202,9 +202,13 @@ internal static class FilesSelfTest
             var close = head.GetVisualDescendants().OfType<Button>().Single();
             bool Hits(double x) => CheckPlaces.IsOnHead(window, current, head.PointToScreen(new Point(x, head.Bounds.Height / 2)));
             var middle = close.PointToScreen(new Point(close.Bounds.Width / 2, close.Bounds.Height / 2));
-            require(window.Current == current && Hits(2) && Hits(head.Bounds.Width - 2)
-                && window.InputHitTest(window.PointToClient(middle)) is Visual hit && (hit == close || close.IsVisualAncestorOf(hit)),
-                "A narrow window hides part of the chosen tab or its close button.");
+            var left = Hits(2);
+            var right = Hits(head.Bounds.Width - 2);
+            var onClose = window.InputHitTest(window.PointToClient(middle)) is Visual hit && (hit == close || close.IsVisualAncestorOf(hit));
+            var view = head.GetVisualAncestors().OfType<ScrollViewer>().First();
+            require(window.Current == current && left && right && onClose,
+                $"A narrow window hides part of the chosen tab or its close button. Files={current.IsFiles} " +
+                $"head={head.Bounds.Width} viewport={view.Viewport.Width} left={left} right={right} close={onClose}");
         }
 
         // What has no room is cut with an ellipsis; names may be, nothing else.
@@ -223,6 +227,13 @@ internal static class FilesSelfTest
                 window.Select(first);
                 await settle(300);
                 CheckHead(first);
+                save(window, "terminal-small");
+                foreach (var tool in first.Tools)
+                {
+                    var centre = tool.PointToScreen(new Point(tool.Bounds.Width / 2, tool.Bounds.Height / 2));
+                    require(tool.IsEffectivelyVisible && window.InputHitTest(window.PointToClient(centre)) is Visual hit
+                        && (hit == tool || tool.IsVisualAncestorOf(hit)), "A narrow window hides a terminal tool.");
+                }
                 window.Select(tab);
                 await settle(300);
                 CheckHead(tab);
