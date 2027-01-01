@@ -209,6 +209,28 @@ internal static class FilesSelfTest
             require(window.Current == current && left && right && onClose,
                 $"A narrow window hides part of the chosen tab or its close button. Files={current.IsFiles} " +
                 $"head={head.Bounds.Width} viewport={view.Viewport.Width} left={left} right={right} close={onClose}");
+            // A left-clipped name must never leave a live, anonymous close button.
+            foreach (var other in window.Tabs.Where(t => t != current))
+            {
+                var item = window.HeadOf(other) ?? throw new InvalidOperationException("Missing tab.");
+                var button = item.GetVisualDescendants().OfType<Button>().Single();
+                var origin = view.PointToClient(item.PointToScreen(default));
+                if (origin.X >= 0 || origin.X + item.Bounds.Width <= 0) continue;
+                var point = button.PointToScreen(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2));
+                var target = window.InputHitTest(window.PointToClient(point)) as Visual;
+                require(button.Opacity == 0 && !button.IsEnabled && !button.IsHitTestVisible &&
+                    (target is null || (target != button && !button.IsVisualAncestorOf(target))),
+                    "A clipped name left a live close button.");
+                if (!button.IsEnabled)
+                {
+                    Click(button);
+                    var mouse = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, true);
+                    var middlePress = new PointerPointProperties(RawInputModifiers.MiddleMouseButton, PointerUpdateKind.MiddleButtonPressed);
+                    var at = item.TranslatePoint(new Point(item.Bounds.Width - 2, item.Bounds.Height / 2), window)!.Value;
+                    item.RaiseEvent(new PointerPressedEventArgs(item, mouse, window, at, 0, middlePress, KeyModifiers.None));
+                    require(window.Tabs.Contains(other) && window.Current == current, "A clipped tab could be closed.");
+                }
+            }
         }
 
         // What has no room is cut with an ellipsis; names may be, nothing else.
@@ -254,6 +276,9 @@ internal static class FilesSelfTest
             }
             (window.Width, window.Height) = (1280, 800);
             await settle(300);
+            CheckHead(tab);
+            var restored = window.HeadOf(window.Tabs.First())!.GetVisualDescendants().OfType<Button>().Single();
+            require(restored.IsEnabled && restored.Opacity > 0 && restored.IsHitTestVisible, "A close button stayed hidden after widening the window.");
         }
 
         require(await Shows(tab.Local, local) && await Shows(tab.Remote, "/data/demo"), "The panes do not show the two folders.");

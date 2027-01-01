@@ -29,6 +29,7 @@ internal sealed partial class MainWindow : Window
     private readonly DockPanel _top;
     private readonly Border _foot;
     private readonly ScrollViewer _headsView;
+    private readonly List<(Border Head, Button Close)> _headButtons = [];
     private readonly Button _enter;
     private readonly StackPanel _tools = new() { Orientation = Orientation.Horizontal };
     private readonly SearchWindow _search;
@@ -73,6 +74,10 @@ internal sealed partial class MainWindow : Window
         _contents.SizeChanged += (_, _) => { if (IsTooSmall()) Dispatcher.UIThread.Post(GoBackToOne, DispatcherPriority.Background); };
 
         var heads = _headsView = new ScrollViewer { Content = _heads, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Height = 40 };
+        heads.ScrollChanged += (_, _) =>
+        {
+            foreach (var (head, close) in _headButtons) ShowHeadClose(head, close);
+        };
         heads.SizeChanged += (_, e) =>
         {
             if (e.NewSize.Width < e.PreviousSize.Width) ShowChosenHead();
@@ -426,6 +431,7 @@ internal sealed partial class MainWindow : Window
         if (show != _headsShow || _heads.Children.Count != _tabs.Count)
         {
             _headsShow = show;
+            _headButtons.Clear();
             _heads.Children.Clear();
             foreach (var tab in _tabs) _heads.Children.Add(Head(tab));
         }
@@ -441,21 +447,39 @@ internal sealed partial class MainWindow : Window
         }
     }
 
+    // Keep the space for the button, so hiding it cannot change the scroll offset.
+    // The button at the trailing edge can otherwise be the only visible part of a tab.
+    private bool HeadStartsInView(Border head) => head.Bounds.Width > 0 && head.Bounds.Left >= _headsView.Offset.X;
+
+    private void ShowHeadClose(Border head, Button close)
+    {
+        var show = HeadStartsInView(head);
+        close.Opacity = show ? 0.7 : 0;
+        close.IsHitTestVisible = close.IsEnabled = show;
+    }
+
     private Control Head(Tab tab)
     {
         var place = PlaceOf(tab);
         var current = tab == Current;
         var name = Look.Text(tab.Host.Name, current ? Look.Ink : Look.Quiet, weight: current ? FontWeight.SemiBold : FontWeight.Normal);
         name.MaxWidth = 170;
-        var close = Look.IconButton(Look.CloseIcon, $"關閉 {tab.Host.Name}", () => Close(tab));
-        (close.Height, close.Padding, close.Opacity) = (22, new Thickness(3, 0), 0.7);
-        var square = Look.Square(place);
-        square.Opacity = tab.State == TabState.Connected ? 1 : 0.45;
         var head = new Border
         {
             Background = current ? Look.Panel : Brushes.Transparent, BorderBrush = current ? Look.Of(place) : Brushes.Transparent, BorderThickness = new Thickness(0, 3, 0, 0),
-            CornerRadius = new CornerRadius(5, 5, 0, 0), Height = 35, Padding = new Thickness(12, 0, 5, 0), Child = Look.Row(8, square, name, close),
+            CornerRadius = new CornerRadius(5, 5, 0, 0), Height = 35, Padding = new Thickness(12, 0, 5, 0),
         };
+        void CloseHere()
+        {
+            if (HeadOf(tab) == head && HeadStartsInView(head)) Close(tab);
+        }
+        var close = Look.IconButton(Look.CloseIcon, $"關閉 {tab.Host.Name}", CloseHere);
+        (close.Height, close.Padding, close.Opacity) = (22, new Thickness(3, 0), 0.7);
+        var square = Look.Square(place);
+        square.Opacity = tab.State == TabState.Connected ? 1 : 0.45;
+        head.Child = Look.Row(8, square, name, close);
+        _headButtons.Add((head, close));
+        head.SizeChanged += (_, _) => ShowHeadClose(head, close);
         if (tab.Another) ((StackPanel)head.Child).Children.Insert(2, Look.Text(tab.Typed is { } who ? $"帳號 {who}" : "其他帳號", Look.Quiet, 11));
         if (tab.IsFiles) ((StackPanel)head.Child).Children.Insert(2, Look.Text("檔案", Look.Quiet, 11));
         // A question waits until the person comes here.
@@ -518,7 +542,7 @@ internal sealed partial class MainWindow : Window
         head.PointerPressed += (_, e) =>
         {
             var button = e.GetCurrentPoint(head).Properties;
-            if (button.IsMiddleButtonPressed) Close(tab);
+            if (button.IsMiddleButtonPressed) CloseHere();
             else if (button.IsLeftButtonPressed) Select(tab);
         };
         return head;
